@@ -10,7 +10,8 @@ npx jsr add @tbela99/rust-css-parser-napi
 ```
 
 The addon is built on install from the Rust sources of the package: it requires the
-[Rust toolchain](https://rustup.rs) (cargo), on macOS or Linux. The build takes about a minute.
+[Rust toolchain](https://rustup.rs) (cargo), on macOS, Linux or Windows (with the linker of the Visual Studio Build
+Tools, which `rustup` offers to install). The build takes about a minute.
 
 npm versions that block install scripts need an approval first:
 

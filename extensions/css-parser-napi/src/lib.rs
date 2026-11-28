@@ -1,5 +1,6 @@
 //! N-API backend: the functions of the native addon, called by `backend.js` of the `css-parser-napi` package. The N-API functions are resolved
-//! when node loads the addon (`-undefined dynamic_lookup` on macOS, see `build.rs`).
+//! when node loads the addon (`-undefined dynamic_lookup` on macOS, see `build.rs`), or looked up in the process on
+//! windows (see [`napi_functions`]).
 //!
 //! The exchange buffer and the arena columns are external `ArrayBuffer`s over the rust memory (no copy). A node
 //! built with the V8 sandbox refuses external buffers: the column buffers are then copies, the exchange buffer too.
@@ -22,7 +23,79 @@ type napi_finalize = unsafe extern "C" fn(napi_env, *mut c_void, *mut c_void);
 
 const NAPI_OK: napi_status = 0;
 
-extern "C" {
+/// the N-API functions, provided by the host process (node, deno, bun, electron, ...):
+///
+/// - macOS and the other unix systems: imported, the symbols are resolved when the addon is loaded (`-undefined
+///   dynamic_lookup` on macOS, see `build.rs`; the undefined symbols of a shared library on linux)
+/// - windows: a library cannot import undefined symbols. the functions are looked up in the executable of the process
+///   when they are called for the first time (`GetProcAddress`): no import library (`node.lib`) is linked, the addon
+///   works with any host executable (`node.exe`, `electron.exe`, `bun.exe`, ...)
+macro_rules! napi_functions {
+    ($(fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty;)*) => {
+        #[cfg(not(windows))]
+        extern "C" {
+            $(fn $name($($arg: $ty),*) -> $ret;)*
+        }
+
+        $(
+            #[cfg(windows)]
+            unsafe fn $name($($arg: $ty),*) -> $ret {
+                static ADDRESS: std::sync::atomic::AtomicPtr<c_void> = std::sync::atomic::AtomicPtr::new(ptr::null_mut());
+                let mut address = ADDRESS.load(std::sync::atomic::Ordering::Relaxed);
+                if address.is_null() {
+                    address = windows::symbol(concat!(stringify!($name), "\0").as_bytes());
+                    ADDRESS.store(address, std::sync::atomic::Ordering::Relaxed);
+                }
+                // SAFETY: the symbol is the N-API function of the same name, with this signature
+                let function: unsafe extern "C" fn($($ty),*) -> $ret = std::mem::transmute(address);
+                function($($arg),*)
+            }
+        )*
+    };
+}
+
+/// the lookup of the N-API functions on windows, see [`napi_functions`]
+#[cfg(windows)]
+mod windows {
+    use std::ffi::c_void;
+    use std::os::raw::c_char;
+    use std::ptr;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    /// the address of an N-API function (a nul terminated name): exported by the executable of the process, or by
+    /// the node library of a process that embeds node (`libnode.dll`, `node.dll`)
+    pub(crate) fn symbol(name: &[u8]) -> *mut c_void {
+        let libraries: [&str; 2] = ["libnode.dll", "node.dll"];
+        // SAFETY: the module handles are not freed (GetModuleHandleW does not increment the reference count), the names
+        // are nul terminated
+        unsafe {
+            let address = GetProcAddress(GetModuleHandleW(ptr::null()), name.as_ptr() as *const c_char);
+            if !address.is_null() {
+                return address;
+            }
+            for library in libraries {
+                let wide: Vec<u16> = library.encode_utf16().chain(std::iter::once(0)).collect();
+                let module = GetModuleHandleW(wide.as_ptr());
+                if !module.is_null() {
+                    let address = GetProcAddress(module, name.as_ptr() as *const c_char);
+                    if !address.is_null() {
+                        return address;
+                    }
+                }
+            }
+        }
+        let name = String::from_utf8_lossy(&name[..name.len() - 1]);
+        eprintln!("css-parser-napi: the N-API function {name} is not exported by the process");
+        std::process::abort();
+    }
+}
+
+napi_functions! {
     fn napi_create_function(env: napi_env, name: *const c_char, length: usize, cb: napi_callback, data: *mut c_void, result: *mut napi_value) -> napi_status;
     fn napi_set_named_property(env: napi_env, object: napi_value, name: *const c_char, value: napi_value) -> napi_status;
     fn napi_get_cb_info(env: napi_env, info: napi_callback_info, argc: *mut usize, argv: *mut napi_value, this: *mut napi_value, data: *mut *mut c_void) -> napi_status;
@@ -37,6 +110,7 @@ extern "C" {
     fn napi_get_and_clear_last_exception(env: napi_env, result: *mut napi_value) -> napi_status;
     fn napi_is_exception_pending(env: napi_env, result: *mut bool) -> napi_status;
     fn napi_adjust_external_memory(env: napi_env, change_in_bytes: i64, adjusted_value: *mut i64) -> napi_status;
+
 }
 
 thread_local! {

@@ -31,19 +31,13 @@ if (!existsSync(join(rust, "Cargo.toml")) || !existsSync(join(here, "dist"))) {
     process.exit(1);
 }
 
-const libraries = {
-    darwin: "libcss_parser_napi.dylib",
-    linux: "libcss_parser_napi.so",
-};
-const library = libraries[process.platform];
-
-if (library === undefined) {
-    console.error(
-        `@tbela99/rust-css-parser-napi: the N-API addon cannot be built on ${process.platform} (macOS and Linux only). ` +
-            "Use @tbela99/rust-css-parser-wasm instead.",
-    );
-    process.exit(1);
-}
+// the library built by cargo: windows, macOS, the other unix systems (linux, freebsd, ...)
+const library =
+    process.platform === "win32"
+        ? "css_parser_napi.dll"
+        : process.platform === "darwin"
+          ? "libcss_parser_napi.dylib"
+          : "libcss_parser_napi.so";
 
 const cargo = process.env.CARGO ?? "cargo";
 

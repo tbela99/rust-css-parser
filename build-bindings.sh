@@ -92,10 +92,11 @@ napi_package() {
 for target in $targets; do
     case "$target" in
         napi)
+            # the library built by cargo: windows (git bash, msys2, cygwin), macOS, the other unix systems
             case "$(uname -s)" in
+                MINGW* | MSYS* | CYGWIN* | Windows_NT) library=css_parser_napi.dll ;;
                 Darwin) library=libcss_parser_napi.dylib ;;
-                Linux) library=libcss_parser_napi.so ;;
-                *) echo 'the N-API build supports macOS and Linux.' >&2; exit 1 ;;
+                *) library=libcss_parser_napi.so ;;
             esac
             cargo build --release -p css-parser-napi
             napi_package

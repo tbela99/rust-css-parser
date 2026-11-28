@@ -51,7 +51,7 @@ A non-exhaustive list of features is provided below:
 Two packages are available:
 
 - `@tbela99/rust-css-parser-wasm`: the WebAssembly module, for Node.js and the browsers
-- `@tbela99/rust-css-parser-napi`: the N-API addon, for Node.js on macOS and Linux (the fastest)
+- `@tbela99/rust-css-parser-napi`: the N-API addon, for Node.js on macOS, Linux and Windows (the fastest)
 
 ### From NPM
 

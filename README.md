@@ -24,7 +24,7 @@ The repository is a monorepo: a Cargo workspace and an npm workspace.
 
 ```shell
 npm install @tbela99/rust-css-parser-wasm   # Node.js and the browsers
-npm install @tbela99/rust-css-parser-napi   # Node.js, macOS and Linux
+npm install @tbela99/rust-css-parser-napi   # Node.js, macOS, Linux and Windows
 ```
 
 `@tbela99/rust-css-parser-napi` builds its addon when it is installed: it requires the

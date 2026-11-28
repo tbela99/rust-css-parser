@@ -129,7 +129,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest ]
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
         node-version: [ 22.x, 26.x ]
 
     steps:
@@ -157,24 +157,33 @@ jobs:
       # stages the rust sources (extensions/css-parser-napi/rust) and the javascript modules
       - name: Build
         run: npm run build:napi
+      # the temporary directory as a posix path: windows (git bash) gives `D:\a\_temp`. the files of the package are
+      # listed by npm (`tar` reads `D:` as a remote host on windows)
       - name: Pack
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/pack"
-          npm pack --workspace extensions/css-parser-napi --ignore-scripts --pack-destination "$RUNNER_TEMP/pack"
-          if tar tzf "$RUNNER_TEMP"/pack/*.tgz | grep -q '\.node$'; then
-            echo 'the package must not contain the N-API addon' >&2
-            exit 1
-          fi
+          temp=$(cd "$RUNNER_TEMP" && pwd)
+          mkdir -p "$temp/pack"
+          npm pack --workspace extensions/css-parser-napi --ignore-scripts --pack-destination "$temp/pack" --json > "$temp/pack.json"
+          node -e '
+          // an array of packages (npm 10, 11), or the packages by name (npm 12)
+          const json = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+          const packs = (Array.isArray(json) ? json : Object.values(json)).flat();
+          if (packs.length === 0 || packs.some((pack) => pack.files.some((file) => file.path.endsWith(".node")))) {
+            console.error("the package must not contain the N-API addon");
+            process.exit(1);
+          }
+          ' "$temp/pack.json"
       # outside of the repository, like a client. the install script is run explicitly as well: recent npm versions
       # block the install scripts that are not approved
       - name: Install the package and build the addon
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/client"
-          cd "$RUNNER_TEMP/client"
+          temp=$(cd "$RUNNER_TEMP" && pwd)
+          mkdir -p "$temp/client"
+          cd "$temp/client"
           npm init -y > /dev/null
-          npm install "$RUNNER_TEMP"/pack/*.tgz --foreground-scripts
+          npm install "$temp"/pack/*.tgz --foreground-scripts
           package=node_modules/@tbela99/rust-css-parser-napi
           if [ ! -f "$package/dist/css_parser.node" ]; then
             node "$package/install.js"

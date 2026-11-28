@@ -1,7 +1,7 @@
 # Build the extensions of the workspace (css-parser-napi: the N-API addon, css-parser-wasm: the WebAssembly module),
 # then run the rust tests and the specs (N-API and WASM in node, WASM in the browsers)
 
-name: CI
+name: Deployment
 
 on:
   push:

@@ -16,6 +16,7 @@ use crate::parser::utils::codes::{hash_range, hash_string, CodeUnits};
 use std::any::Any;
 use crate::utils::fx::HashMap;
 use std::cell::RefCell;
+use crate::parser::input::Utf8Text;
 use std::rc::Rc;
 
 /// where the code units of an interned string are stored. a value that is not negative is the index of a source
@@ -299,6 +300,8 @@ pub struct StringTable {
     slots: Vec<i32>,
     /// code units of the sources, by source index
     texts: Vec<Option<CodeUnits>>,
+    /// utf-8 sources: the positions of the non ascii characters, by source index. the offsets are byte offsets
+    utf8: Vec<Option<Rc<Utf8Text>>>,
     derived_values: Vec<Option<HashMap<u32, Box<dyn Any>>>>,
     flags: Vec<u8>,
     /// id of the lowercase string + 1, by id
@@ -364,6 +367,7 @@ impl StringTable {
             ends: vec![0; 256],
             slots: vec![0; 512],
             texts: Vec::new(),
+            utf8: Vec::new(),
             derived_values: Vec::new(),
             flags: Vec::new(),
             lowers: Vec::new(),
@@ -373,11 +377,21 @@ impl StringTable {
     }
 
     /// set the code units of a source: the strings of the source are ranges of it. the buffer is shared, not copied
-    pub fn set_text(&mut self, source: usize, codes: CodeUnits) {
+    pub fn set_text(&mut self, source: usize, codes: CodeUnits, utf8: Option<Rc<Utf8Text>>) {
         if self.texts.len() <= source {
             self.texts.resize(source + 1, None);
+            self.utf8.resize(source + 1, None);
         }
         self.texts[source] = Some(codes);
+        self.utf8[source] = utf8;
+    }
+
+    /// the utf-16 offset of an offset of a source: the offsets of the utf-8 sources are byte offsets
+    pub fn utf16_offset(&self, source: usize, offset: usize) -> usize {
+        match self.utf8.get(source) {
+            Some(Some(utf8)) => utf8.utf16(offset),
+            _ => offset,
+        }
     }
 
     /// kept for parity with typescript: the code units are the text, there is nothing to release
@@ -883,6 +897,15 @@ impl StringTable {
         self.starts[..count].copy_from_slice(&data.starts[..count]);
         self.ends[..count].copy_from_slice(&data.ends[..count]);
         self.texts = data.texts.clone();
+        // the utf-8 sources: their bytes are not ascii
+        self.utf8 = data
+            .texts
+            .iter()
+            .map(|text| match text {
+                Some(CodeUnits::Bytes(bytes)) => Utf8Text::from_bytes(bytes),
+                _ => None,
+            })
+            .collect();
         self.pool = data.pool.clone();
         for id in 0..count {
             if data.sources[id] == StringSource::Value {

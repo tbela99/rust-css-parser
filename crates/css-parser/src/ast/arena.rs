@@ -13,6 +13,7 @@ use super::strings::{StringBuilder, StringDerived, StringFlag, StringTable, Stri
 use super::types::{EnumAstNodeStatus, EnumToken};
 use super::walk::{NodeWalker, ValueWalker, WalkerFilter, WalkerOptions, WalkerValueOptions};
 use crate::parser::utils::codes::CodeUnits;
+use crate::parser::input::Utf8Text;
 use crate::types::ErrorDescription;
 use std::cell::{Cell, RefCell, UnsafeCell};
 use crate::utils::fx::HashMap;
@@ -389,8 +390,13 @@ impl Arena {
     }
 
     /// set the code units of a source: the strings interned from the source are ranges of it
-    pub fn set_source_text(&self, source: usize, codes: CodeUnits) {
-        self.strings().set_text(source, codes);
+    pub fn set_source_text(&self, source: usize, codes: CodeUnits, utf8: Option<Rc<Utf8Text>>) {
+        self.strings().set_text(source, codes, utf8);
+    }
+
+    /// the utf-16 offset of an offset of a source: the offsets of the utf-8 sources are byte offsets
+    pub fn utf16_offset(&self, source: usize, offset: usize) -> usize {
+        self.strings().utf16_offset(source, offset)
     }
 
     pub fn release_source_codes(&self, source: usize) {
@@ -1989,7 +1995,13 @@ impl AstArena {
         if self.flags.get(id) & EnumAstNodeStatus::HasLocation == 0 {
             return None;
         }
-        Some(SourceLocation { sta: self.get_span_start(id), end: self.get_span_end(id), src_id: self.get_source(id) })
+        // utf-8 css: the spans are byte offsets, the locations are utf-16 offsets
+        let source = self.get_source_id(id) as usize;
+        Some(SourceLocation {
+            sta: self.utf16_offset(source, self.get_span_start(id) as usize) as u32,
+            end: self.utf16_offset(source, self.get_span_end(id) as usize) as u32,
+            src_id: self.get_source(id),
+        })
     }
 
     /// source id of the node location

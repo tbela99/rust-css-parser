@@ -3,6 +3,13 @@
 The changes of the port. The changes of the parser itself are in the changelog of
 [@tbela99/css-parser](https://github.com/tbela99/css-parser/blob/master/CHANGELOG.md): the port follows its versions.
 
+# v2.3.3
+
+## Performance
+
+- [x] tokenizer: a UTF-8 input that is not ASCII is tokenized from its bytes, like an ASCII input: it is not copied to UTF-16 code units, the copy is not kept by the arena. the positions of the tokens are byte offsets, the locations of the nodes, the columns of the errors and of the source maps, and `stats.bytesIn` are still UTF-16 offsets. the input that is not valid UTF-8, that contains U+2028, U+2029 or U+212A, or that is mostly not ASCII, and the streams, are decoded to UTF-16 code units as before. the non-ASCII stylesheets are parsed 2 to 6% faster with N-API, 5 to 10% faster with WebAssembly (test/files/css/larger.css: 509 ms to 481 ms with N-API, 648 ms to 597 ms with WebAssembly)
+- [x] bindings: `arena.setSourceText()` with UTF-8 bytes that are not ASCII reads the source from its bytes (the offsets are byte offsets), like the TypeScript library. a string table imported with a UTF-8 source computes the positions of its non-ASCII characters again
+
 # v2.3.2
 
 ## Performance

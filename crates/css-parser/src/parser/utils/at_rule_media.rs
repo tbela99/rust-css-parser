@@ -1,14 +1,16 @@
 //! Port of `src/parser/utils/at-rule-media.ts`.
 
 use crate::ast::arena::{AstArena, TokenField, TokenValue};
-use crate::ast::math::expression::evaluate;
+use crate::ast::math::expression::{build_expression, evaluate};
 use crate::ast::math::math::gcd;
 use crate::ast::types::EnumToken;
 use crate::options::ParserOptions;
 use crate::parser::utils::text::equals_ignore_case;
 use crate::syntax::constants::{is_function_def_type, mFGT, mFLT, tokens_func_def_map, MEDIA_TYPES};
 use crate::types::ErrorDescription;
-use crate::validation::match_::{create_validation_context, drop_error, function_syntax, get_mf_info, is_mf_value, match_all_syntaxes, trim_array, Syntax};
+use crate::validation::match_::{
+    create_validation_context, drop_error, function_syntax, get_mf_info, is_mf_value, match_all_syntaxes, trim_array, without_comma_whitespace, Syntax,
+};
 use crate::validation::parser::typedef::MediaFeatureType;
 
 fn trimmed(arena: &AstArena, tokens: &[u32]) -> Vec<u32> {
@@ -53,7 +55,8 @@ fn evaluate_calc(arena: &AstArena, val: &mut [u32]) {
     for l in 0..val.len() {
         if arena.data_types.get(val[l]) == EnumToken::MathFunctionTokenType && arena.string_equals(arena.string_value.get(val[l]), "calc") {
             let value = evaluate(arena, &[val[l]]);
-            if value.len() == 1 {
+            // a calculation that is not computed (`calc(var(--a) * 4)`) keeps its calc()
+            if value.len() == 1 && arena.data_types.get(value[0]) != EnumToken::BinaryExpressionTokenType {
                 arena.copy_location(value[0], val[l]);
                 val[l] = value[0];
             }
@@ -158,6 +161,15 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
                 i += 1;
                 continue;
             }
+            // `<` and `>` are the operators of a range: `(width < 400px)`, `(400px > width)`
+            if t(current) == EnumToken::LiteralTokenType {
+                let value = arena.resolve_string(arena.string_value.get(current));
+                if &*value == "<" {
+                    arena.data_types.set(current, EnumToken::LtTokenType);
+                } else if &*value == ">" {
+                    arena.data_types.set(current, EnumToken::GtTokenType);
+                }
+            }
             'sw: {
                 match t(current) {
                     EnumToken::ColonTokenType
@@ -195,9 +207,14 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
                             let func = tokens[index as usize];
                             arena.span_location(func, func, current);
                             arena.data_types.set(func, tokens_func_def_map(t(func)).unwrap_or(0));
-                            let inner = trimmed(arena, &slice(&tokens, index + 1, tokens.len() as isize - 1));
+                            let inner = without_comma_whitespace(arena, &trimmed(arena, &slice(&tokens, index + 1, tokens.len() as isize - 1)));
                             arena.set_token_list(func, &inner);
                             tokens.truncate(index as usize + 1);
+                            // the arguments of calc() are an expression, like in a declaration
+                            if t(func) == EnumToken::MathFunctionTokenType && arena.string_equals_ignore_case(arena.string_value.get(func), "calc") && arena.token_count(func) > 0 {
+                                let expression = build_expression(arena, &arena.tokens(func));
+                                arena.set_token_list(func, &[expression]);
+                            }
                             // looked up once per function name, the children of the syntax are borrowed
                             let syntax = function_syntax(arena, func);
                             let chi: Option<&[Syntax]> = syntax.as_ref().and_then(|s| s.first()).map(|f| f.children());
@@ -255,8 +272,28 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
                             let op = *stack.last().unwrap();
                             let index2 = index_of(&tokens, Some(op));
                             let index3 = index_of(&tokens, if stack.len() >= 2 { Some(stack[stack.len() - 2]) } else { None });
-                            let names = trimmed(arena, &slice(&tokens, index3 + 1, index2));
+                            let mut names = trimmed(arena, &slice(&tokens, index3 + 1, index2));
                             let mut values = trimmed(arena, &slice(&tokens, index2 + 1, tokens.len() as isize - 1));
+                            // the value is before the name: `(400px <= width)` is `(width >= 400px)`. the operands are
+                            // swapped and the operator is reversed
+                            if t(op) != EnumToken::ColonTokenType {
+                                let left = names.iter().copied().find(|&n| !is_ws(arena, n));
+                                let right = values.iter().copied().find(|&n| !is_ws(arena, n));
+                                let is_name = |x: u32| matches!(t(x), EnumToken::IdenTokenType | EnumToken::MediaFeatureTokenType);
+                                if let (Some(left), Some(right)) = (left, right) {
+                                    if !is_name(left) && is_name(right) {
+                                        std::mem::swap(&mut names, &mut values);
+                                        let reversed = match t(op) {
+                                            EnumToken::LtTokenType => EnumToken::GtTokenType,
+                                            EnumToken::LteTokenType => EnumToken::GteTokenType,
+                                            EnumToken::GtTokenType => EnumToken::LtTokenType,
+                                            EnumToken::GteTokenType => EnumToken::LteTokenType,
+                                            other => other,
+                                        };
+                                        arena.data_types.set(op, reversed);
+                                    }
+                                }
+                            }
                             let filtered_names: Vec<u32> = names.iter().copied().filter(|&n| !is_ws(arena, n)).collect();
                             let name = filtered_names.first().map_or(String::new(), |&n| arena.resolve_string(arena.string_value.get(n)).to_string());
                             let info = get_mf_info(&name);

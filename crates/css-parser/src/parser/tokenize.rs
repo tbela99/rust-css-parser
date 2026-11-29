@@ -1815,6 +1815,8 @@ impl Tokenizer {
                             return self.make_token(Some(EnumToken::CssTypeTokenType), None, false);
                         }
                     }
+                    // `<` is an operator, like `>`: `(width < 400px)`
+                    return self.make_token(Some(EnumToken::LtTokenType), None, false);
                 }
                 HASH => {
                     if pending {

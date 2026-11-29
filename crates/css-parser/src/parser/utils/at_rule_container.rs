@@ -7,7 +7,8 @@ use crate::parser::utils::text::equals_ignore_case;
 use crate::syntax::constants::{is_function_def_type, mFGT, mFLT, tokens_func_def_map};
 use crate::types::ErrorDescription;
 use crate::validation::config::get_syntax_rule;
-use crate::validation::match_::{create_validation_context, drop_error, match_all_syntaxes, trim_array};
+use crate::ast::math::expression::{build_expression, evaluate};
+use crate::validation::match_::{create_validation_context, drop_error, match_all_syntaxes, trim_array, without_comma_whitespace};
 use crate::validation::parser::typedef::ValidationSyntaxGroupEnum;
 
 fn trimmed(arena: &AstArena, v: &[u32]) -> Vec<u32> {
@@ -137,12 +138,68 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
                         }
                     }
                     EnumToken::EndParensTokenType => {
-                        if top(&stack).is_some_and(|s| mFGT.contains(&s) || mFLT.contains(&s) || s == EnumToken::DelimTokenType || s == EnumToken::ColonTokenType) {
+                        let is_range_op = |s: u8| mFGT.contains(&s) || mFLT.contains(&s);
+                        // a range with two operators: `(400px < width < 700px)`
+                        if stack.len() > 2 && is_range_op(t(stack[stack.len() - 1])) && is_range_op(t(stack[stack.len() - 2])) {
+                            let op2 = stack.pop().unwrap();
+                            let op = stack.pop().unwrap();
+                            let index0 = index_of(&tokens, stack.last().copied());
+                            let index1 = index_of(&tokens, Some(op));
+                            let index2 = index_of(&tokens, Some(op2));
+                            let left = trimmed(arena, &slice(&tokens, index0 + 1, index1));
+                            let names = trimmed(arena, &slice(&tokens, index1 + 1, index2));
+                            let right = trimmed(arena, &slice(&tokens, index2 + 1, tokens.len() as isize - 1));
+                            let range_query = arena.create_token(EnumToken::MediaRangeQueryTokenType, TokenValue::None, None);
+                            arena.set_token_list(arena.field_list(range_query, TokenField::L), &left);
+                            arena.set_token_list(arena.field_list(range_query, TokenField::Op), &[op]);
+                            arena.set_token_list(arena.field_list(range_query, TokenField::Val), &names);
+                            arena.set_token_list(arena.field_list(range_query, TokenField::Op2), &[op2]);
+                            arena.set_token_list(arena.field_list(range_query, TokenField::R), &right);
+                            if !left.is_empty() && !right.is_empty() {
+                                arena.span_location(range_query, left[0], *right.last().unwrap());
+                            }
+                            let len = tokens.len() as isize;
+                            let s = (index0 + 1).clamp(0, len) as usize;
+                            let c = (len - index0 - 2).clamp(0, len - s as isize) as usize;
+                            tokens.splice(s..s + c, [range_query]);
+                        } else if top(&stack).is_some_and(|s| mFGT.contains(&s) || mFLT.contains(&s) || s == EnumToken::DelimTokenType || s == EnumToken::ColonTokenType) {
                             let index2 = index_of(&tokens, stack.last().copied());
                             let index3 = index_of(&tokens, if stack.len() >= 2 { Some(stack[stack.len() - 2]) } else { None });
-                            let names = trimmed(arena, &slice(&tokens, index3 + 1, index2));
-                            let values = trimmed(arena, &slice(&tokens, index2 + 1, tokens.len() as isize - 1));
+                            let mut names = trimmed(arena, &slice(&tokens, index3 + 1, index2));
+                            let mut values = trimmed(arena, &slice(&tokens, index2 + 1, tokens.len() as isize - 1));
                             let op = stack.pop().unwrap();
+                            // the value is before the name: `(400px <= width)` is `(width >= 400px)`. the operands are
+                            // swapped and the operator is reversed
+                            if t(op) != EnumToken::ColonTokenType {
+                                let left = names.iter().copied().find(|&n| !is_ws(arena, n));
+                                let right = values.iter().copied().find(|&n| !is_ws(arena, n));
+                                if let (Some(left), Some(right)) = (left, right) {
+                                    if t(left) != EnumToken::IdenTokenType && t(right) == EnumToken::IdenTokenType {
+                                        std::mem::swap(&mut names, &mut values);
+                                        let reversed = match t(op) {
+                                            EnumToken::LtTokenType => EnumToken::GtTokenType,
+                                            EnumToken::LteTokenType => EnumToken::GteTokenType,
+                                            EnumToken::GtTokenType => EnumToken::LtTokenType,
+                                            EnumToken::GteTokenType => EnumToken::LteTokenType,
+                                            other => other,
+                                        };
+                                        arena.data_types.set(op, reversed);
+                                    }
+                                }
+                            }
+                            // calc() is computed, like in a media query: `(width >= calc(100px * 4))` is `(width>=400px)`
+                            if options.compute_calc_expression == Some(true) {
+                                for value in values.iter_mut() {
+                                    if t(*value) == EnumToken::MathFunctionTokenType && arena.string_equals_ignore_case(arena.string_value.get(*value), "calc") {
+                                        let computed = evaluate(arena, &[*value]);
+                                        // a calculation that is not computed (`calc(var(--a) * 4)`) keeps its calc()
+                                        if computed.len() == 1 && t(computed[0]) != EnumToken::BinaryExpressionTokenType {
+                                            arena.copy_location(computed[0], *value);
+                                            *value = computed[0];
+                                        }
+                                    }
+                                }
+                            }
                             let token = arena.create_token(EnumToken::MediaQueryConditionTokenType, TokenValue::None, None);
                             arena.set_token_list(arena.field_list(token, TokenField::L), &names);
                             arena.set_token_list(arena.field_list(token, TokenField::Op), &[op]);
@@ -172,8 +229,13 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
                         if top(&stack).is_some_and(is_function_def_type) {
                             let func = tokens[index as usize];
                             arena.data_types.set(func, tokens_func_def_map(t(func)).unwrap_or(0));
-                            arena.set_token_list(func, &trimmed(arena, &slice(&tokens, index + 1, tokens.len() as isize - 1)));
+                            arena.set_token_list(func, &without_comma_whitespace(arena, &trimmed(arena, &slice(&tokens, index + 1, tokens.len() as isize - 1))));
                             arena.span_location(func, func, current);
+                            // the arguments of calc() are an expression, like in a declaration
+                            if t(func) == EnumToken::MathFunctionTokenType && arena.string_equals_ignore_case(arena.string_value.get(func), "calc") && arena.token_count(func) > 0 {
+                                let expression = build_expression(arena, &arena.tokens(func));
+                                arena.set_token_list(func, &[expression]);
+                            }
                             empty_message = format!("expecting '<{}-query>'", arena.resolve_string(arena.string_value.get(func)));
                         } else {
                             if index < 0 {

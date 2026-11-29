@@ -221,7 +221,8 @@ fn render_simple_into(arena: &AstArena, token: u32, out: &mut String) -> bool {
         EnumToken::ColonTokenType => out.push(':'),
         EnumToken::SemiColonTokenType => out.push(';'),
         EnumToken::CommaTokenType => out.push(','),
-        // no fraction: no child
+        // no fraction: no child. NaN and the infinities are calculations, see render_non_finite()
+        EnumToken::NumberTokenType if !arena.numeric_value.get(token).is_finite() => out.push_str(&render_non_finite(arena, token, "")),
         EnumToken::NumberTokenType => crate::syntax::syntax::with_minified_number(arena.numeric_value.get(token), |v| out.push_str(v)),
         _ => return false,
     }
@@ -804,6 +805,52 @@ fn is_unminified_declaration(arena: &AstArena, node: u32) -> bool {
 }
 
 /// render a declaration: `name:value`, without the semicolon
+/// the math functions that are not a calculation context: their arguments are not calculations (`minmax(NaN*1px, 1fr)`
+/// is invalid)
+const NOT_CALCULATION_FUNCTIONS: [&str; 3] = ["minmax", "repeat", "fit-content"];
+
+/// where a token is rendered, see [`render_non_finite`]
+#[derive(PartialEq)]
+enum CalculationContext {
+    /// not in a calculation: `calc()` is added
+    None,
+    /// an argument of a math function: `calc(NaN*1px)`, `min(1px, NaN*1px)`
+    Argument,
+    /// an operand of an operator: `calc(2 / (NaN*1px))`
+    Operand,
+}
+
+/// the calculation context of a token: the math function or the operator that contains it
+fn calculation_context(arena: &AstArena, token: u32) -> CalculationContext {
+    let mut parent = arena.get_parent(token);
+    while parent != 0 {
+        match arena.data_types.get(parent) {
+            EnumToken::ListTokenType => parent = arena.get_parent(parent),
+            EnumToken::BinaryExpressionTokenType => return CalculationContext::Operand,
+            EnumToken::MathFunctionTokenType => {
+                let name = arena.with_string(arena.string_value.get(parent), |name| name.to_ascii_lowercase());
+                return if NOT_CALCULATION_FUNCTIONS.contains(&name.as_str()) { CalculationContext::None } else { CalculationContext::Argument };
+            }
+            _ => return CalculationContext::None,
+        }
+    }
+    CalculationContext::None
+}
+
+/// render a number, a percentage or a dimension that is NaN or infinite: a calculation (`NaN*1px`, `1/0*1rad`), in
+/// `calc()` outside of a math function. `NaNpx` and `NaN` are identifiers, not numbers
+fn render_non_finite(arena: &AstArena, token: u32, unit: &str) -> String {
+    let value = arena.numeric_value.get(token);
+    let number = if value.is_nan() { "NaN" } else if value > 0.0 { "1/0" } else { "-1/0" };
+    let result = if unit.is_empty() { number.to_string() } else { format!("{number}*1{unit}") };
+    match calculation_context(arena, token) {
+        CalculationContext::Argument => result,
+        CalculationContext::Operand if unit.is_empty() && number == "NaN" => result,
+        CalculationContext::Operand => format!("({result})"),
+        CalculationContext::None => format!("calc({result})"),
+    }
+}
+
 /// render a declaration without memoization: `name:value`, without the semicolon
 fn render_declaration_string(arena: &AstArena, node: u32, options: &RenderOptions, cache: &RenderCache, reducer: &Reducer) -> String {
     let unminified;
@@ -1066,14 +1113,56 @@ pub fn render_declaration_value(arena: &AstArena, node: u32, minify_values: bool
     let mut pending = 0u32;
     let mut check = true;
     let mut drop_whitespace = false;
+    // the value of a custom property is kept as it is written
+    let custom = arena.with_string(arena.name.get(node), |name| name.starts_with("--"));
+    // a ratio whose denominator is 1 is a number: `aspect-ratio: 3/1` is `aspect-ratio: 3`
+    let ratio = arena.with_string(arena.name.get(node), |name| name.eq_ignore_ascii_case("aspect-ratio"));
+    // the denominator that is skipped, see ratio
+    let mut skip_until = 0u32;
     while token != 0 {
         let typ = t(token);
+        if skip_until != 0 {
+            if token == skip_until {
+                skip_until = 0;
+            }
+            token = arena.next_sibling.get(token);
+            continue;
+        }
         if drop_whitespace {
             drop_whitespace = false;
             if typ == EnumToken::WhitespaceTokenType {
                 token = arena.next_sibling.get(token);
                 continue;
             }
+        }
+        // the whitespace around a `/` separator is dropped: `aspect-ratio: 16/9`, `font: 12px/1.5 serif`
+        if !custom && is_slash(arena, token) {
+            if pending != 0 && t(pending) == EnumToken::WhitespaceTokenType {
+                pending = 0;
+            }
+            if ratio {
+                let mut denominator = arena.next_sibling.get(token);
+                while denominator != 0 && t(denominator) == EnumToken::WhitespaceTokenType {
+                    denominator = arena.next_sibling.get(denominator);
+                }
+                // `3/1` is `3`: the separator and the denominator are skipped
+                if denominator != 0
+                    && t(denominator) == EnumToken::NumberTokenType
+                    && !arena.has_fraction(denominator)
+                    && arena.numeric_value.get(denominator) == 1.0
+                {
+                    skip_until = denominator;
+                    token = arena.next_sibling.get(token);
+                    continue;
+                }
+            }
+            if pending != 0 {
+                reducer.reduce(arena, &mut rendered, pending);
+            }
+            pending = token;
+            drop_whitespace = true;
+            token = arena.next_sibling.get(token);
+            continue;
         }
         if !check {
             check = true;
@@ -1137,6 +1226,74 @@ fn render_field(arena: &AstArena, token: u32, field: u32, options: &RenderOption
     match arena.get_child_at(token, field) {
         None => String::new(),
         Some(list) => render_list(arena, arena.first_token.get(list), options, cache, reducer),
+    }
+}
+
+/// the media features whose value is a ratio
+const RATIO_FEATURES: [&str; 6] =
+    ["aspect-ratio", "min-aspect-ratio", "max-aspect-ratio", "device-aspect-ratio", "min-device-aspect-ratio", "max-device-aspect-ratio"];
+
+/// true if a token is a media feature whose value is a ratio (`aspect-ratio`, `device-aspect-ratio`)
+fn is_ratio_feature(arena: &AstArena, token: u32) -> bool {
+    token != 0
+        && matches!(arena.data_types.get(token), EnumToken::MediaFeatureTokenType | EnumToken::IdenTokenType)
+        && arena.with_string(arena.string_value.get(token), |name| RATIO_FEATURES.iter().any(|f| f.eq_ignore_ascii_case(name)))
+}
+
+/// the tokens of a ratio without the denominators that are 1: `3/1` is `3`, `3 / 1` is `3`
+fn without_unit_denominator(arena: &AstArena, tokens: &[u32]) -> Vec<u32> {
+    let t = |x: u32| arena.data_types.get(x);
+    let mut result: Vec<u32> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if is_slash(arena, tokens[i]) {
+            let mut next = i + 1;
+            while next < tokens.len() && t(tokens[next]) == EnumToken::WhitespaceTokenType {
+                next += 1;
+            }
+            let previous = result.iter().rposition(|&x| t(x) != EnumToken::WhitespaceTokenType);
+            if let Some(previous) = previous {
+                if next < tokens.len()
+                    && t(result[previous]) == EnumToken::NumberTokenType
+                    && t(tokens[next]) == EnumToken::NumberTokenType
+                    && !arena.has_fraction(tokens[next])
+                    && arena.numeric_value.get(tokens[next]) == 1.0
+                {
+                    // the whitespace before the separator, the separator and the denominator are dropped
+                    result.truncate(previous + 1);
+                    i = next + 1;
+                    continue;
+                }
+            }
+        }
+        result.push(tokens[i]);
+        i += 1;
+    }
+    result
+}
+
+/// render tokens with the reducer
+fn render_tokens(arena: &AstArena, tokens: &[u32], options: &RenderOptions, cache: Option<&RenderCache>, reducer: Option<&Reducer>) -> String {
+    let own_reducer;
+    let reducer: &Reducer = match reducer {
+        Some(r) => r,
+        None => {
+            own_reducer = Reducer::new(options, cache);
+            &own_reducer
+        }
+    };
+    let mut result = String::new();
+    for &token in tokens {
+        reducer.reduce(arena, &mut result, token);
+    }
+    result
+}
+
+/// render a field that is a ratio, without its denominator when it is 1, see [`without_unit_denominator`]
+fn render_ratio_field(arena: &AstArena, token: u32, field: u32, options: &RenderOptions, cache: Option<&RenderCache>, reducer: Option<&Reducer>) -> String {
+    match arena.get_child_at(token, field) {
+        None => String::new(),
+        Some(list) => render_tokens(arena, &without_unit_denominator(arena, &arena.tokens(list)), options, cache, reducer),
     }
 }
 
@@ -1628,14 +1785,25 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
                     render_value_with(arena, l, options, cache, None).into()
                 };
                 result.push(if op == EnumToken::Mul { '*' } else { '/' });
-                if needs_parens(r) {
+                // the right operand is in parentheses when it is a sum, or a product or a fraction divided:
+                // `a / (b * c)`, `a / (10 / 3)`
+                if needs_parens(r)
+                    || (op == EnumToken::Div
+                        && ((t(r) == EnumToken::BinaryExpressionTokenType) || t(r) == EnumToken::FractionTokenType || arena.has_fraction(r)))
+                {
                     result.push_str(&format!("({})", render_value_with(arena, r, options, cache, None)));
                 } else {
                     result.push_str(&render_value_with(arena, r, options, cache, None));
                 }
                 return result;
             }
-            format!("{}{}{}", render_value_with(arena, l, options, cache, None), if op == EnumToken::Add { " + " } else { " - " }, render_value_with(arena, r, options, cache, None))
+            // a sum subtracted is in parentheses: `a - (b + c)`
+            let right = if op == EnumToken::Sub && needs_parens(r) {
+                format!("({})", render_value_with(arena, r, options, cache, None))
+            } else {
+                render_value_with(arena, r, options, cache, None).into()
+            };
+            format!("{}{}{}", render_value_with(arena, l, options, cache, None), if op == EnumToken::Add { " + " } else { " - " }, right)
         }
         EnumToken::FractionTokenType => {
             let numerator = arena.first_child.get(token);
@@ -1739,6 +1907,10 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
                     return format!("{}({})", s(arena.string_value.get(token)), render_value_with(arena, first, options, cache, Some(reducer_ref)));
                 }
             }
+            // a media range of a ratio: `(1/1 < aspect-ratio < 3/1)` is `(1 < aspect-ratio < 3)`
+            if typ == EnumToken::ParensTokenType && arena.tokens(token).iter().any(|&child| is_ratio_feature(arena, child)) {
+                return format!("({})", render_tokens(arena, &without_unit_denominator(arena, &arena.tokens(token)), options, cache, reducer));
+            }
             format!("{}({})", s(arena.string_value.get(token)), render_reduced(arena, arena.first_token.get(token), options, cache, reducer))
         }
         EnumToken::BlockStartTokenType => "{".into(),
@@ -1777,6 +1949,9 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
         | EnumToken::UserDefinedDimensionTokenType => render_dimension(arena, token, options, cache, minify_values),
         EnumToken::FlexTokenType | EnumToken::PercentageTokenType => {
             let uni = if typ == EnumToken::PercentageTokenType { "%" } else { "fr" };
+            if !arena.has_fraction(token) && !arena.numeric_value.get(token).is_finite() {
+                return render_non_finite(arena, token, uni).into();
+            }
             let perc = if arena.has_fraction(token) {
                 String::from(render_value_with(arena, arena.get_fraction(token), options, cache, None))
             } else {
@@ -1791,7 +1966,9 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
             }
         }
         EnumToken::NumberTokenType => {
-            if arena.has_fraction(token) {
+            if !arena.has_fraction(token) && !arena.numeric_value.get(token).is_finite() {
+                render_non_finite(arena, token, "").into()
+            } else if arena.has_fraction(token) {
                 String::from(render_value_with(arena, arena.get_fraction(token), options, cache, None))
             } else {
                 minify_number(arena.numeric_value.get(token))
@@ -1881,23 +2058,40 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
             } else {
                 " "
             };
+            // a ratio whose denominator is 1 is a number: `(aspect-ratio: 3/1)` is `(aspect-ratio:3)`
+            let ratio = is_ratio_feature(arena, arena.field(token, TokenField::L));
             format!(
                 "{}{}{}{}{}",
                 render_field(arena, token, TokenField::L, options, cache, reducer),
                 indent,
                 render_value_with(arena, op, options, cache, reducer),
                 indent,
-                render_field(arena, token, TokenField::R, options, cache, reducer)
+                if ratio {
+                    render_ratio_field(arena, token, TokenField::R, options, cache, reducer)
+                } else {
+                    render_field(arena, token, TokenField::R, options, cache, reducer)
+                }
             )
         }
-        EnumToken::MediaRangeQueryTokenType => format!(
-            "{}{}{}{}{}",
-            render_field(arena, token, TokenField::L, options, cache, reducer),
-            render_value_with(arena, arena.field(token, TokenField::Op), options, cache, reducer),
-            render_field(arena, token, TokenField::Val, options, cache, reducer),
-            render_value_with(arena, arena.field(token, TokenField::Op2), options, cache, reducer),
-            render_field(arena, token, TokenField::R, options, cache, reducer)
-        ),
+        EnumToken::MediaRangeQueryTokenType => {
+            // a ratio whose denominator is 1 is a number: `(1/1<aspect-ratio<3/1)` is `(1<aspect-ratio<3)`
+            let ratio = is_ratio_feature(arena, arena.field(token, TokenField::Val));
+            let bound = |field: u32| {
+                if ratio {
+                    render_ratio_field(arena, token, field, options, cache, reducer)
+                } else {
+                    render_field(arena, token, field, options, cache, reducer)
+                }
+            };
+            format!(
+                "{}{}{}{}{}",
+                bound(TokenField::L),
+                render_value_with(arena, arena.field(token, TokenField::Op), options, cache, reducer),
+                render_field(arena, token, TokenField::Val, options, cache, reducer),
+                render_value_with(arena, arena.field(token, TokenField::Op2), options, cache, reducer),
+                bound(TokenField::R)
+            )
+        }
         EnumToken::MediaFeatureTokenType => s(arena.string_value.get(token)).to_string(),
         EnumToken::NotTokenType => "not".into(),
         EnumToken::OnlyTokenType => "only".into(),
@@ -1923,6 +2117,9 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
 /// render a dimension: the angles are rendered in the shortest unit, the zero dimensions without unit
 fn render_dimension(arena: &AstArena, token: u32, options: &RenderOptions, cache: Option<&RenderCache>, minify_values: bool) -> String {
     let typ = arena.data_types.get(token);
+    if !arena.has_fraction(token) && !arena.numeric_value.get(token).is_finite() {
+        return arena.with_string(arena.unit.get(token), |unit| render_non_finite(arena, token, unit));
+    }
     let mut val = if arena.has_fraction(token) {
         String::from(render_value_with(arena, arena.get_fraction(token), options, cache, None))
     } else {
@@ -1986,10 +2183,27 @@ fn render_dimension(arena: &AstArena, token: u32, options: &RenderOptions, cache
 }
 
 /// remove the whitespace that is not needed: before `!important`, after a function
+/// true if a token is the `/` separator: `16 / 9`, `12px / 1.5`, `rgb(0 0 0 / 50%)`
+fn is_slash(arena: &AstArena, token: u32) -> bool {
+    arena.data_types.get(token) == EnumToken::LiteralTokenType && arena.with_string(arena.string_value.get(token), |s| s == "/")
+}
+
 pub fn filter_values(arena: &AstArena, values: &mut Vec<u32>) {
     let t = |x: u32| arena.data_types.get(x);
     let mut i = 0usize;
     while i < values.len() {
+        // the whitespace around a `/` separator is dropped
+        if is_slash(arena, values[i]) {
+            if i > 0 && t(values[i - 1]) == EnumToken::WhitespaceTokenType {
+                values.remove(i - 1);
+                i -= 1;
+            }
+            if values.get(i + 1).is_some_and(|&n| t(n) == EnumToken::WhitespaceTokenType) {
+                values.remove(i + 1);
+            }
+            i += 1;
+            continue;
+        }
         if t(values[i]) == EnumToken::ImportantTokenType && i > 0 && t(values[i - 1]) == EnumToken::WhitespaceTokenType {
             values.remove(i - 1);
         } else if is_function_type(t(values[i]))

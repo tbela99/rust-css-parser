@@ -47,6 +47,15 @@ pub fn alpha(arena: &AstArena, color: u32, alpha: Option<u32>) -> Option<u32> {
             return None;
         }
     }
+    // a calculation that is NaN is 0, the infinities are clamped to the range of the alpha channel (0 to 1)
+    if (typ == EnumToken::NumberTokenType || typ == EnumToken::PercentageTokenType)
+        && !arena.has_fraction(alpha)
+        && !arena.numeric_value.get(alpha).is_finite()
+    {
+        let value = arena.numeric_value.get(alpha);
+        let clamped = if value.is_nan() || value < 0.0 { 0.0 } else { 1.0 };
+        arena.reset_token(alpha, typ, TokenValue::Num(if typ == EnumToken::PercentageTokenType { clamped * 100.0 } else { clamped }), None);
+    }
     if arena.color_type.get(color) == ColorType::COLOR_MIX || &*arena.resolve_string(arena.unit.get(color)) == "rel" {
         color = convert_color(arena, color, get_color_type(arena, color).unwrap_or(ColorType::NONE))?;
         components = get_color_components(arena, color);

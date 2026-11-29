@@ -10,6 +10,7 @@ use super::config::{get_parsed_syntax, get_syntax_config};
 use super::first::{is_nullable, matching_alternatives, may_start_with};
 use super::parser::typedef::{MediaFeatureType, ValidationSyntaxGroupEnum, ValidationTokenEnum as V};
 use super::parser::types::{MatchMax, ValidationToken};
+use super::calc_type::{matches_calc_type, CalcTokens};
 use crate::ast::arena::AstArena;
 use crate::ast::strings::StringDerived;
 use crate::ast::types::EnumToken;
@@ -82,6 +83,20 @@ fn trim_whitespace_after(t: u8) -> bool {
 /// `funcTypes`: the function token types
 pub fn is_func_type(t: u8) -> bool {
     TOKENS_FUNC_DEF_MAP.iter().any(|(_, v)| *v == t) || t == EnumToken::FunctionTokenType || t == EnumToken::PseudoClassFuncTokenType
+}
+
+/// the arguments of a function without the whitespace around the commas: `min(1px, 2px)` is `min(1px,2px)`
+pub fn without_comma_whitespace(arena: &AstArena, tokens: &[u32]) -> Vec<u32> {
+    let t = |i: usize| tokens.get(i).map_or(0, |&x| arena.data_types.get(x));
+    tokens
+        .iter()
+        .enumerate()
+        .filter(|&(index, &token)| {
+            arena.data_types.get(token) != EnumToken::WhitespaceTokenType
+                || (t(index.wrapping_sub(1)) != EnumToken::CommaTokenType && t(index + 1) != EnumToken::CommaTokenType)
+        })
+        .map(|(_, &token)| token)
+        .collect()
 }
 
 /// trim leading and trailing whitespace
@@ -184,6 +199,20 @@ pub fn is_mf_value(arena: &AstArena, feature_name: &str, tokens: &[u32], is_mf_r
     };
     let t = |i: usize| tokens.get(i).map_or(0, |&x| arena.data_types.get(x));
     let one = tokens.len() == 1;
+    // a math function: its type is the type of the feature (`(width >= min(1px, 2px))`, `(aspect-ratio >= calc(1/2))`)
+    if one && t(0) == EnumToken::MathFunctionTokenType {
+        let syntax = match feature["type"].as_str().unwrap_or("") {
+            MediaFeatureType::LengthType => Some("length"),
+            MediaFeatureType::IntergerType => Some("integer"),
+            MediaFeatureType::NumberType => Some("number"),
+            MediaFeatureType::ResolutionType => Some("resolution"),
+            MediaFeatureType::RatioType => Some("number"),
+            MediaFeatureType::BooleanType => Some("integer"),
+            _ => None,
+        };
+        let success = syntax.is_some_and(|syntax| matches_calc_type(arena, CalcTokens::Token(tokens[0]), syntax));
+        return MFValue { valid: true, success, is_value_allowed: None };
+    }
     let success = match feature["type"].as_str().unwrap_or("") {
         MediaFeatureType::BooleanType => {
             one && t(0) == EnumToken::NumberTokenType && matches!(arena.numeric_value.get(tokens[0]), v if v == 0.0 || v == 1.0)

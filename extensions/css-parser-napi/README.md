@@ -37,7 +37,7 @@ const result = await transform(".a { color: rgb(255 0 0); width: calc(1px + 2px)
 console.log(result.code);
 ```
 
-See the [guides](https://github.com/tbela99/rust-css-parser/tree/master/files) for the API.
+See the [guides](https://tbela99.github.io/css-parser/docs/documents/Guide.Native_build_(N-API).html) for the API.
 
 ## License
 

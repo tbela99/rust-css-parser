@@ -9,6 +9,7 @@ use crate::ast::mixins::utils::is_in_template;
 use crate::ast::types::{EnumAstNodeStatus, EnumToken};
 use crate::ast::walk::{ValueWalker, WalkerValueOptions};
 use crate::options::ParserOptions;
+use crate::printer::render::{render_value, RenderOptions};
 use crate::syntax::constants::{is_function_type, MATH_FUNCS};
 use std::cell::RefCell;
 use crate::utils::fx::HashSet;
@@ -63,8 +64,9 @@ impl MinifyFeature for ComputeCalcExpressionFeature {
                     }
                     let typ = t(value);
                     if typ == EnumToken::BinaryExpressionTokenType {
+                        let length = rendered_length(arena, value);
                         let result = evaluate(arena, &[value]);
-                        if !result.is_empty() {
+                        if !result.is_empty() && result.iter().map(|&v| rendered_length(arena, v)).sum::<usize>() <= length {
                             arena.replace_token(value, &result);
                         }
                         continue;
@@ -81,6 +83,8 @@ impl MinifyFeature for ComputeCalcExpressionFeature {
                     if !should_evaluate {
                         continue;
                     }
+                    // the value is kept if the computed value is longer: calc(asin(2) * 1px)
+                    let length = rendered_length(arena, value);
                     let cp: Vec<u32> = if name != "calc" { vec![value] } else { arena.tokens(value) };
                     let values = evaluate(arena, &cp);
                     // fix a + -b into a - b
@@ -102,16 +106,33 @@ impl MinifyFeature for ComputeCalcExpressionFeature {
                             && (!is_numeric_token_type(t(v0)) || arena.has_fraction(v0))
                             && !(t(v0) == EnumToken::MathFunctionTokenType || (t(v0) == EnumToken::FunctionTokenType && MATH_FUNCS.contains(&s(v0).as_str())));
                         let replacement = if wrap { create_calc(arena, value, &values) } else { v0 };
-                        arena.replace_token(value, &[replacement]);
+                        replace_if_shorter(arena, value, replacement, length);
                     } else {
                         let calc = create_calc(arena, value, &values);
-                        arena.replace_token(value, &[calc]);
+                        replace_if_shorter(arena, value, calc, length);
                     }
                 }
             }
             node = arena.next_sibling.get(node);
         }
         FeatureResult::None
+    }
+}
+
+/// minified length of a token, in UTF-16 code units like the typescript string length
+fn rendered_length(arena: &AstArena, token: u32) -> usize {
+    thread_local! {
+        // the computed value is compared with the original one in its minified form
+        static OPTIONS: RenderOptions = RenderOptions { minify: Some(true), ..RenderOptions::default() };
+    }
+    // no cache: the render memo would return a stale string once the token is updated
+    OPTIONS.with(|options| render_value(arena, token, options).encode_utf16().count())
+}
+
+/// replace the value by the computed token unless it is longer than the value
+fn replace_if_shorter(arena: &AstArena, value: u32, computed: u32, length: usize) {
+    if rendered_length(arena, computed) <= length {
+        arena.replace_token(value, &[computed]);
     }
 }
 

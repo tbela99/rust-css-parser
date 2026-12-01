@@ -223,6 +223,10 @@ fn render_simple_into(arena: &AstArena, token: u32, out: &mut String) -> bool {
         EnumToken::CommaTokenType => out.push(','),
         // no fraction: no child. NaN and the infinities are calculations, see render_non_finite()
         EnumToken::NumberTokenType if !arena.numeric_value.get(token).is_finite() => out.push_str(&render_non_finite(arena, token, "")),
+        // in a calculation, the sign of zero is significant: `calc(1px / -0)`
+        EnumToken::NumberTokenType if is_negative_zero(arena.numeric_value.get(token)) => {
+            out.push_str(if calculation_context(arena, token) == CalculationContext::None { "0" } else { "-0" })
+        }
         EnumToken::NumberTokenType => crate::syntax::syntax::with_minified_number(arena.numeric_value.get(token), |v| out.push_str(v)),
         _ => return false,
     }
@@ -1375,6 +1379,16 @@ fn render_color(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
     format!("{}({})", name, result.trim_start())
 }
 
+/// true for -0
+fn is_negative_zero(value: f64) -> bool {
+    value == 0.0 && value.is_sign_negative()
+}
+
+/// `0` or `-0`: the sign of a zero in a calculation
+fn signed_zero(arena: &AstArena, token: u32) -> &'static str {
+    if is_negative_zero(arena.numeric_value.get(token)) { "-0" } else { "0" }
+}
+
 /// render a token with the options (`renderValue()`)
 pub fn render_value(arena: &AstArena, token: u32, options: &RenderOptions) -> String {
     render_value_with(arena, token, options, None, None).into()
@@ -1957,7 +1971,9 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
             } else {
                 minify_number(arena.numeric_value.get(token))
             };
-            if minify_values && perc == "0" {
+            if perc == "0" && calculation_context(arena, token) != CalculationContext::None {
+                format!("{}{}", signed_zero(arena, token), uni)
+            } else if minify_values && perc == "0" {
                 "0".into()
             } else if perc.contains('/') {
                 perc.replacen('/', &format!("{}/", uni), 1)
@@ -1968,6 +1984,8 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
         EnumToken::NumberTokenType => {
             if !arena.has_fraction(token) && !arena.numeric_value.get(token).is_finite() {
                 render_non_finite(arena, token, "").into()
+            } else if !arena.has_fraction(token) && is_negative_zero(arena.numeric_value.get(token)) {
+                if calculation_context(arena, token) == CalculationContext::None { "0" } else { "-0" }.into()
             } else if arena.has_fraction(token) {
                 String::from(render_value_with(arena, arena.get_fraction(token), options, cache, None))
             } else {
@@ -2149,6 +2167,10 @@ fn render_dimension(arena: &AstArena, token: u32, options: &RenderOptions, cache
         }
     }
     if val == "0" {
+        // in a calculation, the unit and the sign of zero are significant: `calc(0px / 0)`, `calc(1px / -0)`
+        if calculation_context(arena, token) != CalculationContext::None {
+            return format!("{}{}", signed_zero(arena, token), unit);
+        }
         return match typ {
             EnumToken::TimeTokenType => "0s".into(),
             EnumToken::FrequencyTokenType => "0Hz".into(),

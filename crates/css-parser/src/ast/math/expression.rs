@@ -6,6 +6,7 @@ use crate::ast::arena::{is_numeric_token_type, AstArena, TokenField, TokenValue}
 use crate::ast::math::math::{compute, rem, NumOrFraction};
 use crate::ast::types::EnumToken;
 use crate::parser::utils::text::equals_ignore_case;
+use crate::printer::render::{render_value, RenderOptions};
 use crate::syntax::constants::MATH_FUNCS;
 use crate::utils::number::{js_parse_number, js_round, to_fixed};
 
@@ -248,11 +249,22 @@ fn do_evaluate(arena: &AstArena, l: u32, r: u32, op: u8) -> u32 {
     let t = |x: u32| arena.data_types.get(x);
     let mut l_type = t(l);
     let mut r_type = t(r);
-    if !is_scalar_token(arena, l)
-        || !is_scalar_token(arena, r)
-        // the units of a quotient are converted, see ratio()
-        || (op != EnumToken::Div && l_type == r_type && arena.unit.get(l) != 0 && arena.unit.get(r) != 0 && arena.unit.get(l) != arena.unit.get(r))
-    {
+    if !is_scalar_token(arena, l) || !is_scalar_token(arena, r) {
+        return default_return(l, r);
+    }
+    // the units of a quotient are converted, see ratio()
+    if op != EnumToken::Div && l_type == r_type && arena.unit.get(l) != 0 && arena.unit.get(r) != 0 && arena.unit.get(l) != arena.unit.get(r) {
+        // the operands of a sum are converted to the unit of either operand, the shorter result is kept:
+        // `1dppx + 1x` is 2x, `1in + 1px` is 97px, `1cm + 1mm` is 11mm
+        if op == EnumToken::Add || op == EnumToken::Plus || op == EnumToken::Sub {
+            if let Some(right) = convert_unit(arena, r, l) {
+                if let Some(left) = convert_unit(arena, l, r) {
+                    let a = do_evaluate(arena, l, right, op);
+                    let b = do_evaluate(arena, left, r, op);
+                    return if rendered_length(arena, b) < rendered_length(arena, a) { b } else { a };
+                }
+            }
+        }
         return default_return(l, r);
     }
     if l_type == EnumToken::IdenTokenType {
@@ -563,6 +575,29 @@ fn canonical_value(t: u8, unit: &str, value: f64) -> Option<f64> {
         },
         _ => None,
     }
+}
+
+/// minified length of a token, in UTF-16 code units like the typescript string length: the results of a sum are
+/// compared in their minified form
+fn rendered_length(arena: &AstArena, token: u32) -> usize {
+    thread_local! {
+        static OPTIONS: RenderOptions = RenderOptions { minify: Some(true), ..RenderOptions::default() };
+    }
+    OPTIONS.with(|options| render_value(arena, token, options).encode_utf16().count())
+}
+
+/// a dimension converted to the unit of another dimension of the same type, None when the units cannot be converted
+/// (`1em` to px)
+fn convert_unit(arena: &AstArena, token: u32, target: u32) -> Option<u32> {
+    let typ = arena.data_types.get(token);
+    let value = match numeric_value(arena, token) {
+        NumOrFraction::Num(n) => n,
+        NumOrFraction::Fraction(n, d) => n / d,
+    };
+    let unit = arena.resolve_string(arena.unit.get(target)).to_string();
+    let a = arena.with_string(arena.unit.get(token), |u| canonical_value(typ, &u.to_ascii_lowercase(), value))?;
+    let b = canonical_value(typ, &unit.to_ascii_lowercase(), 1.0)?;
+    Some(token_at(arena, typ, token, TokenValue::Num(a / b), Some(&unit)))
 }
 
 /// the quotient of two dimensions: a number when the units are compatible (the same unit, or units of the same type

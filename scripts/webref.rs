@@ -22,7 +22,7 @@ use std::path::PathBuf;
 // (https://github.com/w3c/webref/tree/main/packages/css), pulled from the remote url. the definitions of the levels of a
 // spec and their extensions are merged (the latest level is used). a new version of the package may introduce breaking
 // changes: the version is updated manually
-const WEBREF_URL: &str = "https://cdn.jsdelivr.net/npm/@webref/css@8.7.10/css.json";
+const WEBREF_URL: &str = "https://cdn.jsdelivr.net/npm/@webref/css@8.8.1/css.json";
 // the csstree patch, written for mdn-data. the version is pinned: the generated syntax file must not change when a new
 // version is published, it is updated manually
 const PATCH_URL: &str = "https://cdn.jsdelivr.net/npm/css-tree@3.2.1/data/patch.json";

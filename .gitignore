@@ -13,9 +13,10 @@
 /target
 /node_modules
 /extensions/*/LICENSE.md
-# the N-API addon is built on the client machine (extensions/css-parser-napi/install.js)
+# the N-API addon is built on the client machine (extensions/css-parser-napi*/install.js)
 *.node
-# the rust sources of the N-API package, staged by build-bindings.sh
+# the rust sources of the N-API packages, staged by build-bindings.sh
 /extensions/css-parser-napi/rust/
+/extensions/css-parser-napi-musl/rust/
 /docs
 /.web-check.mjs

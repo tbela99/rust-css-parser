@@ -15,9 +15,11 @@ export const StringFlag = Object.freeze({
     "Color": 0,
     "SimpleSelector": 1,
     "VendorPrefix": 2,
+    "CssWideKeyword": 3,
     "0": "Color",
     "1": "SimpleSelector",
     "2": "VendorPrefix",
+    "3": "CssWideKeyword",
 });
 
 export const StringSource = Object.freeze({

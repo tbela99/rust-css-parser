@@ -48,20 +48,23 @@ A non-exhaustive list of features is provided below:
 
 ## Installation
 
-Two packages are available:
+Three packages are available:
 
 - `@tbela99/rust-css-parser-wasm`: the WebAssembly module, for Node.js and the browsers
 - `@tbela99/rust-css-parser-napi`: the N-API addon, for Node.js on macOS, Linux and Windows (the fastest)
+- `@tbela99/rust-css-parser-napi-musl`: the N-API addon, for Node.js on Linux with musl libc (Alpine Linux)
 
 ### From NPM
 
 ```shell
 $ npm install @tbela99/rust-css-parser-wasm
 $ npm install @tbela99/rust-css-parser-napi
+$ npm install @tbela99/rust-css-parser-napi-musl
 ```
 
-`@tbela99/rust-css-parser-napi` builds its addon when it is installed: it requires the
-[Rust toolchain](https://rustup.rs) (`cargo`). npm versions that block install scripts need an approval first:
+`@tbela99/rust-css-parser-napi` and `@tbela99/rust-css-parser-napi-musl` build their addon when they are installed:
+they require the [Rust toolchain](https://rustup.rs) (`cargo`), and a C linker for the musl package
+(`apk add build-base`). npm versions that block install scripts need an approval first:
 
 ```shell
 $ npm install-scripts approve @tbela99/rust-css-parser-napi

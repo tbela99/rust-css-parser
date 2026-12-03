@@ -40,6 +40,8 @@ pub enum StringFlag {
     SimpleSelector = 1,
     /// a rule selector that contains a vendor prefixed pseudo class
     VendorPrefix = 2,
+    /// the string is a CSS-wide keyword (`inherit`, `initial`, `unset`, `revert`, `revert-layer`), ignoring the case
+    CssWideKeyword = 3,
 }
 
 /// values derived from the strings computed once per string id

@@ -7,13 +7,14 @@ use crate::ast::arena::{AstArena, StrOrId, TokenValue};
 use crate::ast::types::EnumToken;
 use crate::options::ParserOptions;
 use crate::parser::parse::parse_string;
-use crate::parser::utils::config::get_config;
+use crate::parser::utils::config::{config_index, get_config, ConfigIndex};
 use crate::parser::utils::eq::eq_token;
 use crate::parser::utils::type_::match_type;
 use crate::printer::render::render_value;
 use serde_json::Value;
 use std::cell::RefCell;
-use crate::utils::fx::HashMap;
+use crate::utils::fx::{HashMap, HashSet};
+use crate::ast::strings::SharedStr;
 use std::rc::Rc;
 
 /// tokens of a longhand and their rendered values (`TokenMap`)
@@ -39,21 +40,36 @@ fn non_null(v: Option<&Value>) -> Option<&Value> {
 thread_local! {
     /// the required count and the pattern of each map configuration, by configuration address: the configuration is
     /// static, they are computed once
-    static MAP_SETTINGS: RefCell<HashMap<usize, (usize, Rc<[Rc<str>]>)>> = RefCell::new(HashMap::default());
+    static MAP_SETTINGS: RefCell<HashMap<usize, MapSettings>> = RefCell::new(HashMap::default());
 }
 
-/// the number of required properties and the pattern of a map configuration
-fn map_settings(config: &'static Value) -> (usize, Rc<[Rc<str>]>) {
+/// the settings of a map configuration, computed once: the configuration is static
+#[derive(Clone)]
+struct MapSettings {
+    /// the number of required properties
+    required_count: usize,
+    /// the properties of the pattern
+    pattern: Rc<[&'static str]>,
+    /// the properties of the configuration, in their order
+    mapping: Rc<[(&'static str, &'static Value)]>,
+}
+
+/// the number of required properties, the pattern and the properties of a map configuration
+fn map_settings(config: &'static Value) -> MapSettings {
     let key = config as *const Value as usize;
     if let Some(settings) = MAP_SETTINGS.with(|m| m.borrow().get(&key).cloned()) {
         return settings;
     }
-    let values: Vec<&Value> = config["properties"].as_object().map(|o| o.values().collect()).unwrap_or_default();
+    let pattern: Rc<[&'static str]> = config["pattern"].as_str().unwrap_or("").split(' ').collect();
+    // the properties of the pattern: the properties of the longhands of the sides are not values of the shorthand
+    let values: Vec<&Value> = pattern.iter().map(|p| &config["properties"][&**p]).collect();
     let required = values.iter().filter(|v| truthy(v.get("required"))).count();
     let required_count = if required == 0 { values.len() } else { required };
-    let pattern: Rc<[Rc<str>]> = config["pattern"].as_str().unwrap_or("").split(char::is_whitespace).map(Rc::from).collect();
-    MAP_SETTINGS.with(|m| m.borrow_mut().insert(key, (required_count, pattern.clone())));
-    (required_count, pattern)
+    let mapping: Rc<[(&'static str, &'static Value)]> =
+        config["properties"].as_object().map(|o| o.iter().map(|(k, v)| (k.as_str(), v)).collect()).unwrap_or_default();
+    let settings = MapSettings { required_count, pattern, mapping };
+    MAP_SETTINGS.with(|m| m.borrow_mut().insert(key, settings.clone()));
+    settings
 }
 
 /// map of declarations that can be merged into a single shorthand declaration
@@ -61,17 +77,96 @@ pub struct PropertyMap {
     pub declarations: JsMap<DeclEntry>,
     pub config: &'static Value,
     required_count: usize,
-    pattern: Rc<[Rc<str>]>,
+    pattern: Rc<[&'static str]>,
+    /// the properties of the configuration, in their order
+    mapping: Rc<[(&'static str, &'static Value)]>,
+    /// the shorthands of the sides, see [`PropertyMap::sides`]
+    sides: Rc<Vec<(&'static str, Vec<&'static str>)>>,
     /// longhand property name of the matched tokens
-    pub property_names: HashMap<u32, Rc<str>>,
+    pub property_names: HashMap<u32, &'static str>,
     /// results shared by the lists of a minification: the default values are parsed once
     memo: Option<Rc<RefCell<DeclarationMemo>>>,
+    /// the last shorthand declaration, as it is written
+    shorthand_declaration: u32,
+    /// the properties set by the declarations that follow the shorthand
+    touched: Option<HashSet<SharedStr>>,
+    /// the declarations as they are written, since the last shorthand
+    originals: Vec<u32>,
+    /// a declaration is expanded into its longhands: the shorthand, or a side (`border-block-start`)
+    expanded: bool,
+    /// another declaration sets the properties of the shorthand: a declaration that follows it, or an `!important`
+    /// declaration. the value of the shorthand is not `0` when every value is the initial value (`border: none` is not
+    /// `border: 0`, which sets `border-width: 0`)
+    pub exact: bool,
+    /// the shorthand is computed when every property is set: the omitted properties are set to their initial value,
+    /// another declaration sets them (the shorthand is `!important`, or a declaration that precedes it sets them)
+    pub complete: bool,
+}
+
+thread_local! {
+    /// the shorthands of the properties that have the syntax of the shorthand, by configuration address, see
+    /// [`PropertyMap::sides`]
+    static SIDES: RefCell<HashMap<usize, Rc<Vec<(&'static str, Vec<&'static str>)>>>> = RefCell::new(HashMap::default());
+}
+
+/// the rendered length of declarations, in UTF-16 code units like the typescript string length
+fn rendered_length(arena: &AstArena, declarations: &[u32]) -> usize {
+    declarations.iter().map(|&d| render_value_minified(arena, d).encode_utf16().count() + 1).sum()
+}
+
+
+/// the shorthands of the properties of a map configuration that have the syntax of the shorthand, computed once by
+/// configuration, see [`PropertyMap::sides`]
+fn sides(config: &'static Value) -> Rc<Vec<(&'static str, Vec<&'static str>)>> {
+    let key = config as *const Value as usize;
+    if let Some(sides) = SIDES.with(|m| m.borrow().get(&key).cloned()) {
+        return sides;
+    }
+    let map = &get_config()["map"];
+    let mut sides: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
+    for (property, definition) in config["properties"].as_object().into_iter().flatten() {
+        let Some(shorthand) = non_null(definition.get("shorthand")).and_then(|s| s.as_str()) else {
+            continue;
+        };
+        if non_null(map.get(shorthand).and_then(|m| m.get("pattern"))).is_none() {
+            match sides.iter_mut().find(|(side, _)| *side == shorthand) {
+                Some((_, longhands)) => longhands.push(property.as_str()),
+                None => sides.push((shorthand, vec![property.as_str()])),
+            }
+        }
+    }
+    let sides = Rc::new(sides);
+    SIDES.with(|m| m.borrow_mut().insert(key, sides.clone()));
+    sides
 }
 
 impl PropertyMap {
     pub fn new(config: &'static Value, memo: Option<Rc<RefCell<DeclarationMemo>>>) -> Self {
-        let (required_count, pattern) = map_settings(config);
-        Self { declarations: JsMap::new(), config, required_count, pattern, property_names: HashMap::default(), memo }
+        let MapSettings { required_count, pattern, mapping } = map_settings(config);
+        Self {
+            declarations: JsMap::new(),
+            config,
+            required_count,
+            pattern,
+            mapping,
+            sides: sides(config),
+            property_names: HashMap::default(),
+            memo,
+            shorthand_declaration: 0,
+            touched: None,
+            originals: Vec::new(),
+            expanded: false,
+            exact: false,
+            complete: false,
+        }
+    }
+
+    /// the shorthands of the properties of the shorthand that have no definition, with their longhands: they have the
+    /// syntax of the shorthand. `border-block-start` is `border-block-start-color`, `border-block-start-style` and
+    /// `border-block-start-width` in `border-block`. a shorthand with its own definition (`grid-row` in `grid-area`)
+    /// is merged by its definition
+    fn sides(&self) -> Rc<Vec<(&'static str, Vec<&'static str>)>> {
+        self.sides.clone()
     }
 
     fn shorthand(&self) -> &'static str {
@@ -93,12 +188,75 @@ impl PropertyMap {
     pub fn add(&mut self, arena: &AstArena, declaration: u32) -> &mut Self {
         let nam = arena.resolve_string(arena.name.get(declaration));
         let shorthand = self.shorthand();
+        // a shorthand of the properties of this shorthand, with the syntax of this shorthand: border-block-start and
+        // border-block-end in border-block, see PropertyMap::sides()
+        let sides = self.sides.clone();
+        if let Some((_, longhands)) = sides.iter().find(|(side, _)| **side == *nam) {
+            let count = self.originals.len();
+            // the values of the expanded shorthand are the values of its longhands, the omitted values are the
+            // initial values. `border-block-start: 1px` is `border-block-start-width: 1px; border-block-start-style:
+            // none; border-block-start-color: currentcolor`
+            self.match_types(arena, declaration);
+            let index = config_index();
+            for &longhand in longhands {
+                // the property of this shorthand that sets the longhand: `border-block-color`
+                let property: &str = non_null(index.properties.get(longhand).and_then(|p| p.get("shorthand"))).and_then(|s| s.as_str()).unwrap_or(longhand);
+                let mut values: Vec<u32> = Vec::new();
+                for token in arena.tokens(declaration) {
+                    if self.property_names.get(&token).copied() == Some(property) {
+                        if !values.is_empty() {
+                            values.push(arena.create_token(EnumToken::WhitespaceTokenType, TokenValue::None, None));
+                        }
+                        values.push(arena.clone_node_deep(token, true, None));
+                    }
+                }
+                if values.is_empty() {
+                    let default = self.config["properties"][property]["default"][0].as_str().unwrap_or("");
+                    values = self.parse(arena, default);
+                }
+                let node = arena.create_declaration(EnumToken::DeclarationNodeType, StrOrId::Str(longhand), Some(&values), 0, None);
+                self.add(arena, node);
+            }
+            self.originals.truncate(count);
+            self.originals.push(declaration);
+            self.expanded = true;
+            return self;
+        }
+        // a shorthand merged into this shorthand, and its longhands: `grid-row` and `grid-row-start` in `grid-area`
+        let index = config_index();
+        if let Some(parent) = non_null(index.map.get(&*nam).copied()) {
+            let parent_map = non_null(parent.get("map")).and_then(|m| m.as_str());
+            let parent_shorthand = parent["shorthand"].as_str().unwrap_or("");
+            if parent_map == Some(shorthand) && parent_shorthand != shorthand {
+                if !self.declarations.has(parent_shorthand) {
+                    let child = PropertyMap::new(ConfigIndex::get(&index.map, parent_shorthand), self.memo.clone());
+                    self.declarations.set(SharedStr::from_static(parent_shorthand), DeclEntry::Map(Rc::new(RefCell::new(child))));
+                }
+                if let Some(DeclEntry::Map(child)) = self.declarations.get(parent_shorthand).cloned() {
+                    child.borrow_mut().add(arena, declaration);
+                }
+                self.originals.push(declaration);
+                return self;
+            }
+        }
         if nam == shorthand {
+            self.shorthand_declaration = declaration;
+            self.originals = vec![declaration];
+            self.expanded = true;
+            self.touched = None;
             self.declarations.clear();
             self.declarations.set(nam, DeclEntry::Node(declaration));
             self.match_types(arena, declaration);
             return self;
         }
+        if self.shorthand_declaration != 0 {
+            let property = match non_null(index.properties.get(&*nam).and_then(|p| p.get("shorthand"))).and_then(|s| s.as_str()) {
+                Some(property) => SharedStr::from_static(property),
+                None => nam.clone(),
+            };
+            self.touched.get_or_insert_with(HashSet::default).insert(property);
+        }
+        self.originals.push(declaration);
         let separator = non_null(self.config.get("separator"));
         // expand the shorthand
         if let Some(DeclEntry::Node(existing)) = self.declarations.get(shorthand).cloned() {
@@ -137,16 +295,15 @@ impl PropertyMap {
                 self.declarations = declarations;
             }
         }
-        let properties_config = &get_config()["properties"];
-        match non_null(properties_config.get(&*nam)) {
+        match non_null(index.properties.get(&*nam).copied()) {
             Some(config) => {
-                let property = config["shorthand"].as_str().unwrap_or("").to_string();
-                let value = self.declarations.get(&property).cloned();
+                let property: &'static str = config["shorthand"].as_str().unwrap_or("");
+                let value = self.declarations.get(property).cloned();
                 let set = match value {
                     Some(DeclEntry::Set(set)) => set,
                     other => {
-                        let set = Rc::new(RefCell::new(PropertySet::new(&properties_config[property.as_str()])));
-                        self.declarations.set(property.clone(), DeclEntry::Set(set.clone()));
+                        let set = Rc::new(RefCell::new(PropertySet::new(ConfigIndex::get(&index.properties, property))));
+                        self.declarations.set(SharedStr::from_static(property), DeclEntry::Set(set.clone()));
                         if let Some(DeclEntry::Node(v)) = other {
                             set.borrow_mut().add(arena, v);
                         }
@@ -172,7 +329,7 @@ impl PropertyMap {
                 acc.remove(i as usize);
                 continue;
             }
-            if self.property_names.get(&token).map(|n| &**n) == Some(property) || match_type(arena, token, props) {
+            if self.property_names.get(&token).copied() == Some(property) || match_type(arena, token, props) {
                 if has_prefix {
                     if let Some(previous) = non_null(props.get("previous")).and_then(|p| p.as_str()) {
                         if !tokens.has(previous) {
@@ -228,12 +385,139 @@ impl PropertyMap {
         }
     }
 
-    /// the declarations: the merged shorthand when the map is complete (`[Symbol.iterator]()`)
+    /// the declarations: the merged shorthand when the map is complete, the declarations as they are written when they
+    /// are not longer (`[Symbol.iterator]()`)
     pub fn iterate(&mut self, arena: &AstArena) -> Vec<u32> {
+        // the shorthands merged into this shorthand (`grid-row` in `grid-area`) follow the shorthand that sets their
+        // properties
+        for value in self.declarations.values() {
+            if let DeclEntry::Map(child) = value {
+                let mut child = child.borrow_mut();
+                child.exact |= self.exact;
+                child.complete |= self.complete || self.shorthand_declaration != 0;
+            }
+        }
+        if !self.expanded {
+            return self.computed(arena);
+        }
+        let mut declarations = self.computed(arena);
+        // the shorthand
+        if declarations.len() == 1 && arena.with_string(arena.name.get(declarations[0]), |name| name == self.shorthand()) {
+            return declarations;
+        }
+        // a shorthand that is not computed from its expanded values is rendered as it is written, followed by the
+        // properties set after it: the omitted values of the shorthand are kept (`flex: 1` sets `flex-basis: 0%`,
+        // `border` resets `border-image`)
+        if self.shorthand_declaration != 0 {
+            declarations = vec![self.shorthand_declaration];
+            let entries: Vec<(SharedStr, DeclEntry)> = self.declarations.entries().map(|(k, v)| (k.clone(), v.clone())).collect();
+            for (property, value) in entries {
+                match value {
+                    DeclEntry::Map(child) => declarations.extend(child.borrow_mut().iterate(arena)),
+                    _ if self.touched.as_ref().is_some_and(|t| t.contains(&*property)) => declarations.extend(flatten(arena, &[value])),
+                    _ => {}
+                }
+            }
+        }
+        // the shorthands of the sides, when they are shorter: `border-block-start: blue solid 2px;
+        // border-block-end: solid 2px`
+        if !self.sides().is_empty() {
+            if let Some(sides) = self.by_side(arena, &declarations) {
+                if rendered_length(arena, &sides) < rendered_length(arena, &declarations) {
+                    declarations = sides;
+                }
+            }
+        }
+        // the declarations as they are written, when they are not longer
+        if rendered_length(arena, &self.originals) <= rendered_length(arena, &declarations) {
+            self.originals.clone()
+        } else {
+            declarations
+        }
+    }
+
+    /// the declarations of the properties of the shorthand rendered with the shorthands of the sides, see
+    /// [`PropertyMap::sides`]: a side is rendered with its shorthand when every longhand is set, with its longhands
+    /// otherwise. None if a declaration is not a property of the shorthand
+    fn by_side(&self, arena: &AstArena, declarations: &[u32]) -> Option<Vec<u32>> {
+        let global_properties = &get_config()["properties"];
+        let mut values: JsMap<Vec<u32>> = JsMap::new();
+        for &declaration in declarations {
+            let name = arena.resolve_string(arena.name.get(declaration));
+            let tokens: Vec<u32> = arena
+                .tokens(declaration)
+                .into_iter()
+                .filter(|&t| !matches!(arena.data_types.get(t), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType))
+                .collect();
+            let longhands = non_null(global_properties.get(&*name).and_then(|p| p.get("properties"))).map(str_list);
+            let in_pattern = self.pattern.iter().any(|p| **p == *name);
+            match longhands {
+                Some(longhands) if in_pattern && tokens.len() <= longhands.len() => {
+                    // a value by longhand, the first value sets the longhands that are omitted: `border-block-width: 1px`
+                    for (index, longhand) in longhands.iter().enumerate() {
+                        values.set(*longhand, tokens.get(index).or(tokens.first()).copied().into_iter().collect());
+                    }
+                }
+                _ if has_key(&self.config["properties"], &name) && !in_pattern => values.set(name.to_string(), tokens),
+                _ => return None,
+            }
+        }
+        let mut result: Vec<u32> = Vec::new();
+        for (side, longhands) in self.sides().iter() {
+            // a value that contains var(), env() or if() is not a value of the shorthand of the side
+            let complete = longhands.iter().all(|longhand| {
+                values.get(longhand).is_some_and(|value| {
+                    value.iter().all(|&t| !matches!(arena.data_types.get(t), EnumToken::WildCardFunctionTokenType | EnumToken::WildCardFunctionTokenDefType))
+                })
+            });
+            if !complete {
+                for &longhand in longhands {
+                    if let Some(value) = values.get(longhand) {
+                        let taken: Vec<u32> = value.iter().map(|&t| arena.take(t)).collect();
+                        result.push(arena.create_declaration(EnumToken::DeclarationNodeType, StrOrId::Str(longhand), Some(&taken), 0, None));
+                    }
+                }
+                continue;
+            }
+            // the values that are not the initial value
+            let mut tokens: Vec<u32> = Vec::new();
+            for &longhand in longhands {
+                let value = values.get(longhand).cloned().unwrap_or_default();
+                if value.len() == 1 && str_list(&self.config["properties"][longhand]["default"]).contains(&render_value_minified(arena, value[0]).to_lowercase().as_str()) {
+                    continue;
+                }
+                for t in value {
+                    if !tokens.is_empty() {
+                        tokens.push(arena.create_token(EnumToken::WhitespaceTokenType, TokenValue::None, None));
+                    }
+                    tokens.push(arena.take(t));
+                }
+            }
+            // every value is the initial value: the exact initial values (`none`)
+            if tokens.is_empty() {
+                let initial = str_list(&self.config["default"]).into_iter().find(|v| *v != "0").unwrap_or("none");
+                tokens = parse_string(arena, initial);
+            }
+            result.push(arena.create_declaration(EnumToken::DeclarationNodeType, StrOrId::Str(side), Some(&tokens), 0, None));
+        }
+        Some(result)
+    }
+
+    /// the value of the shorthand when every value is the initial value
+    fn initial(&self) -> &'static str {
+        let defaults = str_list(&self.config["default"]);
+        if self.exact {
+            defaults.into_iter().find(|v| *v != "0").unwrap_or("")
+        } else {
+            defaults.first().copied().unwrap_or("")
+        }
+    }
+
+    /// the declarations: the shorthand when the declarations are merged
+    fn computed(&mut self, arena: &AstArena) -> Vec<u32> {
         let properties_mapping = &self.config["properties"];
-        let mapping_entries: Vec<(&'static str, &'static Value)> =
-            properties_mapping.as_object().map(|o| o.iter().map(|(k, v)| (k.as_str(), v)).collect()).unwrap_or_default();
-        let patterns: Vec<&str> = self.config["pattern"].as_str().unwrap_or("").split(' ').collect();
+        let mapping_entries = self.mapping.clone();
+        let patterns = self.pattern.clone();
         let shorthand = self.shorthand();
         let has_mapping = self.declarations.values().any(|v| matches!(v, DeclEntry::Map(_)));
         let mut declarations: JsMap<DeclEntry> = self.declarations.clone();
@@ -258,7 +542,7 @@ impl PropertyMap {
                                     mapped.set(key, DeclEntry::Node(clone));
                                     let mut mapped_values: Vec<u32> = Vec::new();
                                     for &value in &values {
-                                        let is_key = m.borrow().property_names.get(&value).map(|n| &**n) == Some(key);
+                                        let is_key = m.borrow().property_names.get(&value).copied() == Some(key);
                                         if is_key {
                                             if !mapped_values.is_empty() {
                                                 mapped_values.push(arena.create_token(EnumToken::WhitespaceTokenType, TokenValue::None, None));
@@ -285,7 +569,7 @@ impl PropertyMap {
             }
             if patterns.len() == mapped.len() {
                 declarations = JsMap::new();
-                for key in &patterns {
+                for key in patterns.iter() {
                     if let Some(v) = mapped.get(key) {
                         declarations.set(*key, v.clone());
                     }
@@ -296,24 +580,32 @@ impl PropertyMap {
         let mut property: Option<&str> = None;
         let mut required_count = 0usize;
         let mut is_shorthand = true;
-        for &(key, cfg) in &mapping_entries {
+        for &(key, cfg) in mapping_entries.iter() {
             property = Some(key);
-            if truthy(cfg.get("required")) {
-                match declarations.get(key) {
-                    None => {
-                        is_shorthand = false;
-                        break;
-                    }
-                    Some(DeclEntry::Set(s)) if !s.borrow().is_shorthand() => {
-                        is_shorthand = false;
-                        break;
-                    }
-                    Some(_) => required_count += 1,
+            let val = declarations.get(key);
+            // a set that does not set every property is not a value of the shorthand: `border-top-width: 1px` is not
+            // merged into `border`
+            if let Some(DeclEntry::Set(s)) = val {
+                if !s.borrow().is_shorthand() {
+                    is_shorthand = false;
+                    break;
                 }
+            }
+            if truthy(cfg.get("required")) {
+                if val.is_none() {
+                    is_shorthand = false;
+                    break;
+                }
+                required_count += 1;
             }
         }
         if required_count == 0 {
             required_count = declarations.len();
+        }
+        // the omitted properties of a shorthand are set to their initial value: the shorthand is not computed when
+        // another declaration sets them (an `!important` shorthand overrides the declarations that are not important)
+        if self.complete && self.shorthand_declaration == 0 && !patterns.iter().all(|p| declarations.has(p)) {
+            is_shorthand = false;
         }
         let entries: Vec<DeclEntry> = declarations.values().cloned().collect();
         if !is_shorthand || required_count < self.required_count {
@@ -323,20 +615,33 @@ impl PropertyMap {
                 let mut is_important = false;
                 let mut filtered: Vec<u32> = Vec::new();
                 for &declaration in &values {
-                    let dec = self.remove_defaults_of(arena, declaration, &mut cache);
+                    // the initial values of the shorthand are removed, not the values of the declarations that follow
+                    // it. the initial values are kept when they are set exactly: `0` is not the initial value of
+                    // `border-width`
+                    let dec = if self.exact || !arena.with_string(arena.name.get(declaration), |name| name == shorthand) {
+                        declaration
+                    } else {
+                        // the declaration as it is written is kept when other declarations follow it, see iterate()
+                        let target = if values.len() == 1 { declaration } else { arena.clone_node_deep(declaration, true, None) };
+                        self.remove_defaults_of(arena, target, &mut cache)
+                    };
+                    let mut empty = true;
                     for t in arena.token_iter(dec) {
                         let typ = arena.data_types.get(t);
                         if typ == EnumToken::ImportantTokenType {
                             is_important = true;
+                        } else if typ != EnumToken::WhitespaceTokenType {
+                            empty = false;
                         }
-                        if filtered.is_empty() && typ != EnumToken::WhitespaceTokenType && typ != EnumToken::ImportantTokenType {
-                            filtered.push(dec);
-                        }
+                    }
+                    // every declaration that has a value: `grid-area: 1/2/3/4; grid-row-start: 5`
+                    if !empty {
+                        filtered.push(dec);
                     }
                 }
                 let defaults = str_list(&self.config["default"]);
                 if filtered.is_empty() && !defaults.is_empty() {
-                    let parsed = self.parse(arena, defaults[0]);
+                    let parsed = self.parse(arena, self.initial());
                     filtered.push(arena.create_declaration(EnumToken::DeclarationNodeType, StrOrId::Str(shorthand), Some(&parsed), 0, None));
                     if is_important {
                         arena.append_token(filtered[0], arena.create_token(EnumToken::ImportantTokenType, TokenValue::None, None));
@@ -371,11 +676,12 @@ impl PropertyMap {
         let mut count = 0usize;
         let separator = non_null(self.config.get("separator"));
         let mut tokens: JsMap<Vec<Vec<u32>>> = JsMap::new();
-        for &(name, props) in &mapping_entries {
+        for &(name, props) in mapping_entries.iter() {
             let Some(entry) = declarations.get(name).cloned() else {
                 continue;
             };
             let mut current = 0usize;
+            let is_set = matches!(entry, DeclEntry::Set(_));
             let decls = flatten(arena, &[entry]);
             for declaration in decls {
                 for val in arena.token_iter(declaration) {
@@ -404,9 +710,14 @@ impl PropertyMap {
                     }
                     let matched = match_type(arena, val, props);
                     if is_shorthand {
-                        is_shorthand = matched;
+                        // a property that is not multiple has a single value: the values by side of a set
+                        // (`border-width: 1px 2px`) are not a value of `border`
+                        is_shorthand = matched
+                            && (truthy(props.get("multiple"))
+                                || !is_set
+                                || !tokens.get(name).and_then(|t| t.get(current)).is_some_and(|g| !g.is_empty()));
                     }
-                    if self.property_names.get(&val).map(|n| &**n) == property || matched {
+                    if self.property_names.get(&val).copied() == property || matched {
                         if !tokens.has(name) {
                             tokens.set(name, vec![Vec::new()]);
                         }
@@ -469,7 +780,7 @@ impl PropertyMap {
                 let declaration = arena.clone_node_deep(source, false, None);
                 let mut declaration_values = arena.tokens(declaration);
                 arena.name.set(declaration, arena.intern_string(shorthand));
-                for pattern in &patterns {
+                for pattern in patterns.iter() {
                     if !declaration_values.is_empty() {
                         declaration_values.push(config_token(arena, separator));
                     }
@@ -587,7 +898,7 @@ impl PropertyMap {
                 values.push(config_token(arena, separator));
             }
             if curr.is_empty() && !defaults.is_empty() {
-                for (index, t) in self.parse(arena, defaults[0]).into_iter().enumerate() {
+                for (index, t) in self.parse(arena, self.initial()).into_iter().enumerate() {
                     if index > 0 {
                         curr.push(ws(arena));
                     }
@@ -606,10 +917,10 @@ impl PropertyMap {
                 values = vec![arena.create_token(typ, TokenValue::Str(replacement.as_str().unwrap_or("")), None)];
             }
         }
-        if values.len() == 1 && arena.string_value.get(values[0]) != 0 {
+        if !self.exact && values.len() == 1 && arena.string_value.get(values[0]) != 0 {
             let lower = arena.resolve_string(arena.string_value.get(values[0])).to_lowercase();
-            if defaults.contains(&lower.as_str()) && defaults.first() != Some(&lower.as_str()) {
-                values = self.parse(arena, defaults[0]);
+            if defaults.contains(&lower.as_str()) && self.initial() != lower {
+                values = self.parse(arena, self.initial());
             }
         }
         values
@@ -638,12 +949,12 @@ impl PropertyMap {
             while (j as usize) < values.len() {
                 if !map.has(pattern) {
                     let max = self.config["properties"].get(&**pattern).and_then(|p| p.get("constraints")).and_then(|c| c.get("mapping")).and_then(|m| m.get("max"));
-                    map.set(pattern.clone(), non_null(max).and_then(|m| m.as_f64()).unwrap_or(1.0));
+                    map.set(SharedStr::from_static(pattern), non_null(max).and_then(|m| m.as_f64()).unwrap_or(1.0));
                 }
                 let count = *map.get(pattern).unwrap();
                 if count > 0.0 && match_type(arena, values[j as usize], self.props(pattern)) {
-                    self.property_names.insert(values[j as usize], pattern.clone());
-                    map.set(pattern.clone(), count - 1.0);
+                    self.property_names.insert(values[j as usize], *pattern);
+                    map.set(SharedStr::from_static(pattern), count - 1.0);
                     values.remove(j as usize);
                     j -= 1;
                 }
@@ -662,9 +973,9 @@ impl PropertyMap {
                         let mut i = declaration_values.len();
                         while i > 0 {
                             i -= 1;
-                            if self.property_names.get(&declaration_values[i]).map(|n| &**n) == Some(key.as_str()) {
+                            if self.property_names.get(&declaration_values[i]).copied() == Some(key.as_str()) {
                                 let clone = arena.clone_node_deep(declaration_values[i], true, None);
-                                self.property_names.insert(clone, Rc::from(v));
+                                self.property_names.insert(clone, v);
                                 declaration_values.splice(i..i, [clone, arena.create_token(EnumToken::WhitespaceTokenType, TokenValue::None, None)]);
                                 modified = true;
                             }

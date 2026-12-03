@@ -15,9 +15,10 @@ use crate::validation::match_::{is_valid_declaration_value, Syntax};
 use crate::validation::parser::typedef::ValidationSyntaxGroupEnum;
 use serde_json::Value;
 use std::cell::RefCell;
-use crate::utils::fx::HashMap;
+use crate::utils::fx::{HashMap, HashSet};
+use std::borrow::Cow;
 use std::rc::Rc;
-use crate::ast::strings::SharedStr;
+use crate::ast::strings::{SharedStr, StringFlag};
 
 /// results shared by the property lists of a minification, valid for the arena they were computed for: the keys of
 /// the declarations that are not merged by name (identical declarations have the same key) and the tokens of the
@@ -63,6 +64,50 @@ fn has_wild_card_function(arena: &AstArena, declaration: u32) -> bool {
         .any(|&t| matches!(arena.data_types.get(t), EnumToken::WildCardFunctionTokenType | EnumToken::WildCardFunctionTokenDefType))
 }
 
+/// CSS-wide keywords
+const CSS_WIDE_KEYWORDS: [&str; 5] = ["inherit", "initial", "unset", "revert", "revert-layer"];
+
+/// true if the value of a declaration is a CSS-wide keyword
+fn is_css_wide_keyword(arena: &AstArena, declaration: u32) -> bool {
+    let mut token = arena.first_token.get(declaration);
+    while token != 0 && arena.data_types.get(token) == EnumToken::WhitespaceTokenType {
+        token = arena.next_sibling.get(token);
+    }
+    token != 0
+        && arena.data_types.get(token) == EnumToken::IdenTokenType
+        && arena.string_flag(arena.string_value.get(token), StringFlag::CssWideKeyword, |value| CSS_WIDE_KEYWORDS.contains(&&*lowercase(value)))
+}
+
+/// the properties that are not reset by `all`: the custom properties, `direction` and `unicode-bidi`. `composes` is not
+/// a property, it is used by CSS modules
+///
+/// https://drafts.csswg.org/css-cascade/#all-shorthand
+const NOT_RESET_BY_ALL: [&str; 3] = ["direction", "unicode-bidi", "composes"];
+
+/// the longhands set by a property: the longhands of a standard shorthand (see `longhands` in properties.json), or the
+/// property. the names are lowercased, except the names of the custom properties
+fn longhands_of(name: &str) -> Vec<Cow<'static, str>> {
+    if name.starts_with("--") {
+        return vec![Cow::Owned(name.to_string())];
+    }
+    let property = lowercase(name);
+    match config_index().longhands.get(&*property) {
+        Some(longhands) => longhands.iter().map(|&l| Cow::Borrowed(l)).collect(),
+        None => vec![Cow::Owned(property.into_owned())],
+    }
+}
+
+thread_local! {
+    /// the keys of the groups of `!important` declarations, by group: the groups are the names of the configuration
+    static IMPORTANT_KEYS: RefCell<HashMap<&'static str, &'static str>> = RefCell::new(HashMap::default());
+}
+
+/// the key of the group of the `!important` declarations of a group: `!` followed by the group. the keys are created
+/// once, the groups are the names of the static configuration
+fn important_key(group: &'static str) -> &'static str {
+    IMPORTANT_KEYS.with(|keys| *keys.borrow_mut().entry(group).or_insert_with(|| Box::leak(format!("!{}", group).into_boxed_str())))
+}
+
 /// a list of declarations: computes the shorthands and removes the duplicate declarations
 pub struct PropertyList<'o> {
     options: &'o ParserOptions,
@@ -70,11 +115,125 @@ pub struct PropertyList<'o> {
     memo: Rc<RefCell<DeclarationMemo>>,
     /// syntaxes of the descriptors of the at-rule that contains the declarations (`result` in `@function`)
     descriptors: Option<Rc<HashMap<String, Rc<Vec<Syntax>>>>>,
+    /// the number of closed groups, by group key, see [`PropertyList::close`]. the group keys are static: the names of
+    /// the configuration, see [`important_key`]
+    generations: HashMap<&'static str, usize>,
+    /// a group of `!important` declarations is created
+    has_important: bool,
+    /// the groups whose properties are set by an `!important` declaration, see [`PropertyMap::exact`]
+    exact: HashSet<&'static str>,
+    /// the positions of the closed groups and of the declarations that are not merged, by group key: they are
+    /// overridden by the declarations of the group that follow them
+    previous: HashMap<&'static str, Vec<SharedStr>>,
+    /// the declarations are the properties of a style rule: `all` resets the properties of the declarations that
+    /// precede it (see [`PropertyList::reset_all`]), an `!important` declaration overrides the declarations that follow
+    /// it and set the same properties (see [`PropertyList::is_overridden_by_important`])
+    style_declarations: bool,
+    /// an `!important` `all` declaration is added: it overrides the declarations that follow it and are not
+    /// `!important`, see [`PropertyList::is_reset_by_all`]
+    important_all: bool,
+    /// the longhands set by the `!important` declarations, see [`PropertyList::is_overridden_by_important`]
+    important_longhands: Option<HashSet<Cow<'static, str>>>,
 }
 
 impl<'o> PropertyList<'o> {
-    pub fn new(options: &'o ParserOptions, memo: Option<Rc<RefCell<DeclarationMemo>>>, descriptors: Option<Rc<HashMap<String, Rc<Vec<Syntax>>>>>) -> Self {
-        Self { options, declarations: JsMap::new(), memo: memo.unwrap_or_default(), descriptors }
+    /// `style_declarations`: the declarations are the properties of a style rule: `all` discards the declarations that
+    /// precede it, an `!important` declaration discards the declarations that follow it and set the same properties.
+    /// false for the descriptors of an at-rule (`@font-face`, `@page`) and the keyframes
+    pub fn new(
+        options: &'o ParserOptions,
+        memo: Option<Rc<RefCell<DeclarationMemo>>>,
+        descriptors: Option<Rc<HashMap<String, Rc<Vec<Syntax>>>>>,
+        style_declarations: bool,
+    ) -> Self {
+        Self {
+            options,
+            declarations: JsMap::new(),
+            memo: memo.unwrap_or_default(),
+            descriptors,
+            generations: HashMap::default(),
+            has_important: false,
+            exact: HashSet::default(),
+            previous: HashMap::default(),
+            style_declarations,
+            important_all: false,
+            important_longhands: None,
+        }
+    }
+
+    /// an `!important` declaration sets the properties of a group: the group that is not `!important` sets the initial
+    /// values exactly, see [`PropertyMap::exact`]
+    fn set_exact(&mut self, group: &'static str) {
+        self.exact.insert(group);
+        if let Some(DeclEntry::Map(map)) = self.declarations.get(&self.position(group)) {
+            map.borrow_mut().exact = true;
+        }
+    }
+
+    /// close a group of declarations: the declarations that follow are not merged with the declarations that precede.
+    /// the declarations of the closed group are still merged together, at their position
+    ///
+    /// `border-block-end-color: red; border: 0; border-block-end-width: 1px`: `border-block-end-width` is not moved
+    /// before `border`, `border` would override it
+    fn close(&mut self, key: &'static str) {
+        let position = self.position(key);
+        let Some(group) = self.declarations.get(&position) else {
+            return;
+        };
+        if let DeclEntry::Map(map) = group {
+            map.borrow_mut().exact = true;
+        }
+        // the group keeps its position, the declarations that follow are merged into a new group
+        *self.generations.entry(key).or_insert(0) += 1;
+        self.set_previous(key, position);
+    }
+
+    /// the position of the open group with a key: the key, followed by the number of closed groups with the key
+    fn position(&self, key: &'static str) -> SharedStr {
+        match self.generations.get(key) {
+            None => SharedStr::from_static(key),
+            Some(generation) => SharedStr::from(format!("{}\x01{}", key, generation)),
+        }
+    }
+
+    /// save the position of a closed group or of a declaration that is not merged
+    fn set_previous(&mut self, key: &'static str, position: SharedStr) {
+        self.previous.entry(key).or_default().push(position);
+    }
+
+    /// remove the declarations that are overridden by a declaration of a group: the declarations with the same name, or
+    /// every declaration when the declaration is the shorthand of the group
+    fn override_previous(&mut self, arena: &AstArena, key: &str, name: &str, shorthand: bool) {
+        let Some(positions) = self.previous.get(key) else {
+            return;
+        };
+        for position in positions {
+            let Some(value) = self.declarations.get(position) else {
+                continue;
+            };
+            match value {
+                DeclEntry::Node(node) => {
+                    if shorthand || arena.with_string(arena.name.get(*node), |n| n == name) {
+                        self.declarations.delete(position);
+                    }
+                }
+                _ if shorthand => {
+                    self.declarations.delete(position);
+                }
+                DeclEntry::Set(set) => {
+                    set.borrow_mut().declarations.delete(name);
+                }
+                DeclEntry::Map(map) => {
+                    let mut map = map.borrow_mut();
+                    if matches!(map.declarations.get(name), Some(DeclEntry::Node(_))) {
+                        map.declarations.delete(name);
+                    }
+                }
+            }
+        }
+        if shorthand {
+            self.previous.remove(key);
+        }
     }
 
     fn key(&self, arena: &AstArena, node: u32) -> Rc<str> {
@@ -97,12 +256,47 @@ impl<'o> PropertyList<'o> {
         }
         // the interned name, shared: no copy
         let name: SharedStr = arena.resolve_string(arena.name.get(declaration));
+        let index = config_index();
+        let important = arena.flags.get(declaration) & EnumAstNodeStatus::ImportantDeclaration != 0;
+        // the overridden declarations are removed: `removeDuplicateDeclarations: false` preserves every declaration
+        let removes_overridden = self.style_declarations
+            && matches!(&self.options.remove_duplicate_declarations, Some(RemoveDuplicateDeclarations::Bool(true)) | Some(RemoveDuplicateDeclarations::Names(_)));
+        // an `!important` `all` overrides the declarations that follow it and are not `!important`, the declarations
+        // preserved by the option `removeDuplicateDeclarations` included: `all: unset !important; color: red` is
+        // `all: unset!important`
+        if removes_overridden && self.important_all && !important && self.is_reset_by_all(arena, declaration, &name, true) {
+            return self;
+        }
+        // the declaration sets or resets the longhands of groups: the declarations that follow it are not merged with
+        // the declarations that precede it. `border-block-end-color: red; border: 0; border-block-end-width: 1px`
+        if let Some(groups) = index.closed_by.get(&*lowercase(&name)) {
+            for &group in groups {
+                self.close(group);
+                if self.has_important {
+                    self.close(important_key(group));
+                }
+                if arena.flags.get(declaration) & EnumAstNodeStatus::ImportantDeclaration != 0 {
+                    self.set_exact(group);
+                }
+            }
+        }
         let flags = arena.flags.get(declaration);
         // @function / result
         if flags & EnumAstNodeStatus::Unknown != 0 && equals_ignore_case("result", &name) {
             self.declarations.set(name, DeclEntry::Node(declaration));
             return self;
         }
+        // `all` resets every property, except the custom properties, `direction` and `unicode-bidi`: the declarations
+        // that precede it are discarded, the declarations preserved by the option `removeDuplicateDeclarations`
+        // included. `color: red; margin: 0; all: unset; width: 1px` is `all: unset; width: 1px`
+        if removes_overridden
+            && equals_ignore_case("all", &name)
+            && flags & (EnumAstNodeStatus::Invalid | EnumAstNodeStatus::Unknown | EnumAstNodeStatus::ValidationFailed) == 0
+            && self.validate(arena, declaration, &name)
+        {
+            self.reset_all(arena, declaration);
+        }
+        let flags = arena.flags.get(declaration);
         let keep_duplicates = match &self.options.remove_duplicate_declarations {
             Some(RemoveDuplicateDeclarations::Names(names)) => names.iter().any(|n| **n == *name),
             Some(RemoveDuplicateDeclarations::Bool(b)) => !b,
@@ -116,124 +310,138 @@ impl<'o> PropertyList<'o> {
             return self;
         }
         if self.options.compute_shorthand != Some(true) {
+            self.declarations.delete(&name);
             self.declarations.set(name, DeclEntry::Node(declaration));
             return self;
         }
-        if arena.flags.get(declaration) & EnumAstNodeStatus::Unvalidated != 0 {
-            let lower = lowercase(&name);
-            let syntax_rules: Option<Rc<Vec<Syntax>>> =
-                self.descriptors.as_ref().and_then(|d| d.get(&*lower).cloned()).or_else(|| get_parsed_syntax(ValidationSyntaxGroupEnum::Declarations, &lower));
-            if let Some(rules) = syntax_rules {
-                let state = if is_valid_declaration_value(arena, &rules, declaration, self.options) {
-                    EnumAstNodeStatus::Validated
-                } else {
-                    EnumAstNodeStatus::ValidationFailed
-                };
-                arena.flags.set(declaration, arena.flags.get(declaration) | (state & !EnumAstNodeStatus::Unvalidated));
-            }
-        }
         // do not compute shorthand for invalid declarations
-        if arena.flags.get(declaration) & EnumAstNodeStatus::Validated == 0 {
+        if !self.validate(arena, declaration, &name) {
             self.set_by_key_no_delete(arena, declaration);
             return self;
         }
+        // a declaration is overridden by the `!important` declarations that precede it when they set every property it
+        // sets: `margin: 0 !important; margin-top: 1px` is `margin: 0!important`
+        if removes_overridden {
+            if important {
+                self.important_longhands.get_or_insert_with(HashSet::default).extend(longhands_of(&name));
+            } else if self.is_overridden_by_important(&name) {
+                return self;
+            }
+        }
         let property_name = name.clone();
-        let index = config_index();
-        let (short_hand_type, shorthand): (&str, Option<&'static Value>) = if let Some(p) = index.properties.get(&*property_name) {
+        // the definition of the property in a set (`margin-top`, `border-top-width`), or in a map (`outline-color`)
+        let definition: Option<&'static Value> = index.properties.get(&*property_name).copied().filter(|v| !v.is_null());
+        let mapping: Option<&'static Value> = if definition.is_none() { index.map.get(&*property_name).copied().filter(|v| !v.is_null()) } else { None };
+        let (short_hand_type, shorthand): (&str, Option<&'static Value>) = if let Some(p) = definition {
             if has_key(p, "map") {
                 ("map", p.get("map"))
             } else {
                 ("set", p.get("shorthand"))
             }
-        } else if let Some(m) = index.map.get(&*property_name) {
+        } else if let Some(m) = mapping {
             ("map", m.get("shorthand"))
         } else if let Some(p) = index.property.get(&*property_name) {
             ("single", Some(*p))
         } else {
             ("", None)
         };
-        let shorthand_name: Option<&'static str> = shorthand.and_then(|s| s.as_str());
-        // the value of a shorthand that contains var(), env() or if() cannot be expanded
-        if shorthand_name == Some(&*name) && (short_hand_type == "map" || short_hand_type == "set") && has_wild_card_function(arena, declaration) {
-            self.set_by_key_no_delete(arena, declaration);
-            return self;
-        }
-        if let Some(sh) = shorthand_name {
-            if let Some(existing) = self.declarations.get(sh) {
-                let existing: Option<u32> = match existing {
-                    DeclEntry::Node(n) => Some(*n),
-                    DeclEntry::Set(s) => s.borrow().declarations.get(&name).copied(),
-                    DeclEntry::Map(m) => match m.borrow().declarations.get(&name) {
-                        Some(DeclEntry::Node(n)) => Some(*n),
-                        _ => None,
-                    },
+        let merged = short_hand_type == "map" || short_hand_type == "set";
+        let shorthand_name: Option<&'static str> = if merged { shorthand.and_then(|s| s.as_str()) } else { None };
+        if let Some(shorthand_name) = shorthand_name {
+            // the parent shorthand of a shorthand that is merged into another one: `grid-row` is merged into `grid-area`
+            let map_name: Option<&'static str> = mapping.and_then(|m| m.get("map")).and_then(|m| m.as_str()).filter(|m| *m != shorthand_name);
+            // the group of the declaration. the !important declarations are merged together
+            let group: &'static str = map_name.unwrap_or(shorthand_name);
+            let base: &'static str = if important { important_key(group) } else { group };
+            // the position of the open group
+            let key = self.position(base);
+            // a declaration that is not !important is overridden by an !important declaration with the same name
+            if !important && self.has_important {
+                let overridden = match self.declarations.get(&self.position(important_key(group))) {
+                    Some(DeclEntry::Set(set)) => set.borrow().declarations.has(&name),
+                    Some(DeclEntry::Map(map)) => matches!(map.borrow().declarations.get(&name), Some(DeclEntry::Node(_))),
+                    _ => false,
                 };
-                if let Some(existing) = existing {
-                    if arena.flags.get(existing) & EnumAstNodeStatus::ImportantDeclaration != 0
-                        && arena.flags.get(declaration) & EnumAstNodeStatus::ImportantDeclaration == 0
-                    {
-                        return self;
-                    }
+                if overridden {
+                    return self;
                 }
             }
-        }
-        match short_hand_type {
-            "map" => {
-                let shorthand = shorthand_name.unwrap_or("");
-                let map_name = index.map.get(&*property_name).and_then(|m| m.get("map")).and_then(|m| m.as_str()).or_else(|| {
-                    index.map.get(shorthand).and_then(|s| s.get("properties")).and_then(|p| p.get(&*property_name)).and_then(|p| p.get("map")).and_then(|m| m.as_str())
-                });
-                let memo = Some(self.memo.clone());
-                match map_name {
-                    Some(map_name) => {
-                        if !self.declarations.has(map_name) {
-                            self.declarations.set(SharedStr::from_static(map_name), DeclEntry::Map(Rc::new(RefCell::new(PropertyMap::new(ConfigIndex::get(&index.map, map_name), memo.clone())))));
-                        }
-                        let Some(DeclEntry::Map(owner)) = self.declarations.get(map_name).cloned() else {
-                            return self;
-                        };
-                        if !owner.borrow().declarations.has(shorthand) {
-                            owner.borrow_mut().declarations.set(SharedStr::from_static(shorthand), DeclEntry::Map(Rc::new(RefCell::new(PropertyMap::new(ConfigIndex::get(&index.map, shorthand), memo)))));
-                        }
-                        let target = owner.borrow().declarations.get(shorthand).cloned();
-                        if let Some(DeclEntry::Map(target)) = target {
-                            target.borrow_mut().add(arena, declaration);
-                        }
-                    }
-                    None => {
-                        if !self.declarations.has(shorthand) {
-                            self.declarations.set(SharedStr::from_static(shorthand), DeclEntry::Map(Rc::new(RefCell::new(PropertyMap::new(ConfigIndex::get(&index.map, shorthand), memo)))));
-                        }
-                        if let Some(DeclEntry::Map(target)) = self.declarations.get(shorthand).cloned() {
-                            target.borrow_mut().add(arena, declaration);
-                        }
-                    }
+            // the declarations of the closed groups and the declarations that are not merged are overridden
+            self.override_previous(arena, base, &name, *name == *group);
+            // a shorthand of the properties of the group, with the syntax of the shorthand of the group:
+            // `border-block-start` in `border-block`
+            let side = *name != *group
+                && mapping.and_then(|m| m.get("shorthand")).and_then(|s| s.as_str()) == Some(group)
+                && !has_key(&ConfigIndex::get(&index.map, group)["properties"], &name);
+            // a CSS-wide keyword, or a shorthand that contains var(), env() or if(), is not merged: the declarations that
+            // follow it are not merged with the declarations that precede it. `background: var(--bg); background-clip: text`
+            if ((shorthand_name == &*name || side) && has_wild_card_function(arena, declaration)) || is_css_wide_keyword(arena, declaration) {
+                if *name == *group {
+                    // the shorthand overrides the declarations of the group
+                    self.declarations.delete(&key);
+                } else {
+                    self.close(base);
                 }
+                let memo_key = self.key(arena, declaration);
+                self.declarations.delete(&memo_key);
+                self.declarations.set(memo_key.clone(), DeclEntry::Node(declaration));
+                self.set_previous(base, SharedStr::from(memo_key));
+                return self;
             }
-            "set" => {
-                let shorthand = shorthand_name.unwrap_or("");
-                if !self.declarations.has(shorthand) {
-                    self.declarations.set(SharedStr::from_static(shorthand), DeclEntry::Set(Rc::new(RefCell::new(PropertySet::new(ConfigIndex::get(&index.properties, shorthand))))));
+            if important {
+                self.has_important = true;
+                self.set_exact(group);
+                // merged without !important, see iterate()
+                let mut tokens: Vec<u32> = arena.tokens(declaration).into_iter().filter(|&t| arena.data_types.get(t) != EnumToken::ImportantTokenType).collect();
+                while tokens.last().is_some_and(|&t| arena.data_types.get(t) == EnumToken::WhitespaceTokenType) {
+                    tokens.pop();
                 }
-                if let Some(DeclEntry::Set(set)) = self.declarations.get(shorthand).cloned() {
+                arena.set_token_list(declaration, &tokens);
+                arena.flags.set(declaration, arena.flags.get(declaration) & !EnumAstNodeStatus::ImportantDeclaration);
+            }
+            if short_hand_type == "map" {
+                if !self.declarations.has(&key) {
+                    let map = PropertyMap::new(ConfigIndex::get(&index.map, group), Some(self.memo.clone()));
+                    self.declarations.set(key.clone(), DeclEntry::Map(Rc::new(RefCell::new(map))));
+                }
+                if let Some(DeclEntry::Map(target)) = self.declarations.get(&key).cloned() {
+                    // an !important declaration sets the properties of the group
+                    if !important && self.exact.contains(group) {
+                        target.borrow_mut().exact = true;
+                    }
+                    // the omitted properties of a shorthand are not set to their initial value: the group is !important,
+                    // or a declaration that precedes the group sets its properties, a closed group or a declaration
+                    // that is not merged (`flex: var(--x); flex-grow: 1; flex-basis: auto` is not `flex: 1 auto`)
+                    if important || self.previous.contains_key(base) {
+                        target.borrow_mut().complete = true;
+                    }
+                    // the shorthands merged into the group are added by the group: `grid-row` in `grid-area`
+                    target.borrow_mut().add(arena, declaration);
+                }
+            } else {
+                if !self.declarations.has(&key) {
+                    let set = PropertySet::new(ConfigIndex::get(&index.properties, shorthand_name));
+                    self.declarations.set(key.clone(), DeclEntry::Set(Rc::new(RefCell::new(set))));
+                }
+                if let Some(DeclEntry::Set(set)) = self.declarations.get(&key).cloned() {
                     set.borrow_mut().add(arena, declaration);
                 }
             }
-            _ => {
-                if let Some(mapping) = shorthand.filter(|s| !s.is_null()) {
-                    self.map_values(arena, declaration, mapping);
-                }
-                // a previous declaration with the same name takes precedence when it is !important and the new one is not
-                if let Some(DeclEntry::Node(existing)) = self.declarations.get(&*property_name) {
-                    if arena.flags.get(*existing) & EnumAstNodeStatus::ImportantDeclaration != 0
-                        && arena.flags.get(declaration) & EnumAstNodeStatus::ImportantDeclaration == 0
-                    {
-                        return self;
-                    }
-                }
-                self.declarations.set(property_name, DeclEntry::Node(declaration));
+            return self;
+        }
+        if let Some(mapping) = shorthand.filter(|s| !s.is_null() && short_hand_type == "single") {
+            self.map_values(arena, declaration, mapping);
+        }
+        // a previous declaration with the same name takes precedence when it is !important and the new one is not
+        if let Some(DeclEntry::Node(existing)) = self.declarations.get(&*property_name) {
+            if arena.flags.get(*existing) & EnumAstNodeStatus::ImportantDeclaration != 0 && !important {
+                return self;
             }
         }
+        // the declaration that overrides a declaration with the same name takes its place:
+        // `color: red; all: unset; color: blue` the last `color` is not moved before `all`
+        self.declarations.delete(&property_name);
+        self.declarations.set(property_name, DeclEntry::Node(declaration));
         self
     }
 
@@ -313,9 +521,146 @@ impl<'o> PropertyList<'o> {
         }
     }
 
-    /// the declarations of the list, the shorthands computed (`[Symbol.iterator]()`)
+    /// the declarations of the list, the shorthands computed (`[Symbol.iterator]()`). `none` is minified into `0` in the
+    /// declarations of a style rule, see [`PropertyList::minify_none`]
     pub fn iterate(&mut self, arena: &AstArena) -> Vec<u32> {
-        flatten(arena, self.declarations.values())
+        let nodes = self.values(arena);
+        if self.style_declarations {
+            self.minify_none(arena, &nodes);
+        }
+        nodes
+    }
+
+    /// minify `none` into `0` in the shorthands of a width, a style and a color (`border-top: none` is
+    /// `border-top: 0`): the shorthand accepts `none` and its width accepts `0`, a border, an outline or a column rule
+    /// whose style is `none` is not drawn. `none` is kept when a declaration that sets the style overrides it: a
+    /// declaration that follows it, or an `!important` declaration that precedes it when it is not `!important`. the
+    /// width would be used: `border-style: solid !important; border: none` has a medium border, `border: 0` has none
+    fn minify_none(&self, arena: &AstArena, nodes: &[u32]) {
+        let zero = &config_index().zero;
+        for (i, &node) in nodes.iter().enumerate() {
+            if arena.data_types.get(node) != EnumToken::DeclarationNodeType {
+                continue;
+            }
+            let Some(setters) = arena.with_string(arena.name.get(node), |name| zero.get(&*lowercase(name))) else {
+                continue;
+            };
+            // the value is `none`
+            let mut none = 0u32;
+            for token in arena.tokens(node) {
+                let typ = arena.data_types.get(token);
+                if typ == EnumToken::WhitespaceTokenType || typ == EnumToken::ImportantTokenType {
+                    continue;
+                }
+                if none != 0 || typ != EnumToken::IdenTokenType || !arena.string_equals_ignore_case(arena.string_value.get(token), "none") {
+                    none = 0;
+                    break;
+                }
+                none = token;
+            }
+            if none == 0 {
+                continue;
+            }
+            let important = arena.flags.get(node) & EnumAstNodeStatus::ImportantDeclaration != 0;
+            let overridden = nodes.iter().enumerate().any(|(j, &other)| {
+                j != i
+                    && arena.data_types.get(other) == EnumToken::DeclarationNodeType
+                    // a declaration that follows it, an !important declaration that precedes it
+                    && (if arena.flags.get(other) & EnumAstNodeStatus::ImportantDeclaration != 0 { !important || j > i } else { !important && j > i })
+                    && arena.with_string(arena.name.get(other), |name| setters.contains(&&*lowercase(name)))
+            });
+            if !overridden {
+                let tokens = self.memo.borrow_mut().parse(arena, "0");
+                arena.replace_token(none, &tokens);
+            }
+        }
+    }
+
+    /// true if a declaration is overridden by an `all` declaration: every declaration, except the custom properties,
+    /// `direction`, `unicode-bidi`, and the `!important` declarations when `all` is not `!important`. the declarations
+    /// preserved by the option `removeDuplicateDeclarations` are overridden
+    fn is_reset_by_all(&self, arena: &AstArena, declaration: u32, name: &str, important: bool) -> bool {
+        if !important && arena.flags.get(declaration) & EnumAstNodeStatus::ImportantDeclaration != 0 {
+            return false;
+        }
+        let property = lowercase(name);
+        !property.starts_with("--") && !NOT_RESET_BY_ALL.contains(&&*property)
+    }
+
+    /// true if the `!important` declarations that precede a declaration set every property it sets, see
+    /// [`longhands_of`]: `margin: 0 !important; margin-top: 1px`, `border-block: 1px solid !important;
+    /// border-block-color: red`
+    fn is_overridden_by_important(&self, name: &str) -> bool {
+        let Some(important_longhands) = &self.important_longhands else {
+            return false;
+        };
+        longhands_of(name).iter().all(|longhand| important_longhands.contains(longhand))
+    }
+
+    /// validate a declaration that is not validated by the parser, with the syntax of the property or of the
+    /// descriptor. true if the declaration is valid
+    fn validate(&self, arena: &AstArena, declaration: u32, name: &str) -> bool {
+        if arena.flags.get(declaration) & EnumAstNodeStatus::Unvalidated != 0 {
+            let lower = lowercase(name);
+            let syntax_rules: Option<Rc<Vec<Syntax>>> =
+                self.descriptors.as_ref().and_then(|d| d.get(&*lower).cloned()).or_else(|| get_parsed_syntax(ValidationSyntaxGroupEnum::Declarations, &lower));
+            if let Some(rules) = syntax_rules {
+                let state = if is_valid_declaration_value(arena, &rules, declaration, self.options) {
+                    EnumAstNodeStatus::Validated
+                } else {
+                    EnumAstNodeStatus::ValidationFailed
+                };
+                arena.flags.set(declaration, arena.flags.get(declaration) | (state & !EnumAstNodeStatus::Unvalidated));
+            }
+        }
+        arena.flags.get(declaration) & EnumAstNodeStatus::Validated != 0
+    }
+
+    /// discard the declarations that are overridden by an `all` declaration, see [`PropertyList::is_reset_by_all`]. the
+    /// comments are kept. the groups of declarations that are discarded keep their state: the declarations that follow
+    /// `all` are merged as they are when the groups are closed by `all`
+    fn reset_all(&mut self, arena: &AstArena, declaration: u32) {
+        let important = arena.flags.get(declaration) & EnumAstNodeStatus::ImportantDeclaration != 0;
+        let discarded: Vec<SharedStr> = self
+            .declarations
+            .entries()
+            .filter(|(key, value)| match value {
+                DeclEntry::Node(node) => {
+                    arena.data_types.get(*node) == EnumToken::DeclarationNodeType
+                        && self.is_reset_by_all(arena, *node, &arena.resolve_string(arena.name.get(*node)), important)
+                }
+                // the keys of the groups of `!important` declarations start with `!`, see important_key()
+                _ => important || !key.starts_with('!'),
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in &discarded {
+            self.declarations.delete(key);
+        }
+        if important {
+            self.important_all = true;
+        }
+    }
+
+    /// the declarations of the list, the shorthands are expanded into their declarations (`values()`). the
+    /// declarations of a group of `!important` declarations are rendered with `!important`
+    fn values(&mut self, arena: &AstArena) -> Vec<u32> {
+        let mut result: Vec<u32> = Vec::with_capacity(self.declarations.len());
+        for (key, entry) in self.declarations.iter() {
+            if let DeclEntry::Node(node) = entry {
+                result.push(*node);
+                continue;
+            }
+            let important = key.contains('!');
+            for declaration in flatten(arena, std::slice::from_ref(entry)) {
+                if important && arena.flags.get(declaration) & EnumAstNodeStatus::ImportantDeclaration == 0 {
+                    arena.append_token(declaration, arena.create_token(EnumToken::ImportantTokenType, TokenValue::None, None));
+                    arena.flags.set(declaration, arena.flags.get(declaration) | EnumAstNodeStatus::ImportantDeclaration);
+                }
+                result.push(declaration);
+            }
+        }
+        result
     }
 }
 

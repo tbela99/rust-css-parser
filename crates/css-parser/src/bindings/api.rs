@@ -534,7 +534,7 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             // `new PropertyList(arena, options)`, `addDeclaration()` for each declaration, then the iteration
             let arena = arena_arg(a, 0)?;
             let options = ParserOptions::from_host(&arg(a, 1).to_def());
-            let mut list = crate::parser::declaration::list::PropertyList::new(&options, None, None);
+            let mut list = crate::parser::declaration::list::PropertyList::new(&options, None, None, true);
             for declaration in arg(a, 2).ids() {
                 list.add_declaration(&arena, declaration);
             }

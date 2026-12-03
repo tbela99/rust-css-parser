@@ -450,7 +450,8 @@ pub fn parse_selector(arena: &AstArena, tokens: &mut Vec<u32>, context: Option<u
                 continue;
             }
         }
-        if t(token) == EnumToken::ColorTokenType {
+        // an id selector is a hash that is an identifier: `#0af` and `#1abc` are not id selectors
+        if t(token) == EnumToken::ColorTokenType || t(token) == EnumToken::HashTokenType {
             if arena.with_string(arena.string_value.get(token), is_hash) {
                 arena.data_types.set(token, EnumToken::HashTokenType);
                 all.push(token);

@@ -1117,6 +1117,9 @@ pub fn render_declaration_value(arena: &AstArena, node: u32, minify_values: bool
     let mut pending = 0u32;
     let mut check = true;
     let mut drop_whitespace = false;
+    // the pending token is a function followed by a whitespace: the whitespace is dropped when the function is rendered
+    // with its parentheses. `rgb(255 0 0) solid` is `red solid`, `url(a.png) no-repeat` is `url(a.png)no-repeat`
+    let mut after_function = false;
     // the value of a custom property is kept as it is written
     let custom = arena.with_string(arena.name.get(node), |name| name.starts_with("--"));
     // a ratio whose denominator is 1 is a number: `aspect-ratio: 3/1` is `aspect-ratio: 3`
@@ -1135,6 +1138,17 @@ pub fn render_declaration_value(arena: &AstArena, node: u32, minify_values: bool
         if drop_whitespace {
             drop_whitespace = false;
             if typ == EnumToken::WhitespaceTokenType {
+                token = arena.next_sibling.get(token);
+                continue;
+            }
+        }
+        if after_function {
+            after_function = false;
+            // the function is rendered before the whitespace is dropped: a color function may be rendered as a name or
+            // a hex color, a math function as a number
+            reducer.reduce(arena, &mut rendered, pending);
+            pending = 0;
+            if rendered.ends_with(')') {
                 token = arena.next_sibling.get(token);
                 continue;
             }
@@ -1179,7 +1193,7 @@ pub fn render_declaration_value(arena: &AstArena, node: u32, minify_values: bool
             && arena.next_sibling.get(token) != 0
             && t(arena.next_sibling.get(token)) == EnumToken::WhitespaceTokenType
         {
-            drop_whitespace = true;
+            after_function = true;
         }
         if pending != 0 {
             reducer.reduce(arena, &mut rendered, pending);
@@ -1377,6 +1391,25 @@ fn render_color(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
     }
     let name = if has_alpha && fn_name.ends_with('a') { &fn_name[..fn_name.len() - 1] } else { fn_name.as_str() };
     format!("{}({})", name, result.trim_start())
+}
+
+/// true if a zero length or percentage is the basis of `flex` and keeps its unit: a unitless zero that is not preceded
+/// by two flex factors is a flex factor (`flex: 1 0%` is not `flex: 1 0`, which sets `flex-shrink: 0`), a percentage
+/// is not a length (`flex: 1 1 0%` is not `flex: 1 1 0`)
+fn is_flex_basis(arena: &AstArena, token: u32, percentage: bool) -> bool {
+    let parent = arena.get_parent(token);
+    if arena.data_types.get(parent) != EnumToken::DeclarationNodeType || !arena.with_string(arena.name.get(parent), |name| name.eq_ignore_ascii_case("flex")) {
+        return false;
+    }
+    let mut numbers = 0;
+    let mut t = arena.first_token.get(parent);
+    while t != 0 && t != token {
+        if arena.data_types.get(t) == EnumToken::NumberTokenType {
+            numbers += 1;
+        }
+        t = arena.next_sibling.get(t);
+    }
+    percentage || numbers < 2
 }
 
 /// true for -0
@@ -1973,7 +2006,7 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
             };
             if perc == "0" && calculation_context(arena, token) != CalculationContext::None {
                 format!("{}{}", signed_zero(arena, token), uni)
-            } else if minify_values && perc == "0" {
+            } else if minify_values && perc == "0" && !is_flex_basis(arena, token, true) {
                 "0".into()
             } else if perc.contains('/') {
                 perc.replacen('/', &format!("{}/", uni), 1)
@@ -2056,15 +2089,8 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
             render_value_with(arena, arena.field(token, TokenField::R), options, cache, reducer)
         ),
         EnumToken::DeclarationNodeType => {
-            let mut values = arena.tokens(token);
-            if minify_values {
-                filter_values(arena, &mut values);
-            }
-            let mut result = format!("{}:", s(arena.name.get(token)));
-            for v in values {
-                result.push_str(&render_value_with(arena, v, options, cache, reducer));
-            }
-            result
+            let own = Reducer::new(options, cache);
+            format!("{}:{}", s(arena.name.get(token)), render_declaration_value(arena, token, minify_values, reducer.unwrap_or(&own)))
         }
         EnumToken::MediaQueryConditionTokenType => {
             let op = arena.field(token, TokenField::Op);
@@ -2176,7 +2202,7 @@ fn render_dimension(arena: &AstArena, token: u32, options: &RenderOptions, cache
             EnumToken::FrequencyTokenType => "0Hz".into(),
             EnumToken::ResolutionTokenType => "0x".into(),
             _ => {
-                if minify_values {
+                if minify_values && !is_flex_basis(arena, token, false) {
                     "0".into()
                 } else {
                     format!("0{}", unit)

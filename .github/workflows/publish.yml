@@ -1,4 +1,4 @@
-# Publish @tbela99/rust-css-parser-napi and @tbela99/rust-css-parser-wasm to npm and JSR, and rust-css-parser to
+# Publish @tbela99/rust-css-parser-napi, @tbela99/rust-css-parser-napi-musl and @tbela99/rust-css-parser-wasm to npm and JSR, and rust-css-parser to
 # crates.io, when a pull request is merged into master, after the CI (ci.yml) passed on the merged commit.
 #
 # The version is the version of package.json (build-bindings.sh keeps the crates and the packages in sync). A version
@@ -6,6 +6,7 @@
 #
 # - @tbela99/rust-css-parser-napi: the javascript modules and the rust sources, without the addon: the addon is built
 #   on the client machine by the install script of the package (extensions/css-parser-napi/install.js)
+# - @tbela99/rust-css-parser-napi-musl: the same, for musl libc (Alpine Linux, extensions/css-parser-napi-musl/install.js)
 # - @tbela99/rust-css-parser-wasm: the javascript modules and the WebAssembly module
 # - rust-css-parser (crates.io): the library (crates/css-parser)
 #
@@ -32,8 +33,10 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
       npm-napi: ${{ steps.check.outputs.npm-napi }}
+      npm-napi-musl: ${{ steps.check.outputs.npm-napi-musl }}
       npm-wasm: ${{ steps.check.outputs.npm-wasm }}
       jsr-napi: ${{ steps.check.outputs.jsr-napi }}
+      jsr-napi-musl: ${{ steps.check.outputs.jsr-napi-musl }}
       jsr-wasm: ${{ steps.check.outputs.jsr-wasm }}
       crates: ${{ steps.check.outputs.crates }}
       publish: ${{ steps.check.outputs.publish }}
@@ -51,23 +54,27 @@ jobs:
           # crates.io requires a user agent
           missing() { if curl -sfL -A "rust-css-parser publish workflow" -o /dev/null "$1"; then echo false; else echo true; fi; }
           npm_napi=$(missing "https://registry.npmjs.org/@tbela99/rust-css-parser-napi/$version")
+          npm_napi_musl=$(missing "https://registry.npmjs.org/@tbela99/rust-css-parser-napi-musl/$version")
           npm_wasm=$(missing "https://registry.npmjs.org/@tbela99/rust-css-parser-wasm/$version")
           jsr_napi=$(missing "https://jsr.io/@tbela99/rust-css-parser-napi/${version}_meta.json")
+          jsr_napi_musl=$(missing "https://jsr.io/@tbela99/rust-css-parser-napi-musl/${version}_meta.json")
           jsr_wasm=$(missing "https://jsr.io/@tbela99/rust-css-parser-wasm/${version}_meta.json")
           crates=$(missing "https://crates.io/api/v1/crates/rust-css-parser/$version")
           publish=false
-          for flag in $npm_napi $npm_wasm $jsr_napi $jsr_wasm $crates; do
+          for flag in $npm_napi $npm_napi_musl $npm_wasm $jsr_napi $jsr_napi_musl $jsr_wasm $crates; do
             if [ "$flag" = true ]; then publish=true; fi
           done
           {
             echo "npm-napi=$npm_napi"
+            echo "npm-napi-musl=$npm_napi_musl"
             echo "npm-wasm=$npm_wasm"
             echo "jsr-napi=$jsr_napi"
+            echo "jsr-napi-musl=$jsr_napi_musl"
             echo "jsr-wasm=$jsr_wasm"
             echo "crates=$crates"
             echo "publish=$publish"
           } >> "$GITHUB_OUTPUT"
-          echo "version $version: npm napi=$npm_napi wasm=$npm_wasm, jsr napi=$jsr_napi wasm=$jsr_wasm, crates.io=$crates (true: to publish)"
+          echo "version $version: npm napi=$npm_napi napi-musl=$npm_napi_musl wasm=$npm_wasm, jsr napi=$jsr_napi napi-musl=$jsr_napi_musl wasm=$jsr_wasm, crates.io=$crates (true: to publish)"
 
   ci:
     needs: version
@@ -100,6 +107,9 @@ jobs:
         run: npm install --include=dev
       - name: Build
         run: npm run build
+      # the musl package without the addon (its addon is built on a musl system, see the napi-musl job of ci.yml)
+      - name: Build the musl package
+        run: sh build-bindings.sh napi-musl-package
       # the packages as they are published: dist/ (without the N-API addon), rust/, the license
       - name: Upload the packages
         uses: actions/upload-artifact@v7
@@ -111,6 +121,9 @@ jobs:
             !extensions/css-parser-napi/dist/*.node
             extensions/css-parser-napi/rust/
             extensions/css-parser-napi/LICENSE.md
+            extensions/css-parser-napi-musl/dist/
+            extensions/css-parser-napi-musl/rust/
+            extensions/css-parser-napi-musl/LICENSE.md
             extensions/css-parser-wasm/dist/
             extensions/css-parser-wasm/LICENSE.md
 
@@ -126,6 +139,8 @@ jobs:
         include:
           - extension: css-parser-napi
             publish: ${{ needs.version.outputs.npm-napi }}
+          - extension: css-parser-napi-musl
+            publish: ${{ needs.version.outputs.npm-napi-musl }}
           - extension: css-parser-wasm
             publish: ${{ needs.version.outputs.npm-wasm }}
     steps:
@@ -165,6 +180,8 @@ jobs:
         include:
           - extension: css-parser-napi
             publish: ${{ needs.version.outputs.jsr-napi }}
+          - extension: css-parser-napi-musl
+            publish: ${{ needs.version.outputs.jsr-napi-musl }}
           - extension: css-parser-wasm
             publish: ${{ needs.version.outputs.jsr-wasm }}
     steps:

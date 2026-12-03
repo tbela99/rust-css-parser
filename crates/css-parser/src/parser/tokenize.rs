@@ -1037,6 +1037,30 @@ impl Tokenizer {
                 return 0;
             }
         }
+        self.consume_name(position, offset)
+    }
+
+    /// consume the name of a hash token that is not an identifier, it starts with a digit: `#00fz`, `#1abc`. the hash is
+    /// not a color, it is kept as it is written (it was tokenized as `#` and the dimension `00fz`, rendered `#0`). the
+    /// current position is the position of the name, after `#`. returns the length of the name, 0 if it is not a name
+    fn consume_hash_name(&mut self) -> usize {
+        let pi = &self.parse_info;
+        let position = pi.current_position - pi.offset;
+        self.ident_non_ascii = false;
+        if is_digit(pi.at(position)) {
+            self.consume_name(position, position)
+        } else {
+            0
+        }
+    }
+
+    /// consume the code points of a name: the ident code points and the escapes. the name ends with the end of the
+    /// stream, a whitespace, or a delimiter (`:`, `{`, `}`, `(`, `)`, `[`, `]`, `;`, `!`, `/`, `#`, `*`, `=`, `~`, `|`,
+    /// `^`, `$`, `,`, `>`, `.`, `+`). `position`: the first code point to consume, `offset`: the start of the token.
+    /// returns the length of the token, 0 if the name is not followed by a delimiter
+    fn consume_name(&mut self, mut position: usize, offset: usize) -> usize {
+        let pi = &self.parse_info;
+        let mut codepoint;
         loop {
             codepoint = pi.at(position);
             if codepoint == EOF {
@@ -1097,6 +1121,10 @@ impl Tokenizer {
             || codepoint == SEMICOLON
             || codepoint == RIGHT_BRACE
             || codepoint == COMMA
+            // `!` and `/`: a color followed by `!important` or by a comment, `#00f!important`, `#00f/**/`. a color that
+            // starts with a digit is not an identifier, it was tokenized as `#` and the dimension `00f`
+            || codepoint == EXCLAMATION
+            || codepoint == SLASH
         {
             return position - offset;
         }
@@ -1580,7 +1608,11 @@ impl Tokenizer {
                         return self.make_token(Some(EnumToken::ColorTokenType), None, false);
                     }
                     self.skip(1);
-                    let count = self.consume_ident_token();
+                    let mut count = self.consume_ident_token();
+                    // a name that is not an identifier: `#00fz` is an invalid color, kept as it is written
+                    if count == 0 {
+                        count = self.consume_hash_name();
+                    }
                     if count > 0 {
                         self.skip_ident(count);
                         return self.make_token(Some(EnumToken::HashTokenType), None, false);

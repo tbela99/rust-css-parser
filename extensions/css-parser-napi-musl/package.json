@@ -1,0 +1,81 @@
+{
+  "name": "@tbela99/rust-css-parser-napi-musl",
+  "version": "2.3.3",
+  "type": "module",
+  "sideEffects": false,
+  "license": "MIT",
+  "files": [
+    "dist",
+    "!dist/css_parser.node",
+    "rust",
+    "!rust/target",
+    "install.js",
+    "README.md",
+    "LICENSE.md"
+  ],
+  "description": "CSS parser, validator and minifier for node on musl libc (Alpine Linux): the rust port of @tbela99/css-parser as a native N-API addon",
+  "main": "./dist/node.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./node": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "os": [
+    "linux"
+  ],
+  "libc": [
+    "musl"
+  ],
+  "scripts": {
+    "install": "node install.js",
+    "build": "sh ../../build-bindings.sh napi-musl",
+    "test": "cd ../.. && npm run test:napi-musl",
+    "prepublishOnly": "cd ../.. && npm run build:napi-musl && npm run test:napi-musl",
+    "prepare": "node ../../scripts/prepare-extension.js napi-musl"
+  },
+  "author": "Thierry Bela",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tbela99/rust-css-parser.git"
+  },
+  "keywords": [
+    "parser",
+    "css",
+    "modules",
+    "css-modules",
+    "css-parser",
+    "node",
+    "ast",
+    "nesting",
+    "nested",
+    "compiler",
+    "browser",
+    "css-nesting",
+    "css-compiler",
+    "nested-css",
+    "walker",
+    "stream",
+    "streaming",
+    "streaming-parser",
+    "minifier",
+    "validator",
+    "rust",
+    "napi",
+    "native",
+    "musl",
+    "alpine"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

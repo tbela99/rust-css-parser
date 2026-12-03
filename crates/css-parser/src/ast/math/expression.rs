@@ -208,13 +208,20 @@ fn evaluate_tokens(arena: &AstArena, tokens: Vec<u32>) -> Vec<u32> {
     // a computed term that is 0 is dropped when there are other terms: `1px - (var(--a) + 1px)` is `-1*var(--a)`. `0`
     // would be a number, not a length
     let count = terms.len();
-    let kept: Vec<(bool, u32)> = terms
-        .into_iter()
+    let mut kept: Vec<(bool, u32)> = terms
+        .iter()
+        .copied()
         .filter(|&(_, token)| {
             count == 1
                 || !(t(token) != EnumToken::BinaryExpressionTokenType && is_numeric_token_type(t(token)) && arena.numeric_value.get(token) == 0.0)
         })
         .collect();
+    // every term is 0: a term that is not a percentage is kept, `0%` does not change a sum. `calc(0% + 0px)` is `0px`
+    if kept.is_empty() {
+        if let Some(&term) = terms.iter().find(|&&(_, token)| t(token) != EnumToken::PercentageTokenType).or(terms.first()) {
+            kept.push(term);
+        }
+    }
     let mut result: Vec<u32> = Vec::new();
     for (i, &(negative, token)) in kept.iter().enumerate() {
         if i > 0 {
@@ -251,6 +258,21 @@ fn do_evaluate(arena: &AstArena, l: u32, r: u32, op: u8) -> u32 {
     let mut r_type = t(r);
     if !is_scalar_token(arena, l) || !is_scalar_token(arena, r) {
         return default_return(l, r);
+    }
+    // a zero percentage does not change a sum: `0% + 1px` is `1px`, `1px - 0%` is `1px`
+    if op == EnumToken::Add || op == EnumToken::Plus || op == EnumToken::Sub {
+        if l_type != r_type && r_type == EnumToken::PercentageTokenType && arena.numeric_value.get(r) == 0.0 {
+            return l;
+        }
+        if l_type != r_type && l_type == EnumToken::PercentageTokenType && arena.numeric_value.get(l) == 0.0 {
+            if op != EnumToken::Sub {
+                return r;
+            }
+            // `0% - 1px` is `0px - 1px`
+            let zero = arena.clone_node_deep(r, true, None);
+            set_numeric_value(arena, zero, NumOrFraction::Num(0.0));
+            return do_evaluate(arena, zero, r, op);
+        }
     }
     // the units of a quotient are converted, see ratio()
     if op != EnumToken::Div && l_type == r_type && arena.unit.get(l) != 0 && arena.unit.get(r) != 0 && arena.unit.get(l) != arena.unit.get(r) {

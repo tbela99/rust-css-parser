@@ -4,8 +4,27 @@ use super::{str_list, JsMap};
 use crate::ast::arena::{is_numeric_token_type, AstArena, StrOrId, TokenValue};
 use crate::ast::types::{EnumAstNodeStatus, EnumToken};
 use crate::parser::utils::eq::eq_token;
+use crate::syntax::color::color::convert_color;
+use crate::syntax::color::oklab::get_oklab_components;
+use crate::syntax::color::utils::distance::is_ok_lab_close;
 use crate::syntax::syntax::is_length;
+use crate::ast::types::ColorType;
 use serde_json::Value;
+
+/// the alpha of a color
+fn alpha(arena: &AstArena, color: u32) -> f64 {
+    convert_color(arena, color, ColorType::OKLAB).and_then(|oklab| get_oklab_components(arena, oklab)).and_then(|c| c.get(3).copied()).unwrap_or(1.0)
+}
+
+/// true if two values are equal: the same token, or two colors with the same value and the same alpha (`#00f` and
+/// `blue`, `is_ok_lab_close()` does not compare the alpha)
+fn eq_value(arena: &AstArena, a: u32, b: u32) -> bool {
+    eq_token(arena, a, b)
+        || (arena.data_types.get(a) == EnumToken::ColorTokenType
+            && arena.data_types.get(b) == EnumToken::ColorTokenType
+            && is_ok_lab_close(arena, a, b)
+            && alpha(arena, a) == alpha(arena, b))
+}
 
 fn dedup(arena: &AstArena, values: &mut [Vec<u32>]) {
     let t = |x: u32| arena.data_types.get(x);
@@ -29,7 +48,7 @@ fn dedup(arena: &AstArena, values: &mut [Vec<u32>]) {
                 value.remove(i);
                 continue;
             }
-            if eq_token(arena, tk, k) {
+            if eq_value(arena, tk, k) {
                 value.remove(i);
                 continue;
             }
@@ -84,6 +103,8 @@ impl PropertySet {
                             tokens.push(Vec::new());
                         }
                         tokens.last_mut().unwrap().push(token);
+                        // the keyword is a value: `margin-inline: auto` is expanded
+                        continue;
                     }
                     if typ == EnumToken::LiteralTokenType && separator.is_some_and(|s| arena.string_equals(arena.string_value.get(token), s)) {
                         tokens.push(Vec::new());
@@ -144,13 +165,23 @@ impl PropertySet {
         if !self.declarations.has(self.shorthand()) && values.iter().any(|&d| arena.flags.get(d) & EnumAstNodeStatus::ImportantDeclaration != 0) {
             return values;
         }
+        // the shorthand is not expanded (a value is not a length, a percentage or a keyword): the declarations are
+        // rendered as they are written
+        if self.declarations.has(self.shorthand()) && self.declarations.len() > 1 {
+            return values;
+        }
         if self.declarations.len() < properties.len() {
             if self.is_shorthand() {
-                let val: Vec<u32> = arena
+                let mut val: Vec<u32> = arena
                     .tokens(values[0])
                     .into_iter()
                     .filter(|&c| !matches!(arena.data_types.get(c), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType))
                     .collect();
+                // the values that can be computed from the previous ones are omitted: `margin: 1px 1px` is `margin: 1px`,
+                // `border-color: red #f00` is `border-color: red`
+                if self.config.get("separator").is_none_or(|v| v.is_null()) {
+                    dedup(arena, std::slice::from_mut(&mut val));
+                }
                 let mut list: Vec<u32> = Vec::new();
                 for curr in val {
                     if !list.is_empty() {

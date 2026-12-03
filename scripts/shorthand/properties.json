@@ -52,6 +52,38 @@
         ]
     },
     {
+        "shorthand": "overflow",
+        "properties": [
+            "overflow-x",
+            "overflow-y"
+        ],
+        "types": [],
+        "multiple": false,
+        "separator": null,
+        "keywords": [
+            "auto",
+            "visible",
+            "hidden",
+            "clip",
+            "scroll"
+        ]
+    },
+    {
+        "shorthand": "overscroll-behavior",
+        "properties": [
+            "overscroll-behavior-x",
+            "overscroll-behavior-y"
+        ],
+        "types": [],
+        "multiple": false,
+        "separator": null,
+        "keywords": [
+            "auto",
+            "contain",
+            "none"
+        ]
+    },
+    {
         "shorthand": "margin-inline",
         "properties": [
             "margin-inline-start",
@@ -231,6 +263,124 @@
             "border-right-color",
             "border-bottom-color",
             "border-left-color"
+        ],
+        "types": [
+            "Color"
+        ],
+        "default": [
+            "currentcolor"
+        ],
+        "keywords": []
+    },
+    {
+        "shorthand": "border-block-width",
+        "map": "border-block",
+        "properties": [
+            "border-block-start-width",
+            "border-block-end-width"
+        ],
+        "types": [
+            "Length",
+            "Perc"
+        ],
+        "default": [
+            "medium"
+        ],
+        "keywords": [
+            "thin",
+            "medium",
+            "thick"
+        ]
+    },
+    {
+        "shorthand": "border-block-style",
+        "map": "border-block",
+        "properties": [
+            "border-block-start-style",
+            "border-block-end-style"
+        ],
+        "types": [],
+        "default": [
+            "none"
+        ],
+        "keywords": [
+            "none",
+            "hidden",
+            "dotted",
+            "dashed",
+            "solid",
+            "double",
+            "groove",
+            "ridge",
+            "inset",
+            "outset"
+        ]
+    },
+    {
+        "shorthand": "border-block-color",
+        "map": "border-block",
+        "properties": [
+            "border-block-start-color",
+            "border-block-end-color"
+        ],
+        "types": [
+            "Color"
+        ],
+        "default": [
+            "currentcolor"
+        ],
+        "keywords": []
+    },
+    {
+        "shorthand": "border-inline-width",
+        "map": "border-inline",
+        "properties": [
+            "border-inline-start-width",
+            "border-inline-end-width"
+        ],
+        "types": [
+            "Length",
+            "Perc"
+        ],
+        "default": [
+            "medium"
+        ],
+        "keywords": [
+            "thin",
+            "medium",
+            "thick"
+        ]
+    },
+    {
+        "shorthand": "border-inline-style",
+        "map": "border-inline",
+        "properties": [
+            "border-inline-start-style",
+            "border-inline-end-style"
+        ],
+        "types": [],
+        "default": [
+            "none"
+        ],
+        "keywords": [
+            "none",
+            "hidden",
+            "dotted",
+            "dashed",
+            "solid",
+            "double",
+            "groove",
+            "ridge",
+            "inset",
+            "outset"
+        ]
+    },
+    {
+        "shorthand": "border-inline-color",
+        "map": "border-inline",
+        "properties": [
+            "border-inline-start-color",
+            "border-inline-end-color"
         ],
         "types": [
             "Color"

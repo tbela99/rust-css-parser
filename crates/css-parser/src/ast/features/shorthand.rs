@@ -8,12 +8,16 @@ use crate::ast::mixins::utils::move_result;
 use crate::ast::types::{EnumAstNodeStatus, EnumToken};
 use crate::options::ParserOptions;
 use crate::parser::declaration::list::{DeclarationMemo, PropertyList};
+use crate::parser::utils::text::lowercase;
 use crate::validation::config::get_syntax_rule;
 use crate::validation::parser::typedef::ValidationSyntaxGroupEnum;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 pub struct ComputeShorthandFeature;
+
+/// the at-rules whose declarations are the properties of the style rule that contains them: `a { @media print { ... } }`
+const STYLE_AT_RULES: [&str; 8] = ["media", "supports", "container", "layer", "scope", "starting-style", "when", "else"];
 
 const ACCEPT: [u8; 3] = [EnumToken::RuleNodeType, EnumToken::AtRuleNodeType, EnumToken::KeyframesRuleNodeType];
 
@@ -48,6 +52,12 @@ impl MinifyFeature for ComputeShorthandFeature {
         let mut do_not_sort = false;
         let mut descriptors = None;
         let mut is_function = false;
+        // the declarations of a style rule: `all` discards the declarations that precede it, an `!important`
+        // declaration discards the declarations that follow it and set the same properties. the declarations of the
+        // other at-rules are descriptors (`@font-face`, `@page`). the keyframes are not changed: the `!important`
+        // declarations are ignored, `animation-timing-function` has a special meaning in a keyframe
+        let style_declarations = t(ast) == EnumToken::RuleNodeType
+            || (t(ast) == EnumToken::AtRuleNodeType && arena.with_string(arena.name.get(ast), |name| STYLE_AT_RULES.contains(&&*lowercase(name))));
         if t(ast) == EnumToken::AtRuleNodeType {
             match &*arena.resolve_string(arena.name.get(ast)) {
                 "function" => {
@@ -63,7 +73,7 @@ impl MinifyFeature for ComputeShorthandFeature {
         // at its position, the declarations are not moved across it
         let mut child = arena.first_child.get(ast);
         while child != 0 {
-            let mut list = PropertyList::new(options, Some(memo.clone()), descriptors.clone());
+            let mut list = PropertyList::new(options, Some(memo.clone()), descriptors.clone(), style_declarations);
             let mut has_declarations = false;
             // first node of the segment that is not moved into the property list
             let mut first = 0u32;

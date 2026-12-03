@@ -87,6 +87,11 @@ impl<V> JsMap<V> {
     pub fn iter(&self) -> impl Iterator<Item = (&str, &V)> {
         self.entries.iter().map(|(k, v)| (&**k, v))
     }
+
+    /// the entries, with their shared keys
+    pub fn entries(&self) -> impl Iterator<Item = (&SharedStr, &V)> {
+        self.entries.iter().map(|(k, v)| (k, v))
+    }
 }
 
 /// `key in object`

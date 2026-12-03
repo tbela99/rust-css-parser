@@ -1,8 +1,12 @@
 #!/bin/sh
-# build the extensions of the workspace: sh build-bindings.sh [napi] [napi-package] [wasm] (napi wasm by default)
+# build the extensions of the workspace: sh build-bindings.sh [napi] [napi-package] [napi-musl] [napi-musl-package]
+# [wasm] (napi wasm by default)
 #  - napi: extensions/css-parser-napi/dist, the javascript modules and the N-API addon (css_parser.node)
 #  - napi-package: the N-API package without the addon: the javascript modules and the rust sources (rust/). the
 #    install script of the package (install.js) builds the addon on the client machine
+#  - napi-musl: extensions/css-parser-napi-musl/dist, the N-API addon for musl libc (Alpine Linux), built on a musl
+#    system
+#  - napi-musl-package: the musl N-API package without the addon, like napi-package
 #  - wasm: extensions/css-parser-wasm/dist, the javascript modules and the WebAssembly module (css_parser.wasm)
 # the javascript modules are shared (bindings/), the backend (backend.js) is the one of the extension
 set -eu
@@ -20,7 +24,7 @@ const toml = fs.readFileSync("Cargo.toml", "utf8");
 // the version key of the [workspace.package] section
 const updated = toml.replace(/(\[workspace\.package\][^\[]*?\nversion = ")[^"]*(")/, `$1${version}$2`);
 if (updated !== toml) fs.writeFileSync("Cargo.toml", updated);
-for (const name of ["napi", "wasm"]) {
+for (const name of ["napi", "napi-musl", "wasm"]) {
     // the npm package and the jsr package of the extension
     for (const manifest of ["package.json", "jsr.json"]) {
         const file = `extensions/css-parser-${name}/${manifest}`;
@@ -48,10 +52,11 @@ assemble() {
     cp LICENSE.md "extensions/css-parser-$1/LICENSE.md"
 }
 
-# the rust sources of the N-API addon, published in the package (rust/): the addon is built on the client machine by
-# install.js. a cargo workspace of the library and the extension, without the binaries and the tests of the library
+# the rust sources of the N-API addon, published in the package (rust/) of an N-API extension (napi, napi-musl): the
+# addon is built on the client machine by install.js. a cargo workspace of the library and the N-API crate
+# (extensions/css-parser-napi), without the binaries and the tests of the library
 stage_napi_sources() {
-    rust=extensions/css-parser-napi/rust
+    rust=extensions/css-parser-$1/rust
     rm -rf "$rust"
     mkdir -p "$rust/crates/css-parser" "$rust/extensions/css-parser-napi"
     cp crates/css-parser/Cargo.toml crates/css-parser/build.rs "$rust/crates/css-parser/"
@@ -81,28 +86,55 @@ cargo() {
     fi
 }
 
-# the N-API package without the addon
+# rustc of the stable toolchain when rustup is installed, the rustc of the PATH otherwise
+rustc() {
+    if command -v rustup > /dev/null 2>&1; then
+        rustup run stable rustc "$@"
+    else
+        command rustc "$@"
+    fi
+}
+
+# an N-API package without the addon: napi or napi-musl
 napi_package() {
-    assemble napi
+    assemble "$1"
     # the N-API addon has no browser entry point
-    rm -f extensions/css-parser-napi/dist/web.js
-    stage_napi_sources
+    rm -f "extensions/css-parser-$1/dist/web.js"
+    stage_napi_sources "$1"
 }
 
 for target in $targets; do
     case "$target" in
         napi)
+            # the library built by cargo: windows (git bash, msys2, cygwin), macOS, the other unix systems
             case "$(uname -s)" in
+                MINGW* | MSYS* | CYGWIN* | Windows_NT) library=css_parser_napi.dll ;;
                 Darwin) library=libcss_parser_napi.dylib ;;
-                Linux) library=libcss_parser_napi.so ;;
-                *) echo 'the N-API build supports macOS and Linux.' >&2; exit 1 ;;
+                *) library=libcss_parser_napi.so ;;
             esac
             cargo build --release -p css-parser-napi
-            napi_package
+            napi_package napi
             cp "target/release/$library" extensions/css-parser-napi/dist/css_parser.node
             ;;
         napi-package)
-            napi_package
+            napi_package napi
+            ;;
+        napi-musl)
+            # the addon links the musl libc of the system: it is built on a musl system (Alpine Linux)
+            host=$(rustc -vV | sed -n 's/^host: //p')
+            case "$host" in
+                *-musl) ;;
+                *) echo "napi-musl: the rust toolchain builds for $host, not for musl libc: build on a musl system (Alpine Linux), or use napi-musl-package" >&2; exit 1 ;;
+            esac
+            # the musl targets link the C runtime statically by default, which does not produce a shared library. a
+            # target directory of its own: the flags of the other builds are not invalidated
+            RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=-crt-static" CARGO_TARGET_DIR=target/napi-musl \
+                cargo build --release -p css-parser-napi
+            napi_package napi-musl
+            cp target/napi-musl/release/libcss_parser_napi.so extensions/css-parser-napi-musl/dist/css_parser.node
+            ;;
+        napi-musl-package)
+            napi_package napi-musl
             ;;
         wasm)
             if command -v rustup > /dev/null 2>&1 && ! rustup target list --installed --toolchain stable | grep -qx wasm32-unknown-unknown; then
@@ -122,6 +154,6 @@ for target in $targets; do
                 npx --yes -p "binaryen@$binaryen" wasm-opt -O3 "$input" -o "$output"
             fi
             ;;
-        *) echo "unknown extension: $target (napi, napi-package or wasm)" >&2; exit 1 ;;
+        *) echo "unknown extension: $target (napi, napi-package, napi-musl, napi-musl-package or wasm)" >&2; exit 1 ;;
     esac
 done

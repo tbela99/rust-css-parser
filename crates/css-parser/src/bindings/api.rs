@@ -534,7 +534,7 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             // `new PropertyList(arena, options)`, `addDeclaration()` for each declaration, then the iteration
             let arena = arena_arg(a, 0)?;
             let options = ParserOptions::from_host(&arg(a, 1).to_def());
-            let mut list = crate::parser::declaration::list::PropertyList::new(&options, None, None);
+            let mut list = crate::parser::declaration::list::PropertyList::new(&options, None, None, true);
             for declaration in arg(a, 2).ids() {
                 list.add_declaration(&arena, declaration);
             }
@@ -670,11 +670,16 @@ fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
         }
         "internRange" => Val::Num(ar.intern_range(&code_units(arg(a, 0), arg(a, 4).truthy()), arg(a, 1).u32() as usize, arg(a, 2).u32() as usize, arg(a, 3).num() as i32) as f64),
         "setSourceText" => {
-            let units = match arg(a, 2) {
-                Val::Bytes(_) => code_units(arg(a, 2), arg(a, 3).truthy()),
-                _ => code_units(arg(a, 1), false),
+            use crate::parser::utils::codes::CodeUnits;
+            // utf-8 bytes that are not ascii: the source is read from its bytes, the offsets are byte offsets
+            let (units, utf8) = match arg(a, 2) {
+                Val::Bytes(b) if !arg(a, 3).truthy() && std::str::from_utf8(b).is_ok_and(|s| !s.is_ascii()) => {
+                    (CodeUnits::Bytes(b.clone()), crate::parser::input::Utf8Text::from_bytes(b))
+                }
+                Val::Bytes(_) => (code_units(arg(a, 2), arg(a, 3).truthy()), None),
+                _ => (code_units(arg(a, 1), false), None),
             };
-            ar.set_source_text(arg(a, 0).u32() as usize, units);
+            ar.set_source_text(arg(a, 0).u32() as usize, units, utf8);
             Val::Undefined
         }
         "releaseSourceCodes" => {

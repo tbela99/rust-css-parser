@@ -6,7 +6,7 @@
 use crate::ast::arena::AstArena;
 use crate::ast::strings::StringSource;
 use crate::ast::types::{ColorType, EnumToken};
-use crate::parser::input::{to_code_units, CssInput};
+use crate::parser::input::{to_code_units, CssInput, Utf8Text};
 use crate::parser::source::SourceFile;
 use crate::parser::utils::canonical::{canonical_end, canonical_start, register_canonical};
 use crate::parser::utils::codes::{lower_ascii, CodeUnits};
@@ -26,12 +26,17 @@ use std::sync::OnceLock;
 const EOF: u32 = u32::MAX;
 
 /// decode the escape sequences of a range of code units: a backslash followed by a new line, or by 1 to 6
-/// hexadecimal digits, and an optional space
-pub fn decode_escapes(codes: &CodeUnits, start: usize, end: usize, output: &mut Vec<u16>) {
+/// hexadecimal digits, and an optional space. utf-8 css (`utf8`): the code units are valid utf-8 bytes, the non ascii
+/// characters are decoded to utf-16 code units
+pub fn decode_escapes(codes: &CodeUnits, start: usize, end: usize, utf8: bool, output: &mut Vec<u16>) {
     output.clear();
     let mut i = start;
     while i < end {
         let code = codes.at(i);
+        if code >= 0x80 && utf8 {
+            i = push_utf8_char(codes, i, output);
+            continue;
+        }
         if code != 0x5c || i + 1 >= end {
             output.push(code as u16);
             i += 1;
@@ -71,6 +76,30 @@ pub fn decode_escapes(codes: &CodeUnits, start: usize, end: usize, output: &mut 
             i += 1;
         }
     }
+}
+
+/// decode the utf-8 character at an offset of the bytes (valid utf-8, see [`crate::parser::input::Utf8Text`]) into
+/// utf-16 code units. returns the offset of the next character
+fn push_utf8_char(codes: &CodeUnits, offset: usize, output: &mut Vec<u16>) -> usize {
+    let CodeUnits::Bytes(bytes) = codes else {
+        output.push(codes.at(offset) as u16);
+        return offset + 1;
+    };
+    let code = bytes[offset];
+    let size = if code >= 0xf0 {
+        4
+    } else if code >= 0xe0 {
+        3
+    } else {
+        2
+    };
+    // SAFETY: the bytes are valid utf-8 and a character starts at the offset
+    let text = unsafe { std::str::from_utf8_unchecked(&bytes[offset..offset + size]) };
+    let mut buffer = [0u16; 2];
+    for c in text.chars() {
+        output.extend_from_slice(c.encode_utf16(&mut buffer));
+    }
+    offset + size
 }
 
 /// table of ascii keys, looked up by a range of code units ignoring the case. no string is created: the range is
@@ -438,6 +467,8 @@ fn is_numeric_token_end(codepoint: u32, is_dimension: bool) -> bool {
 #[derive(Debug)]
 pub struct ParseInfo {
     pub codes: CodeUnits,
+    /// utf-8 css that is not ascii: the code units are the bytes, the offsets of the tokens are byte offsets
+    pub utf8: Option<Rc<Utf8Text>>,
     pub length: usize,
     pub source: Rc<SourceFile>,
     pub offset: usize,
@@ -470,6 +501,7 @@ impl ParseInfo {
 pub fn create_parse_info(input: Option<&CssInput>, source: Rc<SourceFile>) -> ParseInfo {
     let mut parse_info = ParseInfo {
         codes: CodeUnits::Bytes(Rc::from(&[][..])),
+        utf8: None,
         length: 0,
         source,
         offset: 0,
@@ -729,6 +761,8 @@ impl Tokenizer {
         let units = to_code_units(input);
         parse_info.length = units.codes.len();
         parse_info.codes = units.codes;
+        parse_info.source.line_starts.borrow_mut().utf8 = units.utf8.clone();
+        parse_info.utf8 = units.utf8;
         *parse_info.source.content.borrow_mut() = units.text;
     }
 
@@ -1003,6 +1037,30 @@ impl Tokenizer {
                 return 0;
             }
         }
+        self.consume_name(position, offset)
+    }
+
+    /// consume the name of a hash token that is not an identifier, it starts with a digit: `#00fz`, `#1abc`. the hash is
+    /// not a color, it is kept as it is written (it was tokenized as `#` and the dimension `00fz`, rendered `#0`). the
+    /// current position is the position of the name, after `#`. returns the length of the name, 0 if it is not a name
+    fn consume_hash_name(&mut self) -> usize {
+        let pi = &self.parse_info;
+        let position = pi.current_position - pi.offset;
+        self.ident_non_ascii = false;
+        if is_digit(pi.at(position)) {
+            self.consume_name(position, position)
+        } else {
+            0
+        }
+    }
+
+    /// consume the code points of a name: the ident code points and the escapes. the name ends with the end of the
+    /// stream, a whitespace, or a delimiter (`:`, `{`, `}`, `(`, `)`, `[`, `]`, `;`, `!`, `/`, `#`, `*`, `=`, `~`, `|`,
+    /// `^`, `$`, `,`, `>`, `.`, `+`). `position`: the first code point to consume, `offset`: the start of the token.
+    /// returns the length of the token, 0 if the name is not followed by a delimiter
+    fn consume_name(&mut self, mut position: usize, offset: usize) -> usize {
+        let pi = &self.parse_info;
+        let mut codepoint;
         loop {
             codepoint = pi.at(position);
             if codepoint == EOF {
@@ -1063,6 +1121,10 @@ impl Tokenizer {
             || codepoint == SEMICOLON
             || codepoint == RIGHT_BRACE
             || codepoint == COMMA
+            // `!` and `/`: a color followed by `!important` or by a comment, `#00f!important`, `#00f/**/`. a color that
+            // starts with a digit is not an identifier, it was tokenized as `#` and the dimension `00f`
+            || codepoint == EXCLAMATION
+            || codepoint == SLASH
         {
             return position - offset;
         }
@@ -1229,7 +1291,18 @@ impl Tokenizer {
             TokenValueKind::Canonical => arena.intern_canonical(self.value_start as u32, self.value_end as u32),
             TokenValueKind::Escaped => {
                 let mut decoded = std::mem::take(&mut self.decoded);
-                decode_escapes(&self.parse_info.codes, self.value_start, self.value_end, &mut decoded);
+                decode_escapes(&self.parse_info.codes, self.value_start, self.value_end, self.parse_info.utf8.is_some(), &mut decoded);
+                let id = arena.intern_units(&decoded);
+                self.decoded = decoded;
+                id
+            }
+            // utf-8 css: the ranges of a source are ascii, the other values are decoded
+            TokenValueKind::Source
+                if self.parse_info.utf8.as_ref().is_some_and(|utf8| utf8.has_non_ascii(self.value_start, self.value_end)) =>
+            {
+                let mut decoded = std::mem::take(&mut self.decoded);
+                decoded.clear();
+                decoded.extend(self.parse_info.codes.slice(self.value_start, self.value_end).encode_utf16());
                 let id = arena.intern_units(&decoded);
                 self.decoded = decoded;
                 id
@@ -1249,7 +1322,7 @@ impl Tokenizer {
             TokenValueKind::Canonical => crate::parser::utils::canonical::canonical_slice(self.value_start as u32, self.value_end as u32),
             TokenValueKind::Escaped => {
                 let mut decoded = std::mem::take(&mut self.decoded);
-                decode_escapes(&self.parse_info.codes, self.value_start, self.value_end, &mut decoded);
+                decode_escapes(&self.parse_info.codes, self.value_start, self.value_end, self.parse_info.utf8.is_some(), &mut decoded);
                 let s = String::from_utf16_lossy(&decoded);
                 self.decoded = decoded;
                 s
@@ -1535,7 +1608,11 @@ impl Tokenizer {
                         return self.make_token(Some(EnumToken::ColorTokenType), None, false);
                     }
                     self.skip(1);
-                    let count = self.consume_ident_token();
+                    let mut count = self.consume_ident_token();
+                    // a name that is not an identifier: `#00fz` is an invalid color, kept as it is written
+                    if count == 0 {
+                        count = self.consume_hash_name();
+                    }
                     if count > 0 {
                         self.skip_ident(count);
                         return self.make_token(Some(EnumToken::HashTokenType), None, false);
@@ -1770,6 +1847,8 @@ impl Tokenizer {
                             return self.make_token(Some(EnumToken::CssTypeTokenType), None, false);
                         }
                     }
+                    // `<` is an operator, like `>`: `(width < 400px)`
+                    return self.make_token(Some(EnumToken::LtTokenType), None, false);
                 }
                 HASH => {
                     if pending {

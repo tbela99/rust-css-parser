@@ -1,6 +1,6 @@
 {
  "declarations": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.7.10/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.1/css.json": [
    "-webkit-align-content",
    "-webkit-align-items",
    "-webkit-align-self",
@@ -315,6 +315,10 @@
    "dominant-baseline",
    "dynamic-range-limit",
    "empty-cells",
+   "environment",
+   "environment-intensity",
+   "environment-map",
+   "environment-rotate",
    "event-trigger",
    "event-trigger-name",
    "event-trigger-source",
@@ -377,6 +381,7 @@
    "footnote-policy",
    "forced-color-adjust",
    "frame-sizing",
+   "front-limit",
    "gap",
    "glyph-orientation-vertical",
    "grid",
@@ -413,12 +418,18 @@
    "inline-sizing",
    "input-security",
    "inset",
+   "inset-back",
    "inset-block",
    "inset-block-end",
    "inset-block-start",
+   "inset-bottom",
+   "inset-front",
    "inset-inline",
    "inset-inline-end",
    "inset-inline-start",
+   "inset-left",
+   "inset-right",
+   "inset-top",
    "interactivity",
    "interest-delay",
    "interest-delay-end",
@@ -540,6 +551,7 @@
    "overscroll-behavior-inline",
    "overscroll-behavior-x",
    "overscroll-behavior-y",
+   "overscroll-container-type",
    "padding",
    "padding-block",
    "padding-block-end",
@@ -569,9 +581,13 @@
    "pointer-timeline",
    "pointer-timeline-axis",
    "pointer-timeline-name",
+   "portal-action",
+   "portal-stage",
+   "portal-transform",
    "position",
    "position-anchor",
    "position-area",
+   "position-context",
    "position-try",
    "position-try-fallbacks",
    "position-try-order",
@@ -659,6 +675,7 @@
    "shape-rendering",
    "size",
    "slider-orientation",
+   "spatial",
    "spatial-navigation-action",
    "spatial-navigation-contain",
    "spatial-navigation-function",
@@ -795,6 +812,8 @@
    "writing-mode",
    "x",
    "y",
+   "z-align-items",
+   "z-align-self",
    "z-index",
    "zoom"
   ],
@@ -973,7 +992,7 @@
   ]
  },
  "types": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.7.10/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.1/css.json": [
    "<a-n-plus-b>",
    "<absolute-size>",
    "<alt-text>",
@@ -1212,7 +1231,6 @@
    "<mf-name>",
    "<mf-plain>",
    "<mf-range>",
-   "<mf-value>",
    "<modern-device-cmyk-syntax>",
    "<modern-hsl-syntax>",
    "<modern-hsla-syntax>",
@@ -1613,6 +1631,7 @@
    "<level>",
    "<marker-ref>",
    "<media-query-list>",
+   "<mf-value>",
    "<paint>",
    "<position-four>",
    "<position-one>",
@@ -1672,7 +1691,7 @@
   ]
  },
  "selectors": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.7.10/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.1/css.json": [
    "&",
    "+",
    "::-webkit-input-placeholder",
@@ -1698,6 +1717,7 @@
    "::highlight()",
    "::interest-button",
    "::marker",
+   "::overscroll-backdrop",
    "::part()",
    "::picker()",
    "::picker-icon",
@@ -1775,6 +1795,8 @@
    ":optimal-value",
    ":optional",
    ":out-of-range",
+   ":overscroll-closed",
+   ":overscroll-open",
    ":past",
    ":paused",
    ":picture-in-picture",
@@ -1865,12 +1887,13 @@
   ]
  },
  "atRules": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.7.10/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.1/css.json": [
    "@bottom-center",
    "@color-profile",
    "@container",
    "@counter-style",
    "@custom-selector",
+   "@environment-map",
    "@font-face",
    "@font-palette-values",
    "@function",
@@ -1931,7 +1954,7 @@
   ]
  },
  "descriptors": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.7.10/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.1/css.json": [
    "@color-profile/components",
    "@color-profile/rendering-intent",
    "@color-profile/src",
@@ -1956,6 +1979,8 @@
    "@counter-style/suffix",
    "@counter-style/symbols",
    "@counter-style/system",
+   "@environment-map/format",
+   "@environment-map/src",
    "@font-face/ascent-override",
    "@font-face/descent-override",
    "@font-face/font-display",

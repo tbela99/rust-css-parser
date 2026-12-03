@@ -69,9 +69,9 @@ cargo test --release --workspace
 # the instrumented N-API addon, and the javascript modules of the extension (the build of build-bindings.sh)
 cargo build --release -p css-parser-napi
 case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN* | Windows_NT) library=css_parser_napi.dll ;;
     Darwin) library=libcss_parser_napi.dylib ;;
-    Linux) library=libcss_parser_napi.so ;;
-    *) echo 'the N-API build supports macOS and Linux.' >&2; exit 1 ;;
+    *) library=libcss_parser_napi.so ;;
 esac
 
 napi="$CARGO_TARGET_DIR/napi"

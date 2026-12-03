@@ -15,6 +15,7 @@ The repository is a monorepo: a Cargo workspace and an npm workspace.
 |-----------|-------------|-------------|---|
 | `crates/css-parser` | `rust-css-parser` (rlib) | | the library: parser, validator, minifier, renderer, the call interface of the bindings |
 | `extensions/css-parser-napi` | `css-parser-napi` (cdylib) | `css-parser-napi` | Node.js, N-API addon (`css_parser.node`) |
+| `extensions/css-parser-napi-musl` | (`css-parser-napi`) | `css-parser-napi-musl` | Node.js on musl libc (Alpine Linux), the N-API addon linked to musl. not an npm workspace: its `os` and `libc` fields would fail `npm install` on the other systems |
 | `extensions/css-parser-wasm` | `css-parser-wasm` (cdylib) | `css-parser-wasm` | Node.js and the browsers, WebAssembly module (`css_parser.wasm`) |
 | `bindings/` | | | the JavaScript modules shared by both packages; each package adds its `backend.js` |
 
@@ -24,11 +25,13 @@ The repository is a monorepo: a Cargo workspace and an npm workspace.
 
 ```shell
 npm install @tbela99/rust-css-parser-wasm   # Node.js and the browsers
-npm install @tbela99/rust-css-parser-napi   # Node.js, macOS and Linux
+npm install @tbela99/rust-css-parser-napi   # Node.js, macOS, Linux and Windows
+npm install @tbela99/rust-css-parser-napi-musl   # Node.js, Linux with musl libc (Alpine Linux)
 ```
 
-`@tbela99/rust-css-parser-napi` builds its addon when it is installed: it requires the
-[Rust toolchain](https://rustup.rs) (`cargo`). npm versions that block install scripts need an approval first:
+`@tbela99/rust-css-parser-napi` and `@tbela99/rust-css-parser-napi-musl` build their addon when they are installed:
+they require the [Rust toolchain](https://rustup.rs) (`cargo`), and a C linker for the musl package
+(`apk add build-base`). npm versions that block install scripts need an approval first:
 
 ```shell
 npm install-scripts approve @tbela99/rust-css-parser-napi

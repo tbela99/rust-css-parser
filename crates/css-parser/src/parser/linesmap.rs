@@ -1,9 +1,14 @@
 //! Port of `src/parser/linesmap.ts`.
 
+use crate::parser::input::Utf8Text;
+use std::rc::Rc;
+
 /// compute the line and column of an offset
 #[derive(Clone, Debug)]
 pub struct LineMap {
     pub line_starts: Vec<u32>,
+    /// utf-8 css: the offsets are byte offsets, the columns are utf-16 columns
+    pub utf8: Option<Rc<Utf8Text>>,
 }
 
 impl LineMap {
@@ -11,7 +16,7 @@ impl LineMap {
         if lines.is_empty() {
             lines.push(0);
         }
-        Self { line_starts: lines }
+        Self { line_starts: lines, utf8: None }
     }
 
     /// `[line, column]` of an offset (1-based line, 1-based column on the first line)
@@ -21,7 +26,11 @@ impl LineMap {
             // typescript: lineStarts[-1] is undefined -> NaN
             return (0, 0);
         }
-        let column = offset as i64 - self.line_starts[line as usize] as i64;
+        let start = self.line_starts[line as usize];
+        let column = match &self.utf8 {
+            None => offset as i64 - start as i64,
+            Some(utf8) => utf8.utf16(offset as usize) as i64 - utf8.utf16(start as usize) as i64,
+        };
         (line as u32 + 1, if line == 0 { (column + 1) as u32 } else { column as u32 })
     }
 

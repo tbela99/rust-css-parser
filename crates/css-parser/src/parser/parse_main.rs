@@ -156,9 +156,9 @@ async fn read_chunk(tokenizer: &mut Tokenizer, arena: &AstArena, source_index: u
         _ => None,
     };
     // the buffer of the tokenizer is written in place when the arena does not hold it
-    arena.set_source_text(source_index, CodeUnits::Bytes(Rc::from(&[][..])));
+    arena.set_source_text(source_index, CodeUnits::Bytes(Rc::from(&[][..])), None);
     tokenizer.append(chunk);
-    arena.set_source_text(source_index, tokenizer.codes().clone());
+    arena.set_source_text(source_index, tokenizer.codes().clone(), tokenizer.parse_info.utf8.clone());
     Ok(())
 }
 
@@ -200,7 +200,7 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
     let mut parens_block_match = 0i32;
     arena.set_location(ast, Some(tokenizer.source_id()), Some(0), Some(0));
     let source_index = arena.source_index(tokenizer.source_id());
-    arena.set_source_text(source_index as usize, tokenizer.codes().clone());
+    arena.set_source_text(source_index as usize, tokenizer.codes().clone(), tokenizer.parse_info.utf8.clone());
     let a = &*arena;
     let t = |x: u32| a.data_types.get(x);
     // whitespace outside of parentheses, at the start of a statement or before ';', '{' and '}' is not significant: it
@@ -368,9 +368,11 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
         // the ast is not minified: the adjacent rules are merged
         merge_rules(a, ast, &minify_options);
     }
-    stats.bytes_in += stats.imported_bytes_in;
+    // the render buffer is allocated from the input length, in bytes
+    a.input_lengths.borrow_mut().insert(ast, (stats.bytes_in + stats.imported_bytes_in) as u32);
+    // utf-8 css: the offsets are byte offsets, the length of the css is reported in utf-16 code units
+    stats.bytes_in = a.utf16_offset(source_index as usize, stats.bytes_in as usize) as u64 + stats.imported_bytes_in;
     a.release_source_codes(source_index as usize);
-    a.input_lengths.borrow_mut().insert(ast, stats.bytes_in as u32);
     let mut end_time = now();
     stats.parse = format_ms(end_parse_time - start_time);
     stats.minify = format_ms(end_time - end_parse_time);

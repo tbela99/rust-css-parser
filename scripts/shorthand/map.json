@@ -227,6 +227,7 @@
                         "auto"
                     ],
                     "default": [],
+                    "required": true,
                     "types": [
                         "Length",
                         "Perc"
@@ -631,6 +632,284 @@
     ],
     [
         {
+            "shorthand": "border-block",
+            "pattern": "border-block-color border-block-style border-block-width",
+            "keywords": [
+                "none"
+            ],
+            "default": [
+                "0",
+                "none"
+            ]
+        },
+        [
+            {
+                "shorthand": "border-block-color",
+                "properties": {}
+            },
+            {
+                "shorthand": "border-block-style",
+                "properties": {}
+            },
+            {
+                "shorthand": "border-block-width",
+                "properties": {}
+            },
+            {
+                "shorthand": "border-block-start-color",
+                "properties": {
+                    "map": "border-block",
+                    "shorthand": "border-block-start",
+                    "types": [
+                        "Color"
+                    ],
+                    "default": [
+                        "currentcolor"
+                    ],
+                    "keywords": []
+                }
+            },
+            {
+                "shorthand": "border-block-start-style",
+                "properties": {
+                    "map": "border-block",
+                    "shorthand": "border-block-start",
+                    "types": [],
+                    "default": [
+                        "none"
+                    ],
+                    "keywords": [
+                        "none",
+                        "hidden",
+                        "dotted",
+                        "dashed",
+                        "solid",
+                        "double",
+                        "groove",
+                        "ridge",
+                        "inset",
+                        "outset"
+                    ]
+                }
+            },
+            {
+                "shorthand": "border-block-start-width",
+                "properties": {
+                    "map": "border-block",
+                    "shorthand": "border-block-start",
+                    "types": [
+                        "Length",
+                        "Perc"
+                    ],
+                    "default": [
+                        "medium"
+                    ],
+                    "keywords": [
+                        "thin",
+                        "medium",
+                        "thick"
+                    ]
+                }
+            },
+            {
+                "shorthand": "border-block-end-color",
+                "properties": {
+                    "map": "border-block",
+                    "shorthand": "border-block-end",
+                    "types": [
+                        "Color"
+                    ],
+                    "default": [
+                        "currentcolor"
+                    ],
+                    "keywords": []
+                }
+            },
+            {
+                "shorthand": "border-block-end-style",
+                "properties": {
+                    "map": "border-block",
+                    "shorthand": "border-block-end",
+                    "types": [],
+                    "default": [
+                        "none"
+                    ],
+                    "keywords": [
+                        "none",
+                        "hidden",
+                        "dotted",
+                        "dashed",
+                        "solid",
+                        "double",
+                        "groove",
+                        "ridge",
+                        "inset",
+                        "outset"
+                    ]
+                }
+            },
+            {
+                "shorthand": "border-block-end-width",
+                "properties": {
+                    "map": "border-block",
+                    "shorthand": "border-block-end",
+                    "types": [
+                        "Length",
+                        "Perc"
+                    ],
+                    "default": [
+                        "medium"
+                    ],
+                    "keywords": [
+                        "thin",
+                        "medium",
+                        "thick"
+                    ]
+                }
+            }
+        ]
+    ],
+    [
+        {
+            "shorthand": "border-inline",
+            "pattern": "border-inline-color border-inline-style border-inline-width",
+            "keywords": [
+                "none"
+            ],
+            "default": [
+                "0",
+                "none"
+            ]
+        },
+        [
+            {
+                "shorthand": "border-inline-color",
+                "properties": {}
+            },
+            {
+                "shorthand": "border-inline-style",
+                "properties": {}
+            },
+            {
+                "shorthand": "border-inline-width",
+                "properties": {}
+            },
+            {
+                "shorthand": "border-inline-start-color",
+                "properties": {
+                    "map": "border-inline",
+                    "shorthand": "border-inline-start",
+                    "types": [
+                        "Color"
+                    ],
+                    "default": [
+                        "currentcolor"
+                    ],
+                    "keywords": []
+                }
+            },
+            {
+                "shorthand": "border-inline-start-style",
+                "properties": {
+                    "map": "border-inline",
+                    "shorthand": "border-inline-start",
+                    "types": [],
+                    "default": [
+                        "none"
+                    ],
+                    "keywords": [
+                        "none",
+                        "hidden",
+                        "dotted",
+                        "dashed",
+                        "solid",
+                        "double",
+                        "groove",
+                        "ridge",
+                        "inset",
+                        "outset"
+                    ]
+                }
+            },
+            {
+                "shorthand": "border-inline-start-width",
+                "properties": {
+                    "map": "border-inline",
+                    "shorthand": "border-inline-start",
+                    "types": [
+                        "Length",
+                        "Perc"
+                    ],
+                    "default": [
+                        "medium"
+                    ],
+                    "keywords": [
+                        "thin",
+                        "medium",
+                        "thick"
+                    ]
+                }
+            },
+            {
+                "shorthand": "border-inline-end-color",
+                "properties": {
+                    "map": "border-inline",
+                    "shorthand": "border-inline-end",
+                    "types": [
+                        "Color"
+                    ],
+                    "default": [
+                        "currentcolor"
+                    ],
+                    "keywords": []
+                }
+            },
+            {
+                "shorthand": "border-inline-end-style",
+                "properties": {
+                    "map": "border-inline",
+                    "shorthand": "border-inline-end",
+                    "types": [],
+                    "default": [
+                        "none"
+                    ],
+                    "keywords": [
+                        "none",
+                        "hidden",
+                        "dotted",
+                        "dashed",
+                        "solid",
+                        "double",
+                        "groove",
+                        "ridge",
+                        "inset",
+                        "outset"
+                    ]
+                }
+            },
+            {
+                "shorthand": "border-inline-end-width",
+                "properties": {
+                    "map": "border-inline",
+                    "shorthand": "border-inline-end",
+                    "types": [
+                        "Length",
+                        "Perc"
+                    ],
+                    "default": [
+                        "medium"
+                    ],
+                    "keywords": [
+                        "thin",
+                        "medium",
+                        "thick"
+                    ]
+                }
+            }
+        ]
+    ],
+    [
+        {
             "shorthand": "list-style",
             "pattern": "list-style-type list-style-position list-style-image",
             "keywords": [
@@ -694,56 +973,6 @@
                         "lower-latin",
                         "upper-latin",
                         "none"
-                    ]
-                }
-            }
-        ]
-    ],
-    [
-        {
-            "shorthand": "overflow",
-            "pattern": "overflow-x overflow-y",
-            "keywords": [
-                "auto",
-                "visible",
-                "hidden",
-                "clip",
-                "scroll"
-            ],
-            "default": [],
-            "mapping": {
-                "visible visible": "visible",
-                "auto auto": "auto",
-                "hidden hidden": "hidden",
-                "scroll scroll": "scroll"
-            }
-        },
-        [
-            {
-                "shorthand": "overflow-x",
-                "properties": {
-                    "default": [],
-                    "types": [],
-                    "keywords": [
-                        "auto",
-                        "visible",
-                        "hidden",
-                        "clip",
-                        "scroll"
-                    ]
-                }
-            },
-            {
-                "shorthand": "overflow-y",
-                "properties": {
-                    "default": [],
-                    "types": [],
-                    "keywords": [
-                        "auto",
-                        "visible",
-                        "hidden",
-                        "clip",
-                        "scroll"
                     ]
                 }
             }
@@ -1268,7 +1497,6 @@
                 "auto"
             ],
             "multiple": false,
-            "expandShorthands": true,
             "separator": {
                 "typ": "Literal",
                 "val": "/"
@@ -1277,16 +1505,6 @@
                 "auto/auto": "auto",
                 "auto/auto/auto": "auto",
                 "auto/auto/auto/auto": "auto"
-            },
-            "expandedProperties": {
-                "grid-row": [
-                    "grid-row-start",
-                    "grid-row-end"
-                ],
-                "grid-column": [
-                    "grid-column-start",
-                    "grid-column-end"
-                ]
             }
         },
         [
@@ -1398,6 +1616,7 @@
                 "shorthand": "grid-row-start",
                 "properties": {
                     "map": "grid-area",
+                    "required": true,
                     "types": [
                         "Iden",
                         "Number"
@@ -1415,6 +1634,7 @@
                 "shorthand": "grid-row-end",
                 "properties": {
                     "map": "grid-area",
+                    "required": true,
                     "types": [
                         "Iden",
                         "Number"
@@ -1459,6 +1679,7 @@
                 "shorthand": "grid-column-start",
                 "properties": {
                     "map": "grid-area",
+                    "required": true,
                     "types": [
                         "Iden",
                         "Number"
@@ -1476,6 +1697,7 @@
                 "shorthand": "grid-column-end",
                 "properties": {
                     "map": "grid-area",
+                    "required": true,
                     "types": [
                         "Iden",
                         "Number"

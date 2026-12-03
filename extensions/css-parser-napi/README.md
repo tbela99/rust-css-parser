@@ -10,7 +10,8 @@ npx jsr add @tbela99/rust-css-parser-napi
 ```
 
 The addon is built on install from the Rust sources of the package: it requires the
-[Rust toolchain](https://rustup.rs) (cargo), on macOS or Linux. The build takes about a minute.
+[Rust toolchain](https://rustup.rs) (cargo), on macOS, Linux or Windows (with the linker of the Visual Studio Build
+Tools, which `rustup` offers to install). The build takes about a minute.
 
 npm versions that block install scripts need an approval first:
 
@@ -36,7 +37,7 @@ const result = await transform(".a { color: rgb(255 0 0); width: calc(1px + 2px)
 console.log(result.code);
 ```
 
-See the [guides](https://github.com/tbela99/rust-css-parser/tree/master/files) for the API.
+See the [guides](https://tbela99.github.io/css-parser/docs/documents/Guide.Native_build_(N-API).html) for the API.
 
 ## License
 

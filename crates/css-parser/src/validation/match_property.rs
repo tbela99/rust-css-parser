@@ -4,6 +4,7 @@ use super::config::{get_parsed_syntax, get_syntax, get_syntax_config, has_syntax
 use super::match_::{
     create_validation_context, is_css_wide_keyword, match_selector_syntax, Context, ContextExt, Syntax, ValidationMatch, function_syntax,
 };
+use super::calc_type::{matches_calc_type, CalcTokens};
 use super::match_syntax::{match_syntax, peek_feature_tokens};
 use super::parser::typedef::ValidationSyntaxGroupEnum;
 use crate::ast::arena::{AstArena, TokenField};
@@ -72,6 +73,43 @@ thread_local! {
     static PROPERTY_KEYWORD_VALUES: RefCell<HashMap<String, Rc<HashSet<String>>>> = RefCell::new(HashMap::default());
 }
 
+/// true if the operands of a binary expression are calculations: an operand that is a binary expression is matched the
+/// same way (`calc((100px + 1px) * 2)`), the other operands are matched with `<calc-sum>`
+fn match_calc_operands(arena: &AstArena, token: u32, options: &ParserOptions) -> bool {
+    [TokenField::L, TokenField::R].into_iter().all(|field| {
+        let operand = arena.field(token, field);
+        if arena.data_types.get(operand) == EnumToken::BinaryExpressionTokenType {
+            return match_calc_operands(arena, operand, options);
+        }
+        let calc_sum = get_parsed_syntax(ValidationSyntaxGroupEnum::Syntaxes, "calc-sum");
+        match_syntax(arena, calc_sum.as_deref().map(|v| v.as_slice()), &create_validation_context(arena, &[operand]), options).success
+    })
+}
+
+/// the numeric types that accept a math function (calc(), min(), atan2(), ...)
+const CALC_TYPES: [&str; 17] = [
+    "number",
+    "zero",
+    "integer",
+    "percentage",
+    "dimension",
+    "length",
+    "length-percentage",
+    "angle",
+    "angle-percentage",
+    "time",
+    "time-percentage",
+    "frequency",
+    "frequency-percentage",
+    "resolution",
+    "flex",
+    "calc-sum",
+    "calc-product",
+];
+
+/// the math functions that are not calculations: `minmax()`, `repeat()`, `fit-content()`
+const NOT_CALCULATION_FUNCTIONS: [&str; 3] = ["minmax", "repeat", "fit-content"];
+
 /// matches a built-in type (`<length>`, `<color>`, ...) or the syntax of a type
 pub fn match_property(arena: &AstArena, property: &Syntax, context: &Context, options: &ParserOptions) -> ValidationMatch {
     let mut success = false;
@@ -80,12 +118,13 @@ pub fn match_property(arena: &AstArena, property: &Syntax, context: &Context, op
     let t = typ(token);
     let val = property.val_str();
     let str_of = |tk: u32| arena.resolve_string(arena.string_value.get(tk));
-    let mut check_calc = (t == EnumToken::MathFunctionTokenDefType || t == EnumToken::MathFunctionTokenType)
-        && ["number", "zero", "integer", "percentage", "dimension", "length-percentage", "length", "time", "calc-sum", "calc-product"]
-            .contains(&val);
-    if check_calc && !["number", "zero", "integer", "percentage", "length-percentage"].contains(&val) {
-        check_calc = token.is_some_and(|tk| arena.string_equals(arena.string_value.get(tk), "calc"));
-    }
+    // a math function (calc(), min(), atan2(), ...) of a numeric type: its arguments are matched, then its type is
+    // checked (see matches_calc_type()). minmax(), repeat() and fit-content() are not calculations
+    let check_calc = (t == EnumToken::MathFunctionTokenDefType || t == EnumToken::MathFunctionTokenType)
+        && CALC_TYPES.contains(&val)
+        && token.is_some_and(|tk| {
+            arena.with_string(arena.string_value.get(tk), |name| !NOT_CALCULATION_FUNCTIONS.iter().any(|f| f.eq_ignore_ascii_case(name)))
+        });
     if check_calc {
         let tk = token.unwrap();
         // looked up once per function name
@@ -93,7 +132,7 @@ pub fn match_property(arena: &AstArena, property: &Syntax, context: &Context, op
         let syntax = head.as_ref().map(|f| f.children());
         if t == EnumToken::MathFunctionTokenType {
             let r = match_syntax(arena, syntax, &create_validation_context(arena, &arena.tokens(tk)), options);
-            if r.success && r.ctx().done(arena) {
+            if r.success && r.ctx().done(arena) && matches_calc_type(arena, CalcTokens::Token(tk), val) {
                 context.next_token(arena);
                 return ok(context, token);
             }
@@ -101,7 +140,7 @@ pub fn match_property(arena: &AstArena, property: &Syntax, context: &Context, op
             let range = context.borrow().peek_range(arena, EnumToken::EndParensTokenType, 0);
             let inner: &[u32] = if range.len() >= 2 { &range[1..range.len() - 1] } else { &[] };
             let r = match_syntax(arena, syntax, &create_validation_context(arena, inner), options);
-            if r.success {
+            if r.success && matches_calc_type(arena, CalcTokens::Range(&range), val) {
                 context.update(range.last().copied());
                 return ok(context, range.last().copied());
             }
@@ -139,12 +178,7 @@ pub fn match_property(arena: &AstArena, property: &Syntax, context: &Context, op
         "calc-sum" => {
             let calc_sum = get_parsed_syntax(ValidationSyntaxGroupEnum::Syntaxes, "calc-sum");
             if typ(token) == EnumToken::BinaryExpressionTokenType {
-                let tk = token.unwrap();
-                let mut r = match_syntax(arena, calc_sum.as_deref().map(|v| v.as_slice()), &create_validation_context(arena, &[arena.field(tk, TokenField::L)]), options);
-                if r.success {
-                    r = match_syntax(arena, calc_sum.as_deref().map(|v| v.as_slice()), &create_validation_context(arena, &[arena.field(tk, TokenField::R)]), options);
-                }
-                success = r.success;
+                success = match_calc_operands(arena, token.unwrap(), options);
             } else {
                 let r = match_syntax(arena, calc_sum.as_deref().map(|v| v.as_slice()), &context.slice(), options);
                 success = r.success;
@@ -352,14 +386,17 @@ pub fn match_property(arena: &AstArena, property: &Syntax, context: &Context, op
             let filtered = peek_feature_tokens(arena, context);
             let ft = |i: usize| arena.data_types.get(filtered[i]);
             let size = val == "size-feature";
+            // the value before the operator may have several tokens: `(1/1 < aspect-ratio)`, `(calc(1px) <= width)`
             success = if filtered.len() == 1 {
                 ft(0) == EnumToken::IdenTokenType || ft(0) == EnumToken::DashedIdenTokenType
             } else {
                 filtered.len() > 2
-                    && (mFLT.contains(&ft(1))
-                        || mFGT.contains(&ft(1))
-                        || ft(1) == EnumToken::ColonTokenType
-                        || (size && ft(1) == EnumToken::DelimTokenType))
+                    && (1..filtered.len() - 1).any(|i| {
+                        mFLT.contains(&ft(i))
+                            || mFGT.contains(&ft(i))
+                            || ft(i) == EnumToken::ColonTokenType
+                            || (size && ft(i) == EnumToken::DelimTokenType)
+                    })
             };
             if success {
                 context.update(filtered.last().copied());

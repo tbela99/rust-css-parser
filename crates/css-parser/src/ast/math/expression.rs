@@ -6,6 +6,7 @@ use crate::ast::arena::{is_numeric_token_type, AstArena, TokenField, TokenValue}
 use crate::ast::math::math::{compute, rem, NumOrFraction};
 use crate::ast::types::EnumToken;
 use crate::parser::utils::text::equals_ignore_case;
+use crate::printer::render::{render_value, RenderOptions};
 use crate::syntax::constants::MATH_FUNCS;
 use crate::utils::number::{js_parse_number, js_round, to_fixed};
 
@@ -183,25 +184,62 @@ fn evaluate_tokens(arena: &AstArena, tokens: Vec<u32>) -> Vec<u32> {
         }
         i += 1;
     }
-    let mut result: Vec<u32> = Vec::new();
+    // the terms of the result: whether it is subtracted, and the token
+    let mut terms: Vec<(bool, u32)> = Vec::new();
     for (key, values) in map {
+        // the subtracted terms that are not computed (`- var(--a)`) carry their sign: they are not added together
+        if key == EnumToken::ListToken {
+            for &value in &values {
+                terms.push((true, arena.tokens(value)[1]));
+            }
+            continue;
+        }
         let mut token = values[0];
         for &curr in &values[1..] {
             token = do_evaluate(arena, token, curr, EnumToken::Add);
         }
         if t(token) != EnumToken::BinaryExpressionTokenType && is_numeric_token_type(t(token)) && arena.numeric_value.get(token) < 0.0 {
             arena.numeric_value.set(token, -arena.numeric_value.get(token));
-            result.push(token_at(arena, EnumToken::Sub, token, TokenValue::None, None));
-            result.push(token);
+            terms.push((true, token));
             continue;
         }
-        if !result.is_empty() && key != EnumToken::ListToken {
-            if is_numeric_token_type(t(token)) && arena.numeric_value.get(token) == 0.0 {
-                continue;
-            }
-            result.push(token_at(arena, EnumToken::Add, token, TokenValue::None, None));
+        terms.push((false, token));
+    }
+    // a computed term that is 0 is dropped when there are other terms: `1px - (var(--a) + 1px)` is `-1*var(--a)`. `0`
+    // would be a number, not a length
+    let count = terms.len();
+    let mut kept: Vec<(bool, u32)> = terms
+        .iter()
+        .copied()
+        .filter(|&(_, token)| {
+            count == 1
+                || !(t(token) != EnumToken::BinaryExpressionTokenType && is_numeric_token_type(t(token)) && arena.numeric_value.get(token) == 0.0)
+        })
+        .collect();
+    // every term is 0: a term that is not a percentage is kept, `0%` does not change a sum. `calc(0% + 0px)` is `0px`
+    if kept.is_empty() {
+        if let Some(&term) = terms.iter().find(|&&(_, token)| t(token) != EnumToken::PercentageTokenType).or(terms.first()) {
+            kept.push(term);
         }
-        result.push(token);
+    }
+    let mut result: Vec<u32> = Vec::new();
+    for (i, &(negative, token)) in kept.iter().enumerate() {
+        if i > 0 {
+            result.push(token_at(arena, if negative { EnumToken::Sub } else { EnumToken::Add }, token, TokenValue::None, None));
+            result.push(token);
+        } else if !negative {
+            result.push(token);
+        } else if is_numeric_token_type(t(token)) {
+            // the first term keeps its sign: `-1px - var(--a)`
+            arena.numeric_value.set(token, -arena.numeric_value.get(token));
+            result.push(token);
+        } else {
+            // a subtracted term that is not computed is multiplied by -1: `calc(-1*var(--a))`
+            let minus_one = token_at(arena, EnumToken::NumberTokenType, token, TokenValue::Num(-1.0), None);
+            let product = arena.create_binary_expression(EnumToken::Mul, minus_one, token);
+            arena.copy_location(product, token);
+            result.push(product);
+        }
     }
     result
 }
@@ -218,10 +256,37 @@ fn do_evaluate(arena: &AstArena, l: u32, r: u32, op: u8) -> u32 {
     let t = |x: u32| arena.data_types.get(x);
     let mut l_type = t(l);
     let mut r_type = t(r);
-    if !is_scalar_token(arena, l)
-        || !is_scalar_token(arena, r)
-        || (l_type == r_type && arena.unit.get(l) != 0 && arena.unit.get(r) != 0 && arena.unit.get(l) != arena.unit.get(r))
-    {
+    if !is_scalar_token(arena, l) || !is_scalar_token(arena, r) {
+        return default_return(l, r);
+    }
+    // a zero percentage does not change a sum: `0% + 1px` is `1px`, `1px - 0%` is `1px`
+    if op == EnumToken::Add || op == EnumToken::Plus || op == EnumToken::Sub {
+        if l_type != r_type && r_type == EnumToken::PercentageTokenType && arena.numeric_value.get(r) == 0.0 {
+            return l;
+        }
+        if l_type != r_type && l_type == EnumToken::PercentageTokenType && arena.numeric_value.get(l) == 0.0 {
+            if op != EnumToken::Sub {
+                return r;
+            }
+            // `0% - 1px` is `0px - 1px`
+            let zero = arena.clone_node_deep(r, true, None);
+            set_numeric_value(arena, zero, NumOrFraction::Num(0.0));
+            return do_evaluate(arena, zero, r, op);
+        }
+    }
+    // the units of a quotient are converted, see ratio()
+    if op != EnumToken::Div && l_type == r_type && arena.unit.get(l) != 0 && arena.unit.get(r) != 0 && arena.unit.get(l) != arena.unit.get(r) {
+        // the operands of a sum are converted to the unit of either operand, the shorter result is kept:
+        // `1dppx + 1x` is 2x, `1in + 1px` is 97px, `1cm + 1mm` is 11mm
+        if op == EnumToken::Add || op == EnumToken::Plus || op == EnumToken::Sub {
+            if let Some(right) = convert_unit(arena, r, l) {
+                if let Some(left) = convert_unit(arena, l, r) {
+                    let a = do_evaluate(arena, l, right, op);
+                    let b = do_evaluate(arena, left, r, op);
+                    return if rendered_length(arena, b) < rendered_length(arena, a) { b } else { a };
+                }
+            }
+        }
         return default_return(l, r);
     }
     if l_type == EnumToken::IdenTokenType {
@@ -244,6 +309,9 @@ fn do_evaluate(arena: &AstArena, l: u32, r: u32, op: u8) -> u32 {
             arena.data_types.set(r, r_type);
         } else if equals_ignore_case(&val, "-Infinity") {
             r_type = EnumToken::NegativeInfinityTokenType;
+            arena.data_types.set(r, r_type);
+        } else if equals_ignore_case(&val, "NaN") {
+            r_type = EnumToken::NaNTokenType;
             arena.data_types.set(r, r_type);
         }
     }
@@ -297,6 +365,20 @@ fn do_evaluate(arena: &AstArena, l: u32, r: u32, op: u8) -> u32 {
     } else {
         l_type
     };
+    // a product of dimensions is unchanged: `1px * 2px` is a length². a percentage is multiplied (`2px * 50%` is 1px)
+    if op == EnumToken::Mul
+        && is_dimension_type(l_type)
+        && is_dimension_type(r_type)
+        && l_type != EnumToken::PercentageTokenType
+        && r_type != EnumToken::PercentageTokenType
+    {
+        return default_return(l, r);
+    }
+    // a quotient of dimensions: a number when the units are compatible (`10px / 2px` is 5, `1s / 500ms` is 2),
+    // unchanged otherwise (`1px / 1em`, `10 / 3px`)
+    if op == EnumToken::Div && is_dimension_type(r_type) {
+        return ratio(arena, l, r).unwrap_or_else(|| default_return(l, r));
+    }
     let mut v1 = numeric_value(arena, l);
     let mut v2 = numeric_value(arena, r);
     if op == EnumToken::Mul && l_type != EnumToken::NumberTokenType && r_type != EnumToken::NumberTokenType {
@@ -312,16 +394,19 @@ fn do_evaluate(arena: &AstArena, l: u32, r: u32, op: u8) -> u32 {
         NumOrFraction::Num(n) => n,
         NumOrFraction::Fraction(..) => f64::NAN,
     };
+    // division by zero: NaN or an infinity, with the unit of the dividend (`calc(1px / 0)` is `calc(1/0*1px)`)
     if op == EnumToken::Div && is_zero(v2) {
-        if is_zero(v1) {
-            arena.reset_token(l, EnumToken::IdenTokenType, TokenValue::Str("NaN"), None);
-            return l;
-        }
-        let sign = js_sign(as_number(v1)) * js_sign(as_number(v2));
-        // `Object.is(sign, -0) ? -1 : 1`
-        let sign = if sign == 0.0 && sign.is_sign_negative() { -1.0 } else { 1.0 };
-        arena.reset_token(l, if l_type == EnumToken::IdenTokenType { EnumToken::NumberTokenType } else { l_type }, TokenValue::Num(sign), None);
-        return default_return(l, r);
+        let dividend = match v1 {
+            NumOrFraction::Num(n) => n,
+            NumOrFraction::Fraction(n, d) => n / d,
+        };
+        // the sign of the zero is the sign of the infinity: 1 / -0 is -Infinity
+        let result = if dividend == 0.0 || dividend.is_nan() { f64::NAN } else { dividend / as_number(v2) };
+        let token = arena.create_token(if l_type == EnumToken::IdenTokenType { EnumToken::NumberTokenType } else { l_type }, TokenValue::None, None);
+        arena.unit.set(token, arena.unit.get(l));
+        set_numeric_value(arena, token, NumOrFraction::Num(result));
+        arena.span_location(token, l, r);
+        return token;
     }
     let val = compute(v1, v2, op);
     // the result inherits the unit of the dimension operand
@@ -473,6 +558,123 @@ fn to_radians(arena: &AstArena, token: u32) -> u32 {
 }
 
 /// evaluate a math function
+/// the value of a dimension in the canonical unit of its type (px, deg, ms, Hz, dppx), None when the unit cannot be
+/// converted (the relative lengths, the flexible lengths, the unknown units)
+fn canonical_value(t: u8, unit: &str, value: f64) -> Option<f64> {
+    match t {
+        EnumToken::LengthTokenType => match unit {
+            "px" => Some(value),
+            "cm" => Some(value * 96.0 / 2.54),
+            "mm" => Some(value * 96.0 / 25.4),
+            "q" => Some(value * 96.0 / 101.6),
+            "in" => Some(value * 96.0),
+            "pc" => Some(value * 16.0),
+            "pt" => Some(value * 4.0 / 3.0),
+            _ => None,
+        },
+        EnumToken::AngleTokenType => match unit {
+            "deg" => Some(value),
+            "rad" => Some(value * 180.0 / std::f64::consts::PI),
+            "grad" => Some(value * 9.0 / 10.0),
+            "turn" => Some(value * 360.0),
+            _ => None,
+        },
+        EnumToken::TimeTokenType => match unit {
+            "ms" => Some(value),
+            "s" => Some(value * 1000.0),
+            _ => None,
+        },
+        EnumToken::FrequencyTokenType => match unit {
+            "hz" => Some(value),
+            "khz" => Some(value * 1000.0),
+            _ => None,
+        },
+        EnumToken::ResolutionTokenType => match unit {
+            "dppx" | "x" => Some(value),
+            "dpi" => Some(value / 96.0),
+            "dpcm" => Some(value * 2.54 / 96.0),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// minified length of a token, in UTF-16 code units like the typescript string length: the results of a sum are
+/// compared in their minified form
+fn rendered_length(arena: &AstArena, token: u32) -> usize {
+    thread_local! {
+        static OPTIONS: RenderOptions = RenderOptions { minify: Some(true), ..RenderOptions::default() };
+    }
+    OPTIONS.with(|options| render_value(arena, token, options).encode_utf16().count())
+}
+
+/// a dimension converted to the unit of another dimension of the same type, None when the units cannot be converted
+/// (`1em` to px)
+fn convert_unit(arena: &AstArena, token: u32, target: u32) -> Option<u32> {
+    let typ = arena.data_types.get(token);
+    let value = match numeric_value(arena, token) {
+        NumOrFraction::Num(n) => n,
+        NumOrFraction::Fraction(n, d) => n / d,
+    };
+    let unit = arena.resolve_string(arena.unit.get(target)).to_string();
+    let a = arena.with_string(arena.unit.get(token), |u| canonical_value(typ, &u.to_ascii_lowercase(), value))?;
+    let b = canonical_value(typ, &unit.to_ascii_lowercase(), 1.0)?;
+    Some(token_at(arena, typ, token, TokenValue::Num(a / b), Some(&unit)))
+}
+
+/// the quotient of two dimensions: a number when the units are compatible (the same unit, or units of the same type
+/// that are converted: `1in / 1px` is 96), None otherwise
+fn ratio(arena: &AstArena, l: u32, r: u32) -> Option<u32> {
+    let l_type = arena.data_types.get(l);
+    if l_type != arena.data_types.get(r) {
+        return None;
+    }
+    let v1 = numeric_value(arena, l);
+    let v2 = numeric_value(arena, r);
+    let as_number = |v: NumOrFraction| match v {
+        NumOrFraction::Num(n) => n,
+        NumOrFraction::Fraction(n, d) => n / d,
+    };
+    let l_unit = arena.with_string(arena.unit.get(l), |s| s.to_ascii_lowercase());
+    let r_unit = arena.with_string(arena.unit.get(r), |s| s.to_ascii_lowercase());
+    let val = if l_unit == r_unit {
+        // the same unit: the fraction is kept when it is shorter (`10px / 3px` is 10/3)
+        let (a, b) = (as_number(v1), as_number(v2));
+        if b == 0.0 {
+            NumOrFraction::Num(a / b)
+        } else {
+            compute(v1, v2, EnumToken::Div)
+        }
+    } else {
+        let a = canonical_value(l_type, &l_unit, as_number(v1))?;
+        let b = canonical_value(l_type, &r_unit, as_number(v2))?;
+        NumOrFraction::Num(a / b)
+    };
+    let token = arena.create_token(EnumToken::NumberTokenType, TokenValue::None, None);
+    set_numeric_value(arena, token, val);
+    arena.span_location(token, l, r);
+    Some(token)
+}
+
+/// the trigonometric functions: their arguments are numbers or angles, not percentages
+const TRIGONOMETRIC_FUNCTIONS: [&str; 7] = ["sin", "cos", "tan", "asin", "acos", "atan", "atan2"];
+
+/// true if tokens contain a percentage: the tokens, their children and the operands of the binary expressions
+fn contains_percentage(arena: &AstArena, tokens: &[u32]) -> bool {
+    tokens.iter().any(|&token| {
+        let t = arena.data_types.get(token);
+        t == EnumToken::PercentageTokenType
+            || (t == EnumToken::BinaryExpressionTokenType
+                && contains_percentage(arena, &[arena.field(token, TokenField::L), arena.field(token, TokenField::R)]))
+            || (arena.first_token.get(token) != 0 && contains_percentage(arena, &arena.tokens(token)))
+    })
+}
+
+/// true if a token type is a percentage or a dimension: not a number (`sqrt(10%)`, `pow(2px, 2)` are not computed)
+fn is_dimension_type(t: u8) -> bool {
+    t != EnumToken::NumberTokenType && is_numeric_token_type(t)
+}
+
 pub fn evaluate_func(arena: &AstArena, token: u32) -> Option<Vec<u32>> {
     let t = |x: u32| arena.data_types.get(x);
     let mut values = arena.tokens(token);
@@ -480,13 +682,28 @@ pub fn evaluate_func(arena: &AstArena, token: u32) -> Option<Vec<u32>> {
     let value_or_nan = |x: u32| get_value(arena, x).unwrap_or(f64::NAN);
     match name.as_str() {
         "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "abs" | "sign" | "sqrt" | "exp" => {
-            if matches!(name.as_str(), "sin" | "cos" | "tan") {
-                for &v in &values {
-                    to_radians(arena, v);
-                }
+            // the trigonometric functions do not accept percentages: sin(10%), sin(10% + 1deg) are not computed
+            if TRIGONOMETRIC_FUNCTIONS.contains(&name.as_str()) && contains_percentage(arena, &values) {
+                return None;
             }
-            let value = evaluate_tokens(arena, values);
+            // the argument is evaluated on a copy: the function is returned unchanged when it cannot be computed
+            let args: Vec<u32> = values.iter().map(|&v| arena.clone_node_deep(v, true, None)).collect();
+            let value = evaluate_tokens(arena, args);
+            // the argument of sin(), cos() and tan() is a number of radians or an angle, converted to radians once it is
+            // computed: the numbers of the expression are not angles (`sin(pi / 4)`)
+            if matches!(name.as_str(), "sin" | "cos" | "tan") && value.len() == 1 && t(value[0]) == EnumToken::AngleTokenType {
+                to_radians(arena, value[0]);
+            }
             let first = value.first().copied().unwrap_or(0);
+            let value_type = t(first);
+            // the type of the argument: sin(), cos() and tan() accept a number or an angle, the inverse functions,
+            // sqrt() and exp() a number (or a constant: e, pi, ...). a percentage or a dimension is not computed
+            if value.len() != 1
+                || (matches!(name.as_str(), "sin" | "cos" | "tan") && is_dimension_type(value_type) && value_type != EnumToken::AngleTokenType)
+                || (matches!(name.as_str(), "asin" | "acos" | "atan" | "sqrt" | "exp") && is_dimension_type(value_type))
+            {
+                return None;
+            }
             let computed = math_function(&name, value_or_nan(first));
             Some(vec![if matches!(name.as_str(), "asin" | "acos" | "atan") {
                 token_at(arena, EnumToken::AngleTokenType, first, TokenValue::Num(computed), Some("rad"))
@@ -523,6 +740,10 @@ pub fn evaluate_func(arena: &AstArena, token: u32) -> Option<Vec<u32>> {
                     return None;
                 }
                 tk = arena.next_sibling.get(tk);
+            }
+            // pow() accepts numbers. the trigonometric functions do not accept percentages
+            if (name == "pow" && is_dimension_type(typ)) || (name == "atan2" && contains_percentage(arena, &values)) {
+                return None;
             }
             let chi: Vec<u32> = values.iter().copied().filter(|&x| !matches!(t(x), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType)).collect();
             if name == "atan2" {
@@ -581,11 +802,15 @@ pub fn evaluate_func(arena: &AstArena, token: u32) -> Option<Vec<u32>> {
             if values_map.len() == 1 {
                 let values = &values_map[0].1;
                 if name == "log" {
+                    // log() accepts numbers
+                    if is_dimension_type(t(values[0])) {
+                        return None;
+                    }
                     let val1 = value_or_nan(values[0]);
-                    // `Math.log(null)` = `Math.log(0)`
-                    let val2 = if values.len() == 2 { value_or_nan(values[1]) } else { 0.0 };
                     let result = arena.clone_node_deep(values[0], true, None);
-                    set_numeric_value(arena, result, NumOrFraction::Num(val1.ln() / val2.ln()));
+                    // the natural logarithm without a base
+                    let log = if values.len() == 2 { val1.ln() / value_or_nan(values[1]).ln() } else { val1.ln() };
+                    set_numeric_value(arena, result, NumOrFraction::Num(log));
                     arena.copy_location(result, token);
                     return Some(vec![result]);
                 }
@@ -638,22 +863,31 @@ fn js_hypot(values: &[f64]) -> f64 {
 
 /// convert BinaryExpression into an array
 pub fn inline_expression(arena: &AstArena, token: u32) -> Vec<u32> {
+    let mut terms: Vec<(bool, u32)> = Vec::new();
+    collect_terms(arena, token, false, &mut terms);
+    // the first term is preceded by `-` when it is subtracted
     let mut result: Vec<u32> = Vec::new();
-    if arena.data_types.get(token) == EnumToken::BinaryExpressionTokenType {
-        let op = arena.numeric_value.get(token) as u8;
-        if op == EnumToken::Mul || op == EnumToken::Div {
-            result.push(token);
-        } else {
-            let l = arena.field(token, TokenField::L);
-            let r = arena.field(token, TokenField::R);
-            result.extend(inline_expression(arena, l));
-            result.push(token_at(arena, op, token, TokenValue::None, None));
-            result.extend(inline_expression(arena, r));
+    for (i, &(negative, term)) in terms.iter().enumerate() {
+        if i > 0 || negative {
+            result.push(token_at(arena, if negative { EnumToken::Sub } else { EnumToken::Add }, term, TokenValue::None, None));
         }
-    } else {
-        result.push(token);
+        result.push(term);
     }
     result
+}
+
+/// the terms of a sum, with their sign: the sign of a subtracted sum is distributed to its terms, `a - (b + c)` is
+/// `a - b - c`, `a - (b - c)` is `a - b + c`. the products and the quotients are terms
+fn collect_terms(arena: &AstArena, token: u32, negative: bool, terms: &mut Vec<(bool, u32)>) {
+    if arena.data_types.get(token) == EnumToken::BinaryExpressionTokenType {
+        let op = arena.numeric_value.get(token) as u8;
+        if op == EnumToken::Add || op == EnumToken::Sub {
+            collect_terms(arena, arena.field(token, TokenField::L), negative, terms);
+            collect_terms(arena, arena.field(token, TokenField::R), if op == EnumToken::Sub { !negative } else { negative }, terms);
+            return;
+        }
+    }
+    terms.push((negative, token));
 }
 
 /// evaluate expression

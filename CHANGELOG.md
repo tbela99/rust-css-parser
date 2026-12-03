@@ -3,6 +3,19 @@
 The changes of the port. The changes of the parser itself are in the changelog of
 [@tbela99/css-parser](https://github.com/tbela99/css-parser/blob/master/CHANGELOG.md): the port follows its versions.
 
+# v2.4.0
+
+## Packages
+
+- [x] `@tbela99/rust-css-parser-napi-musl`: the N-API addon for Linux systems that use musl libc (Alpine Linux). like `@tbela99/rust-css-parser-napi`, the addon is built on install from the Rust sources of the package, linked dynamically to the musl libc of the system (`-C target-feature=-crt-static`: the musl targets of rustup link the C runtime statically by default, which produces no shared library). `npm run build:napi-musl` and `npm run test:napi-musl` on a musl system, the `napi-musl` job of the CI in Alpine Linux
+
+## Performance
+
+- [x] shorthands: the group keys of the property lists are the static names of the configuration (the keys of the `!important` groups are created once), the properties of a map configuration, its pattern and the shorthands of its sides are computed once by configuration, the longhand names of the matched values are not copied, the configuration is read from the indexed groups. `transformSync()` is as fast as before the shorthands of the border-block properties (it was 5 to 13% slower)
+
+- [x] tokenizer: a UTF-8 input that is not ASCII is tokenized from its bytes, like an ASCII input: it is not copied to UTF-16 code units, the copy is not kept by the arena. the positions of the tokens are byte offsets, the locations of the nodes, the columns of the errors and of the source maps, and `stats.bytesIn` are still UTF-16 offsets. the input that is not valid UTF-8, that contains U+2028, U+2029 or U+212A, or that is mostly not ASCII, and the streams, are decoded to UTF-16 code units as before. the non-ASCII stylesheets are parsed 2 to 6% faster with N-API, 5 to 10% faster with WebAssembly (test/files/css/larger.css: 509 ms to 481 ms with N-API, 648 ms to 597 ms with WebAssembly)
+- [x] bindings: `arena.setSourceText()` with UTF-8 bytes that are not ASCII reads the source from its bytes (the offsets are byte offsets), like the TypeScript library. a string table imported with a UTF-8 source computes the positions of its non-ASCII characters again
+
 # v2.3.2
 
 ## Performance

@@ -32,6 +32,20 @@ pub fn gcd(x: f64, y: f64) -> f64 {
 
 /// compute an arithmetic operation. fractions are returned when shorter than the decimal value
 pub fn compute(a: NumOrFraction, b: NumOrFraction, op: u8) -> NumOrFraction {
+    // NaN and the infinities are not fractions
+    if matches!(a, NumOrFraction::Num(n) if !n.is_finite()) || matches!(b, NumOrFraction::Num(n) if !n.is_finite()) {
+        let value = |v: NumOrFraction| match v {
+            NumOrFraction::Num(n) => n,
+            NumOrFraction::Fraction(n, d) => n / d,
+        };
+        let (x, y) = (value(a), value(b));
+        return NumOrFraction::Num(match op {
+            EnumToken::Add => x + y,
+            EnumToken::Sub => x - y,
+            EnumToken::Mul => x * y,
+            _ => x / y,
+        });
+    }
     if let (NumOrFraction::Num(a), NumOrFraction::Num(b)) = (a, b) {
         match op {
             EnumToken::Add => return NumOrFraction::Num(a + b),

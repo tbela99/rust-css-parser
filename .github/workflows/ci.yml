@@ -1,7 +1,8 @@
-# Build the extensions of the workspace (css-parser-napi: the N-API addon, css-parser-wasm: the WebAssembly module),
+# Build the extensions of the workspace (css-parser-napi: the N-API addon, css-parser-napi-musl: the N-API addon for
+# musl libc, css-parser-wasm: the WebAssembly module),
 # then run the rust tests and the specs (N-API and WASM in node, WASM in the browsers)
 
-name: CI
+name: Deployment
 
 on:
   push:
@@ -129,7 +130,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest ]
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
         node-version: [ 22.x, 26.x ]
 
     steps:
@@ -157,24 +158,33 @@ jobs:
       # stages the rust sources (extensions/css-parser-napi/rust) and the javascript modules
       - name: Build
         run: npm run build:napi
+      # the temporary directory as a posix path: windows (git bash) gives `D:\a\_temp`. the files of the package are
+      # listed by npm (`tar` reads `D:` as a remote host on windows)
       - name: Pack
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/pack"
-          npm pack --workspace extensions/css-parser-napi --ignore-scripts --pack-destination "$RUNNER_TEMP/pack"
-          if tar tzf "$RUNNER_TEMP"/pack/*.tgz | grep -q '\.node$'; then
-            echo 'the package must not contain the N-API addon' >&2
-            exit 1
-          fi
+          temp=$(cd "$RUNNER_TEMP" && pwd)
+          mkdir -p "$temp/pack"
+          npm pack --workspace extensions/css-parser-napi --ignore-scripts --pack-destination "$temp/pack" --json > "$temp/pack.json"
+          node -e '
+          // an array of packages (npm 10, 11), or the packages by name (npm 12)
+          const json = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+          const packs = (Array.isArray(json) ? json : Object.values(json)).flat();
+          if (packs.length === 0 || packs.some((pack) => pack.files.some((file) => file.path.endsWith(".node")))) {
+            console.error("the package must not contain the N-API addon");
+            process.exit(1);
+          }
+          ' "$temp/pack.json"
       # outside of the repository, like a client. the install script is run explicitly as well: recent npm versions
       # block the install scripts that are not approved
       - name: Install the package and build the addon
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/client"
-          cd "$RUNNER_TEMP/client"
+          temp=$(cd "$RUNNER_TEMP" && pwd)
+          mkdir -p "$temp/client"
+          cd "$temp/client"
           npm init -y > /dev/null
-          npm install "$RUNNER_TEMP"/pack/*.tgz --foreground-scripts
+          npm install "$temp"/pack/*.tgz --foreground-scripts
           package=node_modules/@tbela99/rust-css-parser-napi
           if [ ! -f "$package/dist/css_parser.node" ]; then
             node "$package/install.js"
@@ -187,6 +197,70 @@ jobs:
         run: |
           node --input-type=module -e '
           import { transformSync } from "@tbela99/rust-css-parser-napi";
+          const { code } = transformSync(".a { color: #ff0000; width: calc(1px + 2px) }");
+          if (code !== ".a{color:red;width:3px}") throw new Error(`unexpected output: ${code}`);
+          console.log(code);
+          '
+
+  # the N-API addon for musl libc (css-parser-napi-musl), in Alpine Linux: the specs against the addon built in the
+  # repository, then the package as a client installs it (the install script builds the addon from rust/)
+  napi-musl:
+
+    runs-on: ubuntu-latest
+
+    container: node:${{ matrix.node-version }}-alpine
+
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [ 22, 26 ]
+
+    steps:
+      # the C linker and the tools of the steps. bash: the default shell of the steps of a container that has it
+      - name: Install the system packages
+        run: apk add --no-cache bash build-base curl git
+      - uses: actions/checkout@v7
+        with:
+          # the commit given by publish.yml, the commit of the event otherwise
+          ref: ${{ inputs.ref }}
+      # the toolchain of rustup builds for x86_64-unknown-linux-musl
+      - name: Install the rust toolchain (rustc, cargo)
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustc -vV
+      - name: Install NPM dependencies
+        run: npm install --include=dev
+      - name: Build
+        run: npm run build:napi-musl
+      - name: Specs (css-parser-napi-musl in node)
+        run: npm run test:napi-musl
+      # the package without the addon, installed outside of the repository like a client. the install script is run
+      # explicitly as well: recent npm versions block the install scripts that are not approved
+      - name: Install the package and build the addon
+        run: |
+          rm extensions/css-parser-napi-musl/dist/css_parser.node
+          mkdir -p "$RUNNER_TEMP/musl/pack" "$RUNNER_TEMP/musl/client"
+          (cd extensions/css-parser-napi-musl && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/musl/pack")
+          if tar -tzf "$RUNNER_TEMP"/musl/pack/*.tgz | grep -q '\.node$'; then
+            echo "the package must not contain the N-API addon" >&2
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/musl/client"
+          npm init -y > /dev/null
+          npm install "$RUNNER_TEMP"/musl/pack/*.tgz --foreground-scripts
+          package=node_modules/@tbela99/rust-css-parser-napi-musl
+          if [ ! -f "$package/dist/css_parser.node" ]; then
+            node "$package/install.js"
+          fi
+          test -f "$package/dist/css_parser.node"
+          test ! -d "$package/rust/target"
+      - name: Smoke test
+        run: |
+          cd "$RUNNER_TEMP/musl/client"
+          node --input-type=module -e '
+          import { transformSync } from "@tbela99/rust-css-parser-napi-musl";
           const { code } = transformSync(".a { color: #ff0000; width: calc(1px + 2px) }");
           if (code !== ".a{color:red;width:3px}") throw new Error(`unexpected output: ${code}`);
           console.log(code);

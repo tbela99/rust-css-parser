@@ -302,13 +302,28 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
                             {
                                 evaluate_calc(arena, &mut values);
                             }
-                            let is_range = mFGT.contains(&t(op)) || mFLT.contains(&t(op)) || t(op) == EnumToken::DelimTokenType;
-                            let mf_value = is_mf_value(arena, &name, &values, is_range);
+                            // `<`, `<=`, `>` and `>=` compare the feature with the value: the value is not
+                            // restricted by the range of the feature, `(horizontal-viewport-segments > 0)`
+                            let is_comparison = mFGT.contains(&t(op)) || mFLT.contains(&t(op));
+                            let is_range = is_comparison || t(op) == EnumToken::DelimTokenType;
+                            let mf_value = is_mf_value(arena, &name, &values, is_range, !is_comparison);
                             if !mf_value.success {
                                 success = false;
-                                let message = if mf_value.is_value_allowed == Some(false) { "invalid <mf-name>" } else { "expected <mf-value>" };
+                                let message = if mf_value.is_value_allowed == Some(false) {
+                                    "invalid <mf-name>".to_string()
+                                } else if let Some(range) = mf_value.range {
+                                    let n = crate::utils::number::js_number_to_string;
+                                    match (range.min, range.max) {
+                                        (Some(min), None) => format!("expected <mf-value> >= {}", n(min)),
+                                        (None, Some(max)) => format!("expected <mf-value> <= {}", n(max)),
+                                        (Some(min), Some(max)) => format!("expected <mf-value> in the range [{}, {}]", n(min), n(max)),
+                                        (None, None) => "expected <mf-value> >= undefined".to_string(),
+                                    }
+                                } else {
+                                    "expected <mf-value>".to_string()
+                                };
                                 let node = values.first().copied().unwrap_or(0);
-                                errors.push(drop_error(arena, message.into(), node, options));
+                                errors.push(drop_error(arena, message, node, options));
                                 break 'sw;
                             }
                             if mf_type(info) == Some(MediaFeatureType::RatioType) {

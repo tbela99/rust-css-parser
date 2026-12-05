@@ -13,7 +13,6 @@ export const MediaFeatureType = Object.freeze({
 
 export const ValidationSyntaxGroupEnum = Object.freeze({
     "Declarations": "declarations",
-    "Functions": "functions",
     "Syntaxes": "syntaxes",
     "Types": "types",
     "Selectors": "selectors",

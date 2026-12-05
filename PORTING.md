@@ -65,6 +65,9 @@ Legend: `[x]` ported, `[~]` partial, `[ ]` todo.
 - [x] `parser/declaration/list.ts`
 - [x] `parser/declaration/map.ts`
 - [x] `parser/declaration/set.ts`
+- [x] `parser/declaration/shorthands/grammar.ts`
+- [x] `parser/declaration/shorthands/index.ts` → `parser/declaration/shorthands/mod.rs`
+- [x] `parser/declaration/shorthands/model.ts` (`ModelMap extends PropertyMap`: a `PropertyMap` with a `model`)
 - [x] `parser/input.ts`
 - [x] `parser/linesmap.ts`
 - [x] `parser/parse.ts` → `parser/parse.rs` + `parser/parse_main.rs` (doParse / doParseSync)
@@ -121,6 +124,7 @@ Legend: `[x]` ported, `[~]` partial, `[ ]` todo.
 - [x] `syntax/color/utils/distance.ts`
 - [x] `syntax/color/utils/make-color.ts`
 - [x] `syntax/color/utils/matrix.ts`
+- [x] `syntax/color/utils/validate.ts` (`ColorStatus`, the arguments of the color functions)
 - [x] `syntax/color/xyz.ts`
 - [x] `syntax/color/xyzd50.ts`
 - [x] `syntax/constants.ts`

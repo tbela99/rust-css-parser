@@ -21,6 +21,9 @@ const NUMBER: i32 = 1 << 20;
 const TOKENS: i32 = 1 << 21;
 /// children list, terminated by an end marker
 const CHILDREN: i32 = 1 << 22;
+/// a color token that did not pass validation: a color function whose arguments do not match its syntax is rendered as
+/// written, a valid one is converted
+const VALIDATION_FAILED: i32 = 1 << 23;
 /// end of a token list or of a children list
 const END: i32 = -1;
 
@@ -143,6 +146,12 @@ impl<T> StructuralMemo<T> {
         }
         if first_child != 0 {
             header |= CHILDREN;
+        }
+        // the validation state of the other tokens and of the nodes is not part of the key
+        if arena.data_types.get(token) == crate::ast::types::EnumToken::ColorTokenType
+            && arena.flags.get(token) & crate::ast::types::EnumAstNodeStatus::ValidationFailed != 0
+        {
+            header |= VALIDATION_FAILED;
         }
         self.scratch[index] = header;
         if first_token != 0 {

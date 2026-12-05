@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 /// the css definitions of the W3C Webref repository, see scripts/webref.rs (same version): the shorthands, the
 /// properties they reset and the logical property groups. `CSS_WEBREF` is a local file or an url that replaces it
-const WEBREF_URL: &str = "https://cdn.jsdelivr.net/npm/@webref/css@8.8.1/css.json";
+const WEBREF_URL: &str = "https://cdn.jsdelivr.net/npm/@webref/css@8.8.2/css.json";
 
 /// the source of the vendor prefixed aliases of the library (`pseudo_alias_map()`)
 const SYNTAX_SOURCE: &str = include_str!("../../crates/css-parser/src/syntax/syntax.rs");
@@ -305,6 +305,28 @@ fn overrides(properties: &Map<String, Value>, map: &Map<String, Value>) -> (Map<
                 longhands.insert(name.to_string(), Value::Array(values.into_iter().map(Value::String).collect()));
             }
         }
+    }
+
+    // the longhands of the values of a shorthand that webref does not list: the syntax of `view-timeline` includes
+    // `view-timeline-inset`, webref only lists `view-timeline-name` and `view-timeline-axis`. `view-timeline-name: --a
+    // !important; view-timeline-axis: x !important; view-timeline: --b 10px` sets `view-timeline-inset`
+    for definition in map.values() {
+        let (Some(shorthand), Some(pattern)) = (definition["shorthand"].as_str(), definition.get("pattern").and_then(|p| p.as_str())) else {
+            continue;
+        };
+        let Some(existing) = longhands.get(shorthand) else {
+            continue;
+        };
+        let mut values: Vec<String> = existing.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+        for property in pattern.split(' ') {
+            for longhand in set_longhands(property) {
+                if !values.contains(&longhand) {
+                    values.push(longhand);
+                }
+            }
+        }
+        values.sort();
+        longhands.insert(shorthand.to_string(), Value::Array(values.into_iter().map(Value::String).collect()));
     }
 
     // the shorthands of a width, a style and a color (`border`, `border-top`, `outline`, `column-rule`), with the

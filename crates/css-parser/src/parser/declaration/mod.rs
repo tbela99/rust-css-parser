@@ -7,6 +7,7 @@
 pub mod list;
 pub mod map;
 pub mod set;
+pub mod shorthands;
 
 use crate::ast::arena::{AstArena, TokenValue};
 use crate::ast::types::EnumToken;

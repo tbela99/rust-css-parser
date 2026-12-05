@@ -1,4 +1,11 @@
 {
+    "stroke-width": {
+        "units": {
+            "px": {
+                "typ": "Number"
+            }
+        }
+    },
     "transform-origin": {
         "pattern": [
             [

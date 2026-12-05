@@ -2,6 +2,7 @@
 
 use super::list::DeclarationMemo;
 use super::set::PropertySet;
+use super::shorthands::model::ShorthandModel;
 use super::{config_token, config_type, flatten, has_key, match_config_token, str_list, DeclEntry, JsMap};
 use crate::ast::arena::{AstArena, StrOrId, TokenValue};
 use crate::ast::types::EnumToken;
@@ -85,7 +86,7 @@ pub struct PropertyMap {
     /// longhand property name of the matched tokens
     pub property_names: HashMap<u32, &'static str>,
     /// results shared by the lists of a minification: the default values are parsed once
-    memo: Option<Rc<RefCell<DeclarationMemo>>>,
+    pub(crate) memo: Option<Rc<RefCell<DeclarationMemo>>>,
     /// the last shorthand declaration, as it is written
     shorthand_declaration: u32,
     /// the properties set by the declarations that follow the shorthand
@@ -101,6 +102,12 @@ pub struct PropertyMap {
     /// the shorthand is computed when every property is set: the omitted properties are set to their initial value,
     /// another declaration sets them (the shorthand is `!important`, or a declaration that precedes it sets them)
     pub complete: bool,
+    /// the grammar of the shorthand (`ModelMap extends PropertyMap`): the shorthands whose values are lists or
+    /// positional are computed with their grammar, see [`super::shorthands::model`]
+    pub model: Option<Rc<ShorthandModel>>,
+    /// a declaration that precedes the declarations sets a property that the shorthand resets (`font-kerning: none;
+    /// font-size: 12px; font-family: serif`): the longhands are not merged into the shorthand (`ModelMap.reset`)
+    pub reset: bool,
 }
 
 thread_local! {
@@ -110,7 +117,7 @@ thread_local! {
 }
 
 /// the rendered length of declarations, in UTF-16 code units like the typescript string length
-fn rendered_length(arena: &AstArena, declarations: &[u32]) -> usize {
+pub(crate) fn rendered_length(arena: &AstArena, declarations: &[u32]) -> usize {
     declarations.iter().map(|&d| render_value_minified(arena, d).encode_utf16().count() + 1).sum()
 }
 
@@ -158,7 +165,14 @@ impl PropertyMap {
             expanded: false,
             exact: false,
             complete: false,
+            model: None,
+            reset: false,
         }
+    }
+
+    /// a map computed with the grammar of the shorthand (`new ModelMap()`)
+    pub fn with_model(config: &'static Value, memo: Option<Rc<RefCell<DeclarationMemo>>>, model: Rc<ShorthandModel>) -> Self {
+        Self { model: Some(model), ..Self::new(config, memo) }
     }
 
     /// the shorthands of the properties of the shorthand that have no definition, with their longhands: they have the
@@ -186,6 +200,10 @@ impl PropertyMap {
     }
 
     pub fn add(&mut self, arena: &AstArena, declaration: u32) -> &mut Self {
+        if let Some(model) = self.model.clone() {
+            self.model_add(arena, &model, declaration);
+            return self;
+        }
         let nam = arena.resolve_string(arena.name.get(declaration));
         let shorthand = self.shorthand();
         // a shorthand of the properties of this shorthand, with the syntax of this shorthand: border-block-start and
@@ -388,6 +406,9 @@ impl PropertyMap {
     /// the declarations: the merged shorthand when the map is complete, the declarations as they are written when they
     /// are not longer (`[Symbol.iterator]()`)
     pub fn iterate(&mut self, arena: &AstArena) -> Vec<u32> {
+        if let Some(model) = self.model.clone() {
+            return self.model_iterate(arena, &model);
+        }
         // the shorthands merged into this shorthand (`grid-row` in `grid-area`) follow the shorthand that sets their
         // properties
         for value in self.declarations.values() {
@@ -464,10 +485,10 @@ impl PropertyMap {
         }
         let mut result: Vec<u32> = Vec::new();
         for (side, longhands) in self.sides().iter() {
-            // a value that contains var(), env() or if() is not a value of the shorthand of the side
+            // a value that contains var(), env(), if() or attr() is not a value of the shorthand of the side
             let complete = longhands.iter().all(|longhand| {
                 values.get(longhand).is_some_and(|value| {
-                    value.iter().all(|&t| !matches!(arena.data_types.get(t), EnumToken::WildCardFunctionTokenType | EnumToken::WildCardFunctionTokenDefType))
+                    value.iter().all(|&t| !crate::syntax::constants::is_wild_card_type(arena.data_types.get(t)))
                 })
             });
             if !complete {

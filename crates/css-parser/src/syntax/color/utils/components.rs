@@ -56,9 +56,8 @@ pub fn get_color_components(arena: &AstArena, token: u32) -> Option<Vec<u32>> {
             typ,
             EnumToken::LiteralTokenType | EnumToken::CommentTokenType | EnumToken::CommaTokenType | EnumToken::WhitespaceTokenType
         ) {
-            if matches!(typ, EnumToken::FunctionTokenType | EnumToken::WildCardFunctionTokenType | EnumToken::MathFunctionTokenType)
-                && arena.with_string(arena.string_value.get(child), |name| equals_ignore_case("var", name))
-            {
+            // the value of var(), env(), if(), attr() and of a custom function call is not known
+            if crate::syntax::constants::is_substitution_type(typ) {
                 return None;
             }
             if typ == EnumToken::ColorTokenType && equals_ignore_case("currentcolor", &arena.resolve_string(arena.string_value.get(child))) {

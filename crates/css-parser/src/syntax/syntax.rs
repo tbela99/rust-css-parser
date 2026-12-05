@@ -2,15 +2,18 @@
 
 use crate::ast::arena::{AstArena, TokenField, TokenValue};
 use crate::ast::strings::StringFlag;
-use crate::ast::types::{ColorType, EnumToken, WalkerOptionEnum};
+use crate::ast::types::{ColorType, EnumAstNodeStatus, EnumToken, WalkerOptionEnum};
 use crate::ast::walk::{ValueWalker, WalkerValueOptions, WalkerValueResult};
 use crate::parser::utils::angle::to_degrees;
 use crate::parser::utils::text::{equals_ignore_case, lowercase};
 use crate::syntax::color::utils::colorspace::get_color_space;
 use crate::syntax::color::utils::components::get_color_components;
 use crate::syntax::color::utils::distance::is_ok_lab_close;
+use crate::syntax::color::utils::validate::{
+    check_color_arguments, check_color_mix_item, has_checked_arguments, has_wild_card, invalid_color, ColorStatus,
+};
 use crate::syntax::constants::{
-    anglePrecision, colorPrecision, color_name_to_hex, epsilon, non_standard_colors, validation_units, COLORS_FUNC,
+    anglePrecision, colorPrecision, color_name_to_hex, epsilon, is_substitution_type, non_standard_colors, validation_units, COLORS_FUNC,
     COLOR_FUNC_COLOR_SPACE, DEPRECATED_SYSTEM_COLORS, SYSTEM_COLORS,
 };
 use crate::types::ErrorDescription;
@@ -431,12 +434,177 @@ fn push_error(errors: &mut Option<&mut Vec<ErrorDescription>>, message: String, 
     }
 }
 
-/// is a color
-pub fn is_color(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorDescription>>) -> bool {
+/// true if the token is a valid color that can be converted by `convert_color()`. a color that is valid but cannot be
+/// converted (`rgb(var(--a) 0 0)`, `rgb(from currentcolor r g b)`) is not a color for this function, see
+/// [`is_valid_color`] and [`get_color_status`]
+pub fn is_color(arena: &AstArena, token: u32, errors: Option<&mut Vec<ErrorDescription>>) -> bool {
+    get_color_status(arena, token, errors, false) == ColorStatus::Convertible
+}
+
+/// true if the token is a valid color, whether it can be converted or not: `rgb(var(--a) 0 0)`, `rgb(from currentcolor
+/// r g b)`, see [`get_color_status`]
+pub fn is_valid_color(arena: &AstArena, token: u32, errors: Option<&mut Vec<ErrorDescription>>) -> bool {
+    get_color_status(arena, token, errors, false) >= ColorStatus::Valid
+}
+
+/// validate a color:
+/// - `ColorStatus::Invalid`: the arguments of the color are invalid (see `check_color_arguments()`): the color is marked
+///   with the flag `EnumAstNodeStatus::ValidationFailed`, the declaration that contains it is invalid
+/// - `ColorStatus::NotColor`: the token is not a color
+/// - `ColorStatus::Valid`: the color is valid, it cannot be converted: it contains a wildcard function, or it is a
+///   relative color whose origin cannot be converted, see [`is_convertible`]
+/// - `ColorStatus::Convertible`: the color is valid, it can be converted by `convert_color()`
+///
+/// the arguments of a color are checked when it is parsed (`check_arguments`), the result is kept in the flag
+/// `EnumAstNodeStatus::ValidationFailed`: the colors created by the library (the result of a conversion) write the alpha
+/// after the channels without a `/`, their arguments are not checked
+pub fn get_color_status(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorDescription>>, check_arguments: bool) -> ColorStatus {
     let typ = arena.data_types.get(token);
-    if typ == EnumToken::WildCardFunctionTokenType {
+    // var(), env(), if(), attr(), --fn(): the value is substituted
+    if is_substitution_type(typ) {
+        return ColorStatus::Valid;
+    }
+    // the arguments of the color are invalid, see check_color_arguments()
+    if arena.flags.get(token) & EnumAstNodeStatus::ValidationFailed != 0 {
+        return ColorStatus::Invalid;
+    }
+    if check_arguments
+        && (typ == EnumToken::FunctionTokenType
+            || (typ == EnumToken::ColorTokenType
+                && !matches!(
+                    arena.color_type.get(token),
+                    ColorType::HEX | ColorType::LIT | ColorType::SYS | ColorType::DPSYS | ColorType::NON_STD
+                )))
+        && arena.string_value.get(token) != 0
+    {
+        let name = lowercase(&arena.resolve_string(arena.string_value.get(token))).into_owned();
+        // a color that contains an invalid color is invalid: `color-mix(in srgb, red, rgb(1 2))`
+        if arena.token_iter(token).any(|child| {
+            arena.data_types.get(child) == EnumToken::ColorTokenType && arena.flags.get(child) & EnumAstNodeStatus::ValidationFailed != 0
+        }) {
+            invalid_color(arena, token, format!("invalid color in {}()", name), errors);
+            return ColorStatus::Invalid;
+        }
+        // rgb(), rgba(), hsl(), hsla(), hwb(), lab(), lch(), oklab(), oklch(), device-cmyk() and color(): the commas,
+        // the number and the type of the arguments. `rgb()` has no argument
+        if has_checked_arguments(&name)
+            && !check_color_arguments(arena, token, &name, &|t| is_valid_color(arena, t, None), errors.as_deref_mut())
+        {
+            return ColorStatus::Invalid;
+        }
+        // the items of color-mix(): a color and an optional percentage
+        if name == "color-mix" && !check_color_mix_items(arena, token, errors.as_deref_mut()) {
+            return ColorStatus::Invalid;
+        }
+    }
+    if !is_color_syntax(arena, token, errors) {
+        return ColorStatus::NotColor;
+    }
+    if is_convertible(arena, token) {
+        ColorStatus::Convertible
+    } else {
+        ColorStatus::Valid
+    }
+}
+
+/// the tokens of a function, without whitespace and comments
+fn significant_children(arena: &AstArena, token: u32) -> Vec<u32> {
+    arena
+        .token_iter(token)
+        .filter(|&t| !matches!(arena.data_types.get(t), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType))
+        .collect()
+}
+
+/// true if the token is the identifier `name`, ignoring the case
+fn is_ident_named(arena: &AstArena, token: u32, name: &str) -> bool {
+    arena.data_types.get(token) == EnumToken::IdenTokenType && arena.string_equals_ignore_case(arena.string_value.get(token), name)
+}
+
+/// check the items of color-mix(), see `check_color_mix_item()`. the first item may be the interpolation method
+/// (`in srgb`), it is checked by [`is_color_syntax`]
+fn check_color_mix_items(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorDescription>>) -> bool {
+    let mut items: Vec<Vec<u32>> = vec![Vec::new()];
+    for t in arena.token_iter(token) {
+        match arena.data_types.get(t) {
+            EnumToken::CommaTokenType => items.push(Vec::new()),
+            EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType => {}
+            _ => items.last_mut().unwrap().push(t),
+        }
+    }
+    for (i, item) in items.iter().enumerate() {
+        if i == 0 && !item.is_empty() && is_ident_named(arena, item[0], "in") {
+            continue;
+        }
+        if !check_color_mix_item(arena, token, item, &|t| is_valid_color(arena, t, None), errors.as_deref_mut()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// true if a valid color can be converted by `convert_color()`. a color that contains a wildcard function
+/// (`rgb(var(--a) 0 0)`), a relative color whose origin cannot be converted (`rgb(from currentcolor r g b)`), a
+/// `color-mix()` whose colors cannot be converted or whose percentage precedes a color, a color in a custom color space
+/// (`color(--custom 1 2 3)`) cannot be converted
+fn is_convertible(arena: &AstArena, token: u32) -> bool {
+    let typ = arena.data_types.get(token);
+    // named colors, hex colors, system colors
+    if typ == EnumToken::IdenTokenType || (typ == EnumToken::ColorTokenType && arena.first_token.get(token) == 0) {
         return true;
     }
+    if typ != EnumToken::ColorTokenType || arena.color_type.get(token) == ColorType::CUSTOM_COLOR || has_wild_card(arena, token) {
+        return false;
+    }
+    let children = significant_children(arena, token);
+    let name = lowercase(&arena.resolve_string(arena.string_value.get(token))).into_owned();
+    // a custom color space: `color(from red --custom a b c d)`
+    if name == "color" && children.iter().any(|&child| arena.data_types.get(child) == EnumToken::DashedIdenTokenType) {
+        return false;
+    }
+    if name == "light-dark" {
+        return children
+            .iter()
+            .all(|&child| arena.data_types.get(child) == EnumToken::CommaTokenType || is_color(arena, child, None));
+    }
+    // rgb(from <color> r g b): the origin is a color that can be converted
+    if children.len() > 1 && is_ident_named(arena, children[0], "from") {
+        return is_convertible_color_argument(arena, children[1]);
+    }
+    // the items of color-mix() are a color and an optional percentage that follows it (see color_mix()):
+    // `color-mix(in srgb, 10% red, blue)` cannot be converted
+    if name == "color-mix" {
+        for item in children.split(|&t| arena.data_types.get(t) == EnumToken::CommaTokenType) {
+            // the interpolation method
+            if !(!item.is_empty() && is_ident_named(arena, item[0], "in"))
+                && !(!item.is_empty()
+                    && item.len() <= 2
+                    && is_convertible_color_argument(arena, item[0])
+                    && (item.len() == 1
+                        || arena.data_types.get(item[1]) == EnumToken::PercentageTokenType
+                        || (arena.data_types.get(item[1]) == EnumToken::NumberTokenType && arena.numeric_value.get(item[1]) == 0.0)))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// true if a color that is the argument of another color can be converted: the origin of a relative color, a color of
+/// `color-mix()`. `currentcolor` and the system colors cannot be converted
+fn is_convertible_color_argument(arena: &AstArena, token: u32) -> bool {
+    arena.data_types.get(token) == EnumToken::ColorTokenType
+        && !matches!(
+            arena.color_type.get(token),
+            ColorType::SYS | ColorType::DPSYS | ColorType::NON_STD | ColorType::CUSTOM_COLOR
+        )
+        && !arena.string_equals_ignore_case(arena.string_value.get(token), "currentcolor")
+        && is_color(arena, token, None)
+}
+
+/// the syntax of a color, see [`get_color_status`]
+fn is_color_syntax(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorDescription>>) -> bool {
+    let typ = arena.data_types.get(token);
     if typ == EnumToken::ColorTokenType && arena.color_type.get(token) != ColorType::NONE && arena.first_token.get(token) == 0 {
         return true;
     }
@@ -457,18 +625,23 @@ pub fn is_color(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorD
                     EnumToken::FunctionTokenType,
                     EnumToken::PercentageTokenType,
                     EnumToken::WildCardFunctionTokenType,
+                    EnumToken::AttrFunctionTokenType,
+                    EnumToken::CustomFunctionTokenType,
                 ],
             );
             if children.len() != 2 {
                 push_error(&mut errors, "light-dark function must have 2 arguments".into(), token);
                 return false;
             }
-            if is_color(arena, children[0], None) && is_color(arena, children[1], None) {
-                return true;
-            }
+            // the arguments are colors: `light-dark(red, none)` is not a color, `none` is not a color channel
+            return is_valid_color(arena, children[0], None) && is_valid_color(arena, children[1], None);
         }
         if let Some(components) = get_color_components(arena, token) {
-            if let Some(color_space) = get_color_space(arena, token) {
+            // the channel keywords of a custom color space are the components of its color profile:
+            // `@color-profile --custom { components: a b c d }`, `color(from red --custom a b c d)`
+            if let Some(color_space) = get_color_space(arena, token)
+                .filter(|_| !components.iter().any(|&c| arena.data_types.get(c) == EnumToken::DashedIdenTokenType))
+            {
                 for &value in &components {
                     if arena.data_types.get(value) == EnumToken::IdenTokenType {
                         let val = arena.resolve_string(arena.string_value.get(value)).to_lowercase();
@@ -499,7 +672,7 @@ pub fn is_color(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorD
             &tokens,
             WalkerValueOptions {
                 fn_: Some(Box::new(|arena, value, _| {
-                    if arena.data_types.get(value) == EnumToken::WildCardFunctionTokenType {
+                    if is_substitution_type(arena.data_types.get(value)) {
                         WalkerValueResult::Option(WalkerOptionEnum::Ignore | WalkerOptionEnum::IgnoreChildren)
                     } else {
                         WalkerValueResult::None
@@ -582,8 +755,11 @@ pub fn is_color(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorD
                             | EnumToken::FunctionTokenType
                             | EnumToken::MathFunctionTokenType
                             | EnumToken::PercentageTokenType
-                    ) || is_color(arena, child, None)
-                        || (child_type == EnumToken::IdenTokenType && arena.string_equals_ignore_case(arena.string_value.get(child), "none"))
+                    ) || is_valid_color(arena, child, None)
+                        // the channel keywords of a relative color in a custom color space are the components of its
+                        // color profile
+                        || (child_type == EnumToken::IdenTokenType
+                            && (is_relative || arena.string_equals_ignore_case(arena.string_value.get(child), "none")))
                     {
                         continue;
                     }
@@ -645,6 +821,10 @@ pub fn is_color(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorD
 
 /// parse a color token: set the color type of identifiers and color functions
 pub fn parse_color(arena: &AstArena, token: u32) -> u32 {
+    // the arguments of the color are invalid (see is_color()): `rgb(300 0 0 / 2 3)`
+    if arena.flags.get(token) & EnumAstNodeStatus::ValidationFailed != 0 {
+        return token;
+    }
     let typ = arena.data_types.get(token);
     if typ == EnumToken::IdenTokenType {
         let val = arena.resolve_string(arena.string_value.get(token)).to_lowercase();

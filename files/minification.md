@@ -732,6 +732,7 @@ Below is the list of computed shorthands properties. Minification is fully suppo
 
 - [x] all
 - [x] animation
+- [ ] animation-range
 - [x] background
 - [x] border
 - [x] border-block
@@ -742,7 +743,7 @@ Below is the list of computed shorthands properties. Minification is fully suppo
 - [x] boder-block-color
 - [x] border-bottom
 - [x] border-color
-- [ ] border-image
+- [x] border-image
 - [x] border-inline
 - [x] border-inline-end
 - [x] border-inline-start
@@ -758,7 +759,7 @@ Below is the list of computed shorthands properties. Minification is fully suppo
 - [x] column-rule
 - [x] columns
 - [x] container
-- [ ] contain-intrinsic-size
+- [x] contain-intrinsic-size
 - [x] flex
 - [x] flex-flow
 - [x] font
@@ -777,8 +778,8 @@ Below is the list of computed shorthands properties. Minification is fully suppo
 - [x] margin
 - [x] margin-block
 - [x] margin-inline
-- [ ] mask
-- [ ] mask-border
+- [x] mask
+- [x] mask-border
 - [ ] offset
 - [x] outline
 - [x] overflow
@@ -800,11 +801,11 @@ Below is the list of computed shorthands properties. Minification is fully suppo
 - [ ] text-box
 - [x] text-decoration
 - [x] text-emphasis
+- [ ] text-wrap
 - [x] transition
-- [ ] view-timeline
-- [ ] -webkit-text-stroke
-- [ ] -webkit-border-before
-- [ ] -webkit-mask-box-image
+- [x] view-timeline
+- [x] -webkit-text-stroke
+- [x] -webkit-border-before
 
 ### UTF-8 escape sequence
 

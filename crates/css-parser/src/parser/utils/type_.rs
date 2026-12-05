@@ -1,7 +1,7 @@
 //! Port of `src/parser/utils/type.ts` (`type` is a rust keyword: the module is `type_`).
 
 use crate::ast::arena::AstArena;
-use crate::ast::types::EnumToken;
+use crate::ast::types::{ColorType, EnumToken};
 use crate::syntax::constants::is_function_type;
 use crate::syntax::syntax::is_color;
 
@@ -46,7 +46,11 @@ fn config_types(properties: &serde_json::Value) -> std::rc::Rc<[u8]> {
 
 /// check if a token matches a shorthand property type (`PropertyMapType`: `keywords`, `types`)
 pub fn match_type(arena: &AstArena, val: u32, properties: &serde_json::Value) -> bool {
-    let typ = arena.data_types.get(val);
+    let mut typ = arena.data_types.get(val);
+    // `light-dark()` whose arguments are not colors is an image: `light-dark(url(a.png), url(b.png))`
+    if typ == EnumToken::ColorTokenType && arena.color_type.get(val) == ColorType::LIGHT_DARK && !crate::syntax::syntax::is_valid_color(arena, val, None) {
+        typ = EnumToken::ImageFunctionTokenType;
+    }
     let types = config_types(properties);
     let keyword = typ == EnumToken::IdenTokenType
         && properties["keywords"]

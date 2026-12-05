@@ -35,6 +35,11 @@ fn color_space_name(to: u8) -> String {
 
 /// convert a color to another color space. `None`: not converted
 pub fn convert_color(arena: &AstArena, token: u32, to: u8) -> Option<u32> {
+    // the color is invalid (`rgb(300 0 0 / 2 3)`), or it cannot be converted (`rgb(var(--a) 0 0)`, `rgb(from
+    // currentcolor r g b)`), see is_color()
+    if !crate::syntax::syntax::is_color(arena, token, None) {
+        return None;
+    }
     let mut token = token;
     let s = |t: u32| arena.resolve_string(arena.string_value.get(t)).to_string();
     let kin = arena.color_type.get(token);

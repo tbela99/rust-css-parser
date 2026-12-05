@@ -9,7 +9,11 @@ use crate::ast::types::{EnumAstNodeStatus, EnumToken};
 use crate::ast::walk::{ValueWalker, WalkerValueOptions};
 use crate::options::{ConvertColor, ParserOptions};
 use crate::printer::render::render_value;
+use crate::syntax::color::utils::validate::ColorStatus;
 use crate::syntax::constants::MATH_FUNCS;
+use crate::syntax::syntax::get_color_status;
+use crate::types::ErrorDescription;
+use crate::validation::match_::token_location;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -37,7 +41,9 @@ fn inline_expression(arena: &AstArena, token: u32) -> Vec<u32> {
     vec![arena.create_list(EnumToken::ParensTokenType, Some(&chi))]
 }
 
-fn replace(arena: &AstArena, node: u32, variable_scope: &VariableScope) {
+/// replace the variables of a declaration with their values. returns true if a variable is replaced
+fn replace(arena: &AstArena, node: u32, variable_scope: &VariableScope) -> bool {
+    let mut replaced = false;
     let mut walker = ValueWalker::of_node(arena, node, WalkerValueOptions::default(), false);
     while let Some(value) = walker.next(arena) {
         // the parent of a detached token is the declaration
@@ -63,11 +69,42 @@ fn replace(arena: &AstArena, node: u32, variable_scope: &VariableScope) {
                         let tokens: Vec<u32> = arena.tokens(declaration).into_iter().map(|t| arena.clone_node_deep(t, true, None)).collect();
                         drop(scope);
                         arena.replace_token(value, &tokens);
+                        replaced = true;
                     }
                 }
             }
         }
     }
+    replaced
+}
+
+/// check the colors of a declaration whose variables are replaced: the number of their arguments may have changed,
+/// their commas may come from a variable (see `EnumAstNodeStatus::ModernColorSyntax`). `rgba(var(--rgb) .03)` is
+/// `rgba(0, 0, 0 .03)` with `--rgb: 0, 0, 0`: the color is invalid. returns true if a color is invalid
+fn has_invalid_color(arena: &AstArena, node: u32, mut errors: Option<&mut Vec<ErrorDescription>>, options: &ParserOptions) -> bool {
+    let mut colors: Vec<u32> = Vec::new();
+    let mut walker = ValueWalker::of_node(arena, node, WalkerValueOptions::default(), false);
+    while let Some(value) = walker.next(arena) {
+        if arena.data_types.get(value) == EnumToken::ColorTokenType && arena.first_token.get(value) != 0 {
+            colors.push(value);
+        }
+    }
+    let mut invalid = false;
+    // a color is checked after the colors it contains: `color-mix(in srgb, red, rgb(var(--a) 0 / .5))`
+    for &color in colors.iter().rev() {
+        let mut color_errors: Vec<ErrorDescription> = Vec::new();
+        // a color may be invalid before the variables are inlined: the value of a variable is a custom property
+        if get_color_status(arena, color, Some(&mut color_errors), true) == ColorStatus::Invalid {
+            invalid = true;
+            if let Some(errors) = errors.as_deref_mut() {
+                let message = color_errors.last().map_or_else(|| "invalid color".to_string(), |e| e.message.clone());
+                let mut error = ErrorDescription::drop(message).with_node(color);
+                error.location = token_location(arena, node, options);
+                errors.push(error);
+            }
+        }
+    }
+    invalid
 }
 
 pub struct InlineCssVariablesFeature;
@@ -108,6 +145,7 @@ impl MinifyFeature for InlineCssVariablesFeature {
         };
         let mut node = arena.first_child.get(ast);
         while node != 0 {
+            let next = arena.next_sibling.get(node);
             if arena.data_types.get(node) == EnumToken::DeclarationNodeType {
                 if arena.string_starts_with(arena.name.get(node), "--") {
                     // css variable: the last declaration wins
@@ -126,14 +164,17 @@ impl MinifyFeature for InlineCssVariablesFeature {
                             break;
                         }
                     }
-                    if recursive {
-                        replace(arena, node, &variable_scope);
+                    // a custom property is any value: its invalid colors are not converted, it is kept
+                    if recursive && replace(arena, node, &variable_scope) {
+                        has_invalid_color(arena, node, None, _options);
                     }
-                } else {
-                    replace(arena, node, &variable_scope);
+                } else if replace(arena, node, &variable_scope) && has_invalid_color(arena, node, context.errors.as_mut(), _options) {
+                    // a declaration that contains an invalid color is invalid
+                    arena.flags.set(node, arena.flags.get(node) | EnumAstNodeStatus::Invalid);
+                    arena.detach(node);
                 }
             }
-            node = arena.next_sibling.get(node);
+            node = next;
         }
         FeatureResult::None
     }

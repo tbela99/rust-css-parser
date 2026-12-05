@@ -39,6 +39,10 @@ pub struct MinifyContext {
     pub data: HashMap<&'static str, Box<dyn Any>>,
     /// merge only (see `merge_rules()`): the style rules are merged, the other nodes are only visited
     pub merge_only: bool,
+    /// the errors reported by the features (`context.errors`): the colors that are invalid after the variables are
+    /// inlined. `None` when the caller does not collect the errors. they are moved to the errors of [`minify_with`]
+    /// after the features run
+    pub errors: Option<Vec<ErrorDescription>>,
 }
 
 impl MinifyContext {
@@ -122,6 +126,10 @@ pub fn minify_with(
             postprocess = true;
         }
     }
+    // the features report their errors: the colors that are invalid after the variables are inlined
+    if errors.is_some() && context.errors.is_none() {
+        context.errors = Some(Vec::new());
+    }
     let run_features = |mode: u32, context: &mut MinifyContext| {
         // breadth first traversal
         let mut queue: Vec<u32> = vec![ast];
@@ -172,12 +180,20 @@ pub fn minify_with(
             }
         }
     };
+    // the errors reported by the features
+    let collect = |context: &mut MinifyContext, errors: &mut Option<&mut Vec<ErrorDescription>>| {
+        if let (Some(errors), Some(reported)) = (errors.as_deref_mut(), context.errors.as_mut()) {
+            errors.append(reported);
+        }
+    };
     if preprocess {
         run_features(FeatureWalkMode::Pre, context);
+        collect(context, &mut errors);
     }
     do_minify(arena, ast, &options2, recursive, errors.as_deref_mut(), nesting_content, context);
     if postprocess {
         run_features(FeatureWalkMode::Post, context);
+        collect(context, &mut errors);
     }
     ast
 }

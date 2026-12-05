@@ -2,6 +2,7 @@
 
 use super::map::PropertyMap;
 use super::set::PropertySet;
+use super::shorthands::model_for;
 use super::{flatten, has_key, DeclEntry, JsMap};
 use crate::ast::arena::{AstArena, TokenValue};
 use crate::ast::cache::StructuralMemo;
@@ -37,6 +38,11 @@ impl Default for DeclarationMemo {
 }
 
 impl DeclarationMemo {
+    /// tokens of a value, parsed once: the tokens are shared, they are cloned when they are attached
+    pub fn template(&mut self, arena: &AstArena, value: &str) -> Vec<u32> {
+        self.parsed.entry(value.to_string()).or_insert_with(|| parse_string(arena, value)).clone()
+    }
+
     /// tokens of a value: the value is parsed once, the tokens are cloned
     pub fn parse(&mut self, arena: &AstArena, value: &str) -> Vec<u32> {
         let template = self.parsed.entry(value.to_string()).or_insert_with(|| parse_string(arena, value));
@@ -56,12 +62,12 @@ impl DeclarationMemo {
     }
 }
 
-/// true if the value of a declaration contains var(), env() or if()
+/// true if the value of a declaration contains var(), env(), if() or attr()
 fn has_wild_card_function(arena: &AstArena, declaration: u32) -> bool {
     arena
         .tokens(declaration)
         .iter()
-        .any(|&t| matches!(arena.data_types.get(t), EnumToken::WildCardFunctionTokenType | EnumToken::WildCardFunctionTokenDefType))
+        .any(|&t| crate::syntax::constants::is_wild_card_type(arena.data_types.get(t)))
 }
 
 /// CSS-wide keywords
@@ -120,6 +126,8 @@ pub struct PropertyList<'o> {
     generations: HashMap<&'static str, usize>,
     /// a group of `!important` declarations is created
     has_important: bool,
+    /// the groups whose shorthand resets a property set by a declaration, see [`PropertyMap::reset`]
+    resets: Option<HashSet<&'static str>>,
     /// the groups whose properties are set by an `!important` declaration, see [`PropertyMap::exact`]
     exact: HashSet<&'static str>,
     /// the positions of the closed groups and of the declarations that are not merged, by group key: they are
@@ -153,6 +161,7 @@ impl<'o> PropertyList<'o> {
             descriptors,
             generations: HashMap::default(),
             has_important: false,
+            resets: None,
             exact: HashSet::default(),
             previous: HashMap::default(),
             style_declarations,
@@ -271,6 +280,7 @@ impl<'o> PropertyList<'o> {
         // the declarations that precede it. `border-block-end-color: red; border: 0; border-block-end-width: 1px`
         if let Some(groups) = index.closed_by.get(&*lowercase(&name)) {
             for &group in groups {
+                self.resets.get_or_insert_with(HashSet::default).insert(group);
                 self.close(group);
                 if self.has_important {
                     self.close(important_key(group));
@@ -401,7 +411,17 @@ impl<'o> PropertyList<'o> {
             }
             if short_hand_type == "map" {
                 if !self.declarations.has(&key) {
-                    let map = PropertyMap::new(ConfigIndex::get(&index.map, group), Some(self.memo.clone()));
+                    let definition = ConfigIndex::get(&index.map, group);
+                    // the shorthands whose values are lists or positional are computed with their grammar, see ModelMap
+                    let mut map = match model_for(group) {
+                        None => PropertyMap::new(definition, Some(self.memo.clone())),
+                        Some(model) => PropertyMap::with_model(definition, Some(self.memo.clone()), model),
+                    };
+                    // a declaration that precedes the group sets a property that the shorthand resets: `font-kerning:
+                    // none; font-size: 12px; font-family: serif` is not `font-kerning: none; font: 12px serif`
+                    if map.model.is_some() && self.resets.as_ref().is_some_and(|r| r.contains(group)) {
+                        map.reset = true;
+                    }
                     self.declarations.set(key.clone(), DeclEntry::Map(Rc::new(RefCell::new(map))));
                 }
                 if let Some(DeclEntry::Map(target)) = self.declarations.get(&key).cloned() {
@@ -513,6 +533,14 @@ impl<'o> PropertyList<'o> {
                         _ => TokenValue::None,
                     };
                     arena.reset_token(val, typ, value, None);
+                }
+            } else if arena.data_types.get(val) == EnumToken::LengthTokenType {
+                // a length whose unit has the meaning of another type: `stroke-width: 2px` is `stroke-width: 2`
+                if let Some(units) = mapping.get("units").filter(|u| !u.is_null()) {
+                    let unit = arena.resolve_string(arena.unit.get(val)).to_lowercase();
+                    if let Some(typ) = units.get(&unit).filter(|u| !u.is_null()).and_then(|u| u.get("typ")).and_then(|t| t.as_str()).and_then(EnumToken::value) {
+                        arena.reset_token(val, typ, TokenValue::Num(arena.numeric_value.get(val)), None);
+                    }
                 }
             }
         }

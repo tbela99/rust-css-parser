@@ -72,7 +72,7 @@ pub fn url_token_matcher(value: &str) -> bool {
 }
 
 /// `tokensfuncDefMap`: function definition token type -> function token type
-pub const TOKENS_FUNC_DEF_MAP: [(u8, u8); 16] = [
+pub const TOKENS_FUNC_DEF_MAP: [(u8, u8); 17] = [
     (EnumToken::FunctionTokenDefType, EnumToken::FunctionTokenType),
     (EnumToken::ColorFunctionTokenDefType, EnumToken::ColorTokenType),
     (EnumToken::UrlFunctionTokenDefType, EnumToken::UrlFunctionTokenType),
@@ -81,6 +81,7 @@ pub const TOKENS_FUNC_DEF_MAP: [(u8, u8); 16] = [
     (EnumToken::TimingFunctionTokenDefType, EnumToken::TimingFunctionTokenType),
     (EnumToken::CustomFunctionTokenDefType, EnumToken::CustomFunctionTokenType),
     (EnumToken::WildCardFunctionTokenDefType, EnumToken::WildCardFunctionTokenType),
+    (EnumToken::AttrFunctionTokenDefType, EnumToken::AttrFunctionTokenType),
     (EnumToken::TimelineFunctionTokenDefType, EnumToken::TimelineFunctionTokenType),
     (EnumToken::GridTemplateFuncTokenDefType, EnumToken::GridTemplateFuncTokenType),
     (EnumToken::SupportsFunctionTokenDefType, EnumToken::SupportsFunctionTokenType),
@@ -145,6 +146,28 @@ pub fn color_range(space: &str, component: &str) -> Option<[f64; 2]> {
 
 pub const PSEUDO_ELEMENTS: [&str; 8] = [":before", ":after", ":first-line", ":first-letter", "::before", "::after", "::first-line", "::first-letter"];
 pub const WILD_CARD_FUNCS: [&str; 3] = ["var", "env", "if"];
+/// `attrFuncs`: the functions of the token type `EnumToken::AttrFunctionTokenType`
+pub const ATTR_FUNCS: [&str; 1] = ["attr"];
+
+/// `isWildCardType`: true if the token type is a wildcard function, substituted by any value: `var()`, `env()`, `if()`
+/// and `attr()`
+#[inline]
+pub fn is_wild_card_type(typ: u8) -> bool {
+    matches!(
+        typ,
+        EnumToken::WildCardFunctionTokenType
+            | EnumToken::WildCardFunctionTokenDefType
+            | EnumToken::AttrFunctionTokenType
+            | EnumToken::AttrFunctionTokenDefType
+    )
+}
+
+/// `isSubstitutionType`: true if the token type is a function that may be substituted by any value: a wildcard
+/// function (see [`is_wild_card_type`]) or a custom function call (`--fn()`)
+#[inline]
+pub fn is_substitution_type(typ: u8) -> bool {
+    is_wild_card_type(typ) || typ == EnumToken::CustomFunctionTokenType || typ == EnumToken::CustomFunctionTokenDefType
+}
 pub const MATH_FUNCS: [&str; 26] = ["minmax", "repeat", "fit-content", "calc", "clamp", "min", "max", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "tan", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign", "anchor"];
 pub const MEDIA_TYPES: [&str; 11] = ["all", "print", "screen", "aural", "braille", "embossed", "handheld", "projection", "tty", "tv", "speech"];
 pub const URL_FUNC: [&str; 1] = ["url"];
@@ -373,7 +396,6 @@ pub fn trim_token_space(typ: u8) -> bool {
             | EnumToken::ColonTokenType
             | EnumToken::CommaTokenType
             | EnumToken::SemiColonTokenType
-            | EnumToken::DashedIdenTokenType
             | EnumToken::DeclarationNodeType
             | EnumToken::SupportsQueryConditionTokenType
             | EnumToken::SupportsQueryUnaryConditionTokenType

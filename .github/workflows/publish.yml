@@ -107,9 +107,6 @@ jobs:
         run: npm install --include=dev
       - name: Build
         run: npm run build
-      # the musl package without the addon (its addon is built on a musl system, see the napi-musl job of ci.yml)
-      - name: Build the musl package
-        run: sh build-bindings.sh napi-musl-package
       # the packages as they are published: dist/ (without the N-API addon), rust/, the license
       - name: Upload the packages
         uses: actions/upload-artifact@v7
@@ -121,14 +118,38 @@ jobs:
             !extensions/css-parser-napi/dist/*.node
             extensions/css-parser-napi/rust/
             extensions/css-parser-napi/LICENSE.md
-            extensions/css-parser-napi-musl/dist/
-            extensions/css-parser-napi-musl/rust/
-            extensions/css-parser-napi-musl/LICENSE.md
             extensions/css-parser-wasm/dist/
             extensions/css-parser-wasm/LICENSE.md
 
+  # the musl package, built in Alpine Linux (musl libc): the javascript modules and the rust sources, without the addon
+  # (the install script of the package builds it on the client machine, see the napi-musl job of ci.yml)
+  build-musl:
+    needs: [ version, ci ]
+    runs-on: ubuntu-latest
+    container: node:26-alpine
+    steps:
+      # bash: the default shell of the steps of a container that has it
+      - name: Install the system packages
+        run: apk add --no-cache bash git
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+      - name: Build the musl package
+        run: sh build-bindings.sh napi-musl-package
+      # the root of the artifact is extensions/css-parser-napi-musl/
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: packages-musl
+          include-hidden-files: true
+          path: |
+            extensions/css-parser-napi-musl/dist/
+            !extensions/css-parser-napi-musl/dist/*.node
+            extensions/css-parser-napi-musl/rust/
+            extensions/css-parser-napi-musl/LICENSE.md
+
   npm:
-    needs: [ version, build ]
+    needs: [ version, build, build-musl ]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -139,10 +160,16 @@ jobs:
         include:
           - extension: css-parser-napi
             publish: ${{ needs.version.outputs.npm-napi }}
+            artifact: packages
+            artifact-path: extensions
           - extension: css-parser-napi-musl
             publish: ${{ needs.version.outputs.npm-napi-musl }}
+            artifact: packages-musl
+            artifact-path: extensions/css-parser-napi-musl
           - extension: css-parser-wasm
             publish: ${{ needs.version.outputs.npm-wasm }}
+            artifact: packages
+            artifact-path: extensions
     steps:
       - uses: actions/checkout@v7
         if: matrix.publish == 'true'
@@ -157,8 +184,8 @@ jobs:
       - uses: actions/download-artifact@v8
         if: matrix.publish == 'true'
         with:
-          name: packages
-          path: extensions
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact-path }}
       # the package was built and tested by the previous jobs: its scripts are not run. a version that is already
       # published is skipped
       - name: Publish
@@ -169,7 +196,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   jsr:
-    needs: [ version, build ]
+    needs: [ version, build, build-musl ]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -180,10 +207,16 @@ jobs:
         include:
           - extension: css-parser-napi
             publish: ${{ needs.version.outputs.jsr-napi }}
+            artifact: packages
+            artifact-path: extensions
           - extension: css-parser-napi-musl
             publish: ${{ needs.version.outputs.jsr-napi-musl }}
+            artifact: packages-musl
+            artifact-path: extensions/css-parser-napi-musl
           - extension: css-parser-wasm
             publish: ${{ needs.version.outputs.jsr-wasm }}
+            artifact: packages
+            artifact-path: extensions
     steps:
       - uses: actions/checkout@v7
         if: matrix.publish == 'true'
@@ -197,8 +230,8 @@ jobs:
       - uses: actions/download-artifact@v8
         if: matrix.publish == 'true'
         with:
-          name: packages
-          path: extensions
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact-path }}
       # a version that is already published is skipped
       - name: Publish
         if: matrix.publish == 'true'

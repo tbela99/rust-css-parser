@@ -582,7 +582,7 @@ impl<'a> Matcher<'a> {
     /// see `is_in_range()`
     fn in_range(&self, token: u32, min: f64, max: f64, unit: Option<&str>) -> bool {
         let t = self.arena.data_types.get(token);
-        if matches!(t, EnumToken::MathFunctionTokenType | EnumToken::MathFunctionTokenDefType | EnumToken::WildCardFunctionTokenType | EnumToken::WildCardFunctionTokenDefType) {
+        if matches!(t, EnumToken::MathFunctionTokenType | EnumToken::MathFunctionTokenDefType) || crate::syntax::constants::is_wild_card_type(t) {
             return true;
         }
         let value = self.arena.numeric_value.get(token);

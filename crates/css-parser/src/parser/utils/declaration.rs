@@ -10,7 +10,8 @@ use crate::syntax::constants::{
     color_name_to_hex, is_function_def_type, non_standard_colors, tokens_func_def_map, tokens_map, trim_token_space,
     DEPRECATED_SYSTEM_COLORS, SYSTEM_COLORS,
 };
-use crate::syntax::syntax::{is_color, is_color_name, is_white_space, parse_color, renamed_standard_properties};
+use crate::syntax::color::utils::validate::ColorStatus;
+use crate::syntax::syntax::{get_color_status, is_color, is_color_name, is_valid_color, is_white_space, parse_color, renamed_standard_properties};
 use crate::types::ErrorDescription;
 use crate::validation::config::{get_parsed_syntax, get_syntax_rule};
 use crate::validation::match_::{match_declaration_syntax, token_location, trim_array, Syntax};
@@ -60,8 +61,13 @@ fn parse_grid_template(template: &str) -> String {
 /// parse the color of an identifier or a color token
 fn parse_color_token(arena: &AstArena, value: u32) {
     let t = arena.data_types.get(value);
-    if (t == EnumToken::IdenTokenType || t == EnumToken::ColorTokenType) && is_color(arena, value, None) {
+    if t == EnumToken::IdenTokenType && is_color(arena, value, None) {
         parse_color(arena, value);
+    } else if t == EnumToken::ColorTokenType {
+        // a valid color that cannot be converted is parsed: rgb(var(--a) 0 0)
+        if is_valid_color(arena, value, None) {
+            parse_color(arena, value);
+        }
     }
 }
 
@@ -96,6 +102,8 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
     let pn = parent_nam.as_deref();
     let mut syntax_rules: Option<Rc<Vec<Syntax>>> = None;
     let mut success = true;
+    // the value contains a color whose arguments are invalid: the declaration is invalid
+    let mut invalid_color = false;
     let mut has_important_flag = false;
     let validate = options.validation == Some(true);
     if let Some(renamed) = renamed_standard_properties(&nam) {
@@ -263,9 +271,27 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
                         let expression = build_expression(arena, &arena.tokens(func));
                         arena.set_token_list(func, &[expression]);
                     } else if t(func) == EnumToken::ColorTokenType {
-                        if is_color(arena, func, None) {
-                            parse_color(arena, func);
-                        } else {
+                        // the color type is set from the name of the function
+                        let unit = arena.unit.get(func);
+                        let mut color_errors: Vec<ErrorDescription> = Vec::new();
+                        // a valid color may not be converted: `rgb(var(--a) 0 0)`, `rgb(from currentcolor r g b)`
+                        let status = get_color_status(arena, func, Some(&mut color_errors), true);
+                        parse_color(arena, func);
+                        // the arguments of the color are invalid (see check_color_arguments()): `rgb(300 0 0 / 2 3)`.
+                        // the color is kept, it is not converted. the declaration is invalid, except a custom
+                        // property: its value is any value, it is validated where it is used
+                        if status == ColorStatus::Invalid {
+                            if t(name) != EnumToken::DashedIdenTokenType {
+                                invalid_color = true;
+                                let message = color_errors.last().map_or("invalid color", |e| e.message.as_str());
+                                errors.push(location_error(arena, message, func, options));
+                            }
+                        }
+                        // `light-dark()` is a color or an image, it is validated with its definition
+                        // (`light-dark() = <light-dark-color> | <light-dark-image>`): `light-dark(url(a.png), var(--a))`
+                        else if status == ColorStatus::NotColor && !(t(func) == EnumToken::ColorTokenType && arena.color_type.get(func) == ColorType::LIGHT_DARK) {
+                            arena.color_type.set(func, ColorType::NONE);
+                            arena.unit.set(func, unit);
                             success = false;
                             arena.data_types.set(func, EnumToken::FunctionTokenType);
                             errors.push(location_error(arena, "invalid color", func, options));
@@ -336,7 +362,8 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
         if let Some(&last) = tokens.last() {
             arena.span_location(name, name, last);
         }
-        let state = if has_important_flag { EnumAstNodeStatus::Unknown | EnumAstNodeStatus::ImportantDeclaration } else { EnumAstNodeStatus::Unknown };
+        let state = if invalid_color { EnumAstNodeStatus::Invalid } else { EnumAstNodeStatus::Unknown }
+            | if has_important_flag { EnumAstNodeStatus::ImportantDeclaration } else { 0 };
         return create_declaration_node(arena, name, &tokens, state, result_errors);
     }
     if equals_ignore_case("composes", &nam) {
@@ -372,7 +399,9 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
     if let Some(&last) = tokens.last() {
         arena.span_location(name, name, last);
     }
-    let mut state = if success {
+    let mut state = if invalid_color {
+        EnumAstNodeStatus::Invalid
+    } else if success {
         if has_result { EnumAstNodeStatus::Validated } else { EnumAstNodeStatus::Unvalidated }
     } else {
         EnumAstNodeStatus::ValidationFailed

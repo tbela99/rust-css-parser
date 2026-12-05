@@ -17,9 +17,10 @@ use crate::printer::sourcemap::SourceMap;
 use crate::printer::writer::{Writer, DEFAULT_CAPACITY};
 use crate::syntax::color::color::{convert_color, get_angle};
 use crate::syntax::color::hex::reduce_hex_value;
-use crate::syntax::constants::{anglePrecision, is_function_type, url_token_matcher, PSEUDO_ELEMENTS};
+use crate::syntax::color::utils::validate::{has_wild_card, is_invalid_color};
+use crate::syntax::constants::{anglePrecision, is_function_type, is_wild_card_type, url_token_matcher, PSEUDO_ELEMENTS};
 use crate::syntax::syntax::{
-    is_white_space, minify_number, minify_number_str, parse_color, reduce_color_stops, reduce_conic_color_stops,
+    is_color, is_white_space, minify_number, minify_number_str, parse_color, reduce_color_stops, reduce_conic_color_stops,
     reducegradient_background_position, to_precision_angle, to_precision_value,
 };
 use crate::types::{ErrorDescription, SourceLocation};
@@ -1189,7 +1190,7 @@ pub fn render_declaration_value(arena: &AstArena, node: u32, minify_values: bool
             check = false;
         } else if is_function_type(typ)
             && (typ != EnumToken::ColorTokenType || arena.first_token.get(token) != 0)
-            && typ != EnumToken::WildCardFunctionTokenType
+            && !is_wild_card_type(typ)
             && arena.next_sibling.get(token) != 0
             && t(arena.next_sibling.get(token)) == EnumToken::WhitespaceTokenType
         {
@@ -1227,6 +1228,16 @@ fn render_reduced(arena: &AstArena, first: u32, options: &RenderOptions, cache: 
 }
 
 /// render the tokens of a linked list
+/// `image(transparent)`, the value of `none` in `light-dark()` of images. the tokens are created when they are rendered,
+/// like the converted colors
+fn render_transparent_image(arena: &AstArena, options: &RenderOptions, cache: Option<&RenderCache>) -> String {
+    let image = arena.create_token(EnumToken::ImageFunctionTokenType, TokenValue::Str("image"), None);
+    let transparent = arena.create_token(EnumToken::ColorTokenType, TokenValue::Str("transparent"), None);
+    arena.color_type.set(transparent, ColorType::LIT);
+    arena.append_token(image, transparent);
+    render_value_with(arena, image, options, cache, None).into()
+}
+
 fn render_list(arena: &AstArena, first: u32, options: &RenderOptions, cache: Option<&RenderCache>, reducer: Option<&Reducer>) -> String {
     let mut result = String::new();
     let mut token = first;
@@ -1346,6 +1357,30 @@ fn convert_target(options: &RenderOptions) -> u8 {
     }
 }
 
+/// true if the arguments of a color that contains a wildcard function are known: they are not comma separated, or each
+/// comma separated value is a single token and the 3 channels and the alpha are present (a wildcard function may be
+/// replaced with several comma separated values). `rgba(var(--rgb), .5)` and `rgb(var(--a), 0, 0)` have unknown
+/// arguments
+fn has_known_arguments(arena: &AstArena, token: u32) -> bool {
+    let mut values = 1;
+    let mut tokens = 0;
+    let mut commas = 0;
+    for child in arena.token_iter(token) {
+        let typ = arena.data_types.get(child);
+        if typ == EnumToken::CommaTokenType {
+            if tokens != 1 {
+                return false;
+            }
+            commas += 1;
+            values += 1;
+            tokens = 0;
+        } else if typ != EnumToken::WhitespaceTokenType && typ != EnumToken::CommentTokenType {
+            tokens += 1;
+        }
+    }
+    commas == 0 || (tokens == 1 && values == 4)
+}
+
 /// render a color token
 fn render_color(arena: &AstArena, token: u32, options: &RenderOptions, cache: Option<&RenderCache>, reducer: Option<&Reducer>) -> String {
     let mut token = token;
@@ -1364,11 +1399,33 @@ fn render_color(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
     if arena.first_token.get(token) == 0 {
         return format!("{}({})", arena.resolve_string(arena.string_value.get(token)), render_reduced(arena, 0, options, cache, reducer));
     }
+    // the comma separated arguments of a color that contains a wildcard function are kept when the number of values
+    // of `var()` is not known: `rgba(var(--rgb), .5)` is not `rgb(var(--rgb) .5)`. `rgba(0, 0, 0, var(--a))` is
+    // `rgb(0 0 0/var(--a))`
+    let wild_card = has_wild_card(arena, token);
+    if wild_card && !has_known_arguments(arena, token) {
+        return format!(
+            "{}({})",
+            arena.resolve_string(arena.string_value.get(token)),
+            render_reduced(arena, arena.first_token.get(token), options, cache, reducer)
+        );
+    }
     let fn_name = arena.resolve_string(arena.string_value.get(token));
     let count = arena.token_count(token) as usize;
     let is_legacy = is_legacy_color_function(&fn_name);
     let has_alpha = is_alpha_color_function(&fn_name);
-    let use_alpha = (has_alpha && count == if is_legacy { 7 } else { 4 }) || (fn_name == "color" && count == 5);
+    // the alpha follows the last comma (`rgba(0, 0, 0, var(--a))` is `rgb(0 0 0/var(--a))`), the colors created by
+    // the library write the alpha after the channels, without a `/`. the number of values of a substitution function
+    // is not known: `rgb(var(--a) 0 0 0)` is not `rgb(var(--a) 0 0/0)`
+    let use_alpha = if wild_card {
+        has_alpha
+            && is_legacy
+            && count == 7
+            && arena.data_types.get(arena.first_token.get(token)) != EnumToken::CommaTokenType
+            && arena.find_token(token, |arena, t| arena.data_types.get(t) == EnumToken::CommaTokenType).is_some()
+    } else {
+        (has_alpha && count == if is_legacy { 7 } else { 4 }) || (fn_name == "color" && count == 5)
+    };
     let mut result = String::new();
     let t = |x: u32| arena.data_types.get(x);
     for (index, curr) in arena.token_iter(token).enumerate() {
@@ -1818,7 +1875,8 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
         | EnumToken::PseudoClassFunctionTokenDefType
         | EnumToken::GeneralEnclosedFunctionTokenDefType
         | EnumToken::CustomFunctionTokenDefType
-        | EnumToken::WildCardFunctionTokenDefType => format!("{}(", s(arena.string_value.get(token))),
+        | EnumToken::WildCardFunctionTokenDefType
+        | EnumToken::AttrFunctionTokenDefType => format!("{}(", s(arena.string_value.get(token))),
         EnumToken::ListToken => render_list(arena, arena.first_token.get(token), options, cache, None),
         EnumToken::BinaryExpressionTokenType => {
             let op = arena.numeric_value.get(token) as u8;
@@ -1870,15 +1928,63 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
         EnumToken::Div => "/".into(),
         EnumToken::WrappedValuesTokenType => format!("{{{}}}", render_list(arena, arena.first_token.get(token), options, cache, None)),
         EnumToken::ColorTokenType => {
+            // the arguments of the color do not match its syntax: it is rendered as written, it is not converted nor
+            // minified. `rgb(300 0 0 / 2 3)` is not `#12c0000`
+            if is_invalid_color(arena, token) {
+                return format!(
+                    "{}({})",
+                    s(arena.string_value.get(token)),
+                    render_reduced(arena, arena.first_token.get(token), options, cache, reducer)
+                );
+            }
             if arena.color_type.get(token) == ColorType::LIGHT_DARK
                 || (arena.first_token.get(token) != 0 && options.convert_color == Some(ConvertColor::Bool(false)) && arena.token_count(token) == 2)
             {
                 let mut result = String::new();
+                // the rendered arguments
+                let mut values: Vec<String> = Vec::new();
+                // the arguments can replace light-dark(), see below
+                let mut replaceable = true;
+                let minify_values = options.minify_values == Some(true);
                 for curr in arena.token_iter(token) {
                     if t(curr) == EnumToken::IdenTokenType {
                         parse_color(arena, curr);
                     }
-                    result.push_str(&render_value_with(arena, curr, options, cache, None));
+                    let value: String = render_value_with(arena, curr, options, cache, None).into();
+                    match t(curr) {
+                        EnumToken::CommaTokenType | EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType => {}
+                        EnumToken::ColorTokenType => {
+                            // a color, when the colors are converted. `light-dark()` of images is an image
+                            values.push(value.clone());
+                            replaceable &= if is_color(arena, curr, None) { options.convert_color != Some(ConvertColor::Bool(false)) } else { minify_values };
+                        }
+                        EnumToken::UrlFunctionTokenType
+                        | EnumToken::ImageFunctionTokenType
+                        | EnumToken::WildCardFunctionTokenType
+                        | EnumToken::AttrFunctionTokenType
+                        | EnumToken::CustomFunctionTokenType => {
+                            // an image or a generic value (`var()`, `env()`, `if()`, `attr()`, `--fn()`), when the
+                            // values are minified
+                            values.push(value.clone());
+                            replaceable &= minify_values;
+                        }
+                        // `none` is `image(transparent)`: `light-dark(none, none)` is `image(#0000)`
+                        EnumToken::IdenTokenType if minify_values && equals_ignore_case(&value, "none") => {
+                            values.push(render_transparent_image(arena, options, cache));
+                        }
+                        _ => {
+                            values.push(value.clone());
+                            replaceable = false;
+                        }
+                    }
+                    result.push_str(&value);
+                }
+                // the arguments of light-dark() resolve to the same value: light-dark() is its first argument.
+                // `light-dark(red, #f00)` is `red`, `light-dark(url(a.png), url('a.png'))` is `url(a.png)`,
+                // `light-dark(var(--a), var(--a))` is `var(--a)`. the values are not minified in the conditions of
+                // `@supports` and `supports()`: `light-dark()` is kept
+                if arena.color_type.get(token) == ColorType::LIGHT_DARK && replaceable && values.len() == 2 && values[0] == values[1] {
+                    return values.swap_remove(0);
                 }
                 return format!("{}({})", s(arena.string_value.get(token)), result);
             }
@@ -1899,7 +2005,8 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
         | EnumToken::TransformFunctionTokenType
         | EnumToken::GeneralEnclosedFunctionTokenType
         | EnumToken::CustomFunctionTokenType
-        | EnumToken::WildCardFunctionTokenType => {
+        | EnumToken::WildCardFunctionTokenType
+        | EnumToken::AttrFunctionTokenType => {
             if typ == EnumToken::UrlFunctionTokenType && minify_values {
                 if t(arena.first_token.get(token)) == EnumToken::BadUrlTokenType {
                     return "url()".into();
@@ -2256,7 +2363,7 @@ pub fn filter_values(arena: &AstArena, values: &mut Vec<u32>) {
             values.remove(i - 1);
         } else if is_function_type(t(values[i]))
             && (t(values[i]) != EnumToken::ColorTokenType || arena.first_token.get(values[i]) != 0)
-            && t(values[i]) != EnumToken::WildCardFunctionTokenType
+            && !is_wild_card_type(t(values[i]))
             && values.get(i + 1).is_some_and(|&n| t(n) == EnumToken::WhitespaceTokenType)
         {
             values.remove(i + 1);

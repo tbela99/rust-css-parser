@@ -84,6 +84,24 @@
         ]
     },
     {
+        "shorthand": "contain-intrinsic-size",
+        "properties": [
+            "contain-intrinsic-width",
+            "contain-intrinsic-height"
+        ],
+        "types": [
+            "Length"
+        ],
+        "multiple": false,
+        "separator": null,
+        "keywords": [
+            "none"
+        ],
+        "modifiers": [
+            "auto"
+        ]
+    },
+    {
         "shorthand": "margin-inline",
         "properties": [
             "margin-inline-start",

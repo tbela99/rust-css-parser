@@ -12,7 +12,7 @@ use crate::ast::types::{ColorType, EnumToken};
 use crate::options::ParserOptions;
 use crate::parser::utils::text::equals_ignore_case;
 use crate::syntax::constants::{is_function_def_type, mFGT, mFLT};
-use crate::syntax::syntax::is_color;
+use crate::syntax::syntax::is_valid_color;
 use crate::types::ErrorDescription;
 use std::cell::RefCell;
 use crate::utils::fx::{HashMap, HashSet};
@@ -346,13 +346,13 @@ pub fn match_property(arena: &AstArena, property: &Syntax, context: &Context, op
                 let mut new_range: Vec<u32> = range.iter().map(|&r| arena.clone_node_deep(r, true, None)).collect();
                 let parse_options = ParserOptions { parse_color: Some(true), ..Default::default() };
                 crate::parser::parse::parse_tokens(arena, &mut new_range, Some(&parse_options), Some(&mut errors));
-                let success = new_range.len() == 1 && is_color(arena, new_range[0], Some(&mut errors));
+                let success = new_range.len() == 1 && is_valid_color(arena, new_range[0], Some(&mut errors));
                 if success {
                     context.update(range.last().copied());
                 }
                 return ValidationMatch::new(success, true, context.peek(arena), Some(context.clone()), None, errors);
             }
-            success = token.is_some_and(|tk| is_color(arena, tk, Some(&mut errors)));
+            success = token.is_some_and(|tk| is_valid_color(arena, tk, Some(&mut errors)));
             if !success {
                 return ValidationMatch::new(false, false, token, Some(context.clone()), Some(property.clone()), errors);
             }

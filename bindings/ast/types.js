@@ -84,6 +84,8 @@ export const EnumAstNodeStatus = Object.freeze({
     "HasLocation": 262144,
     "Marked": 524288,
     "Matched": 1048576,
+    "LegacyColorSyntax": 2097152,
+    "ModernColorSyntax": 4194304,
     "1": "Validated",
     "2": "Invalid",
     "4": "Unvalidated",
@@ -100,6 +102,8 @@ export const EnumAstNodeStatus = Object.freeze({
     "262144": "HasLocation",
     "524288": "Marked",
     "1048576": "Matched",
+    "2097152": "LegacyColorSyntax",
+    "4194304": "ModernColorSyntax",
 });
 
 export const EnumToken = Object.freeze({
@@ -244,6 +248,8 @@ export const EnumToken = Object.freeze({
     "CssTypeTokenType": 139,
     "UserDefinedDimensionTokenType": 140,
     "UniCodeRange": 141,
+    "AttrFunctionTokenDefType": 142,
+    "AttrFunctionTokenType": 143,
     "Time": 26,
     "Iden": 8,
     "EOF": 49,
@@ -386,6 +392,8 @@ export const EnumToken = Object.freeze({
     "139": "CssTypeTokenType",
     "140": "UserDefinedDimensionTokenType",
     "141": "UniCodeRange",
+    "142": "AttrFunctionTokenDefType",
+    "143": "AttrFunctionTokenType",
     "26": "Time",
     "8": "Iden",
     "49": "EOF",

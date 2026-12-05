@@ -65,7 +65,9 @@ pub fn parse_relative_color_components(
     };
     let names: Vec<String> = names.chars().map(|c| c.to_string()).collect();
     let mut all_components: Vec<u32> = if a_exp == 0 { vec![r_exp, g_exp, b_exp] } else { vec![r_exp, g_exp, b_exp, a_exp] };
-    if let Some(components) = get_color_components(arena, original) {
+    // the channel keywords of a relative origin are the keywords of its own color space, they are checked when the
+    // origin is converted: `oklch(from rgb(from red r g b) l c h)`
+    if let Some(components) = if arena.string_equals(arena.unit.get(original), "rel") { None } else { get_color_components(arena, original) } {
         all_components.extend(components);
     }
     let valid_key = |val: &str| names.iter().any(|n| n == val);

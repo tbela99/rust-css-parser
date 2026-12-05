@@ -12,7 +12,7 @@ use crate::parser::utils::canonical::{canonical_end, canonical_start, register_c
 use crate::parser::utils::codes::{lower_ascii, CodeUnits};
 use crate::syntax::constants::{
     validation_units, COLORS_FUNC, CONTAINER_FUNC, GRID_TEMPLATE_FUNC, IMAGE_FUNC, MATH_FUNCS, PSEUDO_ELEMENTS, SUPPORT_FUNC,
-    TIMELINE_FUNC, TIMING_FUNC, TRANSFORM_FUNCTIONS, URL_FUNC, WHEN_ELSE_FUNC, WILD_CARD_FUNCS,
+    TIMELINE_FUNC, TIMING_FUNC, TRANSFORM_FUNCTIONS, URL_FUNC, WHEN_ELSE_FUNC, WILD_CARD_FUNCS, ATTR_FUNCS,
 };
 use crate::syntax::syntax::{
     is_digit, is_ident_codepoint, is_ident_start, is_letter, is_new_line, is_non_printable, is_white_space, ANGLE_UNITS,
@@ -245,6 +245,7 @@ fn build_tables() -> Tables {
     assign(&TRANSFORM_FUNCTIONS, EnumToken::TransformFunctionTokenDefType, "(", true, &mut definitions, &mut items);
     assign(&WHEN_ELSE_FUNC, EnumToken::WhenElseFunctionTokenDefType, "(", false, &mut definitions, &mut items);
     assign(&WILD_CARD_FUNCS, EnumToken::WildCardFunctionTokenDefType, "(", false, &mut definitions, &mut items);
+    assign(&ATTR_FUNCS, EnumToken::AttrFunctionTokenDefType, "(", false, &mut definitions, &mut items);
     let mut symbols = HashTable::new();
     for (key, typ) in definitions {
         symbols.set(&key, typ);
@@ -1203,7 +1204,8 @@ impl Tokenizer {
                 | EnumToken::TimingFunctionTokenDefType
                 | EnumToken::MathFunctionTokenDefType
                 | EnumToken::WhenElseFunctionTokenDefType
-                | EnumToken::WildCardFunctionTokenDefType => is_list = true,
+                | EnumToken::WildCardFunctionTokenDefType
+                | EnumToken::AttrFunctionTokenDefType => is_list = true,
                 EnumToken::FrequencyTokenType
                 | EnumToken::ResolutionTokenType
                 | EnumToken::LengthTokenType

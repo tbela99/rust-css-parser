@@ -18,6 +18,8 @@ pub mod EnumAstNodeStatus {
     pub const HasLocation: u32 = 262144;
     pub const Marked: u32 = 524288;
     pub const Matched: u32 = 1048576;
+    pub const LegacyColorSyntax: u32 = 2097152;
+    pub const ModernColorSyntax: u32 = 4194304;
 
     /// member name of a value (first declared member), like `EnumAstNodeStatus[value]` in TypeScript
     pub fn name(value: u32) -> Option<&'static str> {
@@ -38,6 +40,8 @@ pub mod EnumAstNodeStatus {
             262144 => Some("HasLocation"),
             524288 => Some("Marked"),
             1048576 => Some("Matched"),
+            2097152 => Some("LegacyColorSyntax"),
+            4194304 => Some("ModernColorSyntax"),
             _ => Option::None,
         }
     }
@@ -61,6 +65,8 @@ pub mod EnumAstNodeStatus {
             "HasLocation" => Some(262144),
             "Marked" => Some(524288),
             "Matched" => Some(1048576),
+            "LegacyColorSyntax" => Some(2097152),
+            "ModernColorSyntax" => Some(4194304),
             _ => Option::None,
         }
     }
@@ -208,6 +214,8 @@ pub mod EnumToken {
     pub const CssTypeTokenType: u8 = 139;
     pub const UserDefinedDimensionTokenType: u8 = 140;
     pub const UniCodeRange: u8 = 141;
+    pub const AttrFunctionTokenDefType: u8 = 142;
+    pub const AttrFunctionTokenType: u8 = 143;
     pub const Time: u8 = 26;
     pub const Iden: u8 = 8;
     pub const EOF: u8 = 49;
@@ -354,6 +362,8 @@ pub mod EnumToken {
             139 => Some("CssTypeTokenType"),
             140 => Some("UserDefinedDimensionTokenType"),
             141 => Some("UniCodeRange"),
+            142 => Some("AttrFunctionTokenDefType"),
+            143 => Some("AttrFunctionTokenType"),
             26 => Some("Time"),
             8 => Some("Iden"),
             49 => Some("EOF"),
@@ -528,6 +538,8 @@ pub mod EnumToken {
             "CssTypeTokenType" => Some(139),
             "UserDefinedDimensionTokenType" => Some(140),
             "UniCodeRange" => Some(141),
+            "AttrFunctionTokenDefType" => Some(142),
+            "AttrFunctionTokenType" => Some(143),
             "Time" => Some(26),
             "Iden" => Some(8),
             "EOF" => Some(49),

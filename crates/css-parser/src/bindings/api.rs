@@ -501,6 +501,17 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             let arena = arena_arg(a, 0)?;
             opt_id(crate::syntax::color::color::convert_color(&arena, id_arg(a, 1), arg(a, 2).u32() as u8))
         }
+        "isColor" | "isValidColor" => {
+            let arena = arena_arg(a, 0)?;
+            let mut errors = Vec::new();
+            let collect = arg(a, 2).truthy();
+            let result = if method == "isColor" {
+                crate::syntax::syntax::is_color(&arena, id_arg(a, 1), if collect { Some(&mut errors) } else { None })
+            } else {
+                crate::syntax::syntax::is_valid_color(&arena, id_arg(a, 1), if collect { Some(&mut errors) } else { None })
+            };
+            Val::object(vec![("result", Val::Bool(result)), ("errors", errors_val(&errors))])
+        }
         "isOkLabClose" => {
             let arena = arena_arg(a, 0)?;
             let threshold = if arg(a, 3).is_nullish() { crate::syntax::constants::colorDistancePrecision } else { arg(a, 3).num() };

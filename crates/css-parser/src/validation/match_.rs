@@ -176,30 +176,76 @@ pub fn get_mf_info(feature_name: &str) -> Option<&'static serde_json::Value> {
     get_syntax_config()["mediaFeatures"].get(feature_name.to_lowercase())
 }
 
+/// `MediaFeatureRange`: the range of the value of a numeric media feature, the bounds are included, see
+/// `ValidationMediaFeature.range`
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MediaFeatureRange {
+    /// the minimum value, included
+    pub min: Option<f64>,
+    /// the maximum value, included
+    pub max: Option<f64>,
+}
+
 /// result of [`is_mf_value`]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MFValue {
     pub valid: bool,
     pub success: bool,
     pub is_value_allowed: Option<bool>,
+    /// the range of the media feature, when the value is not in the range
+    pub range: Option<MediaFeatureRange>,
 }
 
-/// validate a media feature value
-pub fn is_mf_value(arena: &AstArena, feature_name: &str, tokens: &[u32], is_mf_range: bool) -> MFValue {
+/// the value of a number token
+fn mf_number(arena: &AstArena, token: u32) -> f64 {
+    let fraction = arena.get_fraction(token);
+    if fraction != 0 {
+        arena.numeric_value.get(arena.first_child.get(fraction)) / arena.numeric_value.get(arena.last_child.get(fraction))
+    } else {
+        arena.numeric_value.get(token)
+    }
+}
+
+/// the numeric value of a media feature, compared with its range (see `ValidationMediaFeature.range`): a length in
+/// `px`, a resolution in `dppx`, a ratio is the quotient of its terms. `None` when the value is not known: a math function
+/// that is not computed, a length in a relative unit (`em`)
+fn mf_numeric_value(arena: &AstArena, tokens: &[u32]) -> Option<f64> {
+    let token = tokens[0];
+    match arena.data_types.get(token) {
+        // a ratio: `16 / 9`
+        EnumToken::NumberTokenType if tokens.len() == 3 => Some(mf_number(arena, token) / mf_number(arena, tokens[2])),
+        EnumToken::NumberTokenType => Some(mf_number(arena, token)),
+        t @ (EnumToken::LengthTokenType | EnumToken::ResolutionTokenType) => crate::ast::math::expression::canonical_value(
+            t,
+            &arena.resolve_string(arena.unit.get(token)).to_lowercase(),
+            mf_number(arena, token),
+        ),
+        _ => None,
+    }
+}
+
+/// validate the value of a media feature
+///
+/// `is_mf_range`: the media feature is in a range context: `(width >= 600px)`, `(width = 600px)`.
+/// `check_range`: the value must be in the range of the media feature (see `ValidationMediaFeature.range`): the media
+/// feature is equal to the value, `(horizontal-viewport-segments: 2)`, `(horizontal-viewport-segments = 2)`. the value a
+/// media feature is compared to is not checked: `(horizontal-viewport-segments > 0)`
+pub fn is_mf_value(arena: &AstArena, feature_name: &str, tokens: &[u32], is_mf_range: bool, check_range: bool) -> MFValue {
     let tokens: Vec<u32> = tokens
         .iter()
         .copied()
         .filter(|&t| !matches!(arena.data_types.get(t), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType))
         .collect();
     if feature_name.starts_with("--") || (is_mf_range && (feature_name.starts_with("min-") || feature_name.starts_with("max-"))) {
-        return MFValue { valid: true, success: false, is_value_allowed: Some(false) };
+        return MFValue { valid: true, success: false, is_value_allowed: Some(false), range: None };
     }
     let Some(feature) = get_mf_info(feature_name) else {
-        return MFValue { valid: false, success: false, is_value_allowed: None };
+        return MFValue { valid: false, success: false, is_value_allowed: None, range: None };
     };
     let t = |i: usize| tokens.get(i).map_or(0, |&x| arena.data_types.get(x));
     let one = tokens.len() == 1;
-    // a math function: its type is the type of the feature (`(width >= min(1px, 2px))`, `(aspect-ratio >= calc(1/2))`)
+    // a math function: its type is the type of the feature (`(width >= min(1px, 2px))`, `(aspect-ratio >= calc(1/2))`).
+    // its value is not known, it is not compared with the range of the feature
     if one && t(0) == EnumToken::MathFunctionTokenType {
         let syntax = match feature["type"].as_str().unwrap_or("") {
             MediaFeatureType::LengthType => Some("length"),
@@ -211,7 +257,7 @@ pub fn is_mf_value(arena: &AstArena, feature_name: &str, tokens: &[u32], is_mf_r
             _ => None,
         };
         let success = syntax.is_some_and(|syntax| matches_calc_type(arena, CalcTokens::Token(tokens[0]), syntax));
-        return MFValue { valid: true, success, is_value_allowed: None };
+        return MFValue { valid: true, success, is_value_allowed: None, range: None };
     }
     let success = match feature["type"].as_str().unwrap_or("") {
         MediaFeatureType::BooleanType => {
@@ -243,9 +289,19 @@ pub fn is_mf_value(arena: &AstArena, feature_name: &str, tokens: &[u32], is_mf_r
                     && t(2) == EnumToken::NumberTokenType
                     && !arena.has_fraction(tokens[2]))
         }
-        _ => true,
+        _ => return MFValue { valid: true, success: true, is_value_allowed: None, range: None },
     };
-    MFValue { valid: true, success, is_value_allowed: None }
+    if success && check_range {
+        if let Some(range) = feature.get("range").filter(|r| r.is_object()) {
+            let range = MediaFeatureRange { min: range["min"].as_f64(), max: range["max"].as_f64() };
+            if let Some(value) = mf_numeric_value(arena, &tokens) {
+                if range.min.is_some_and(|min| value < min) || range.max.is_some_and(|max| value > max) {
+                    return MFValue { valid: true, success: false, is_value_allowed: None, range: Some(range) };
+                }
+            }
+        }
+    }
+    MFValue { valid: true, success, is_value_allowed: None, range: None }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -863,11 +919,10 @@ fn encode(state: &mut EncodingState, value: f64) {
 
 fn encode_token(arena: &AstArena, state: &mut EncodingState, token: u32) {
     let typ = arena.data_types.get(token);
-    if matches!(
+    if crate::syntax::constants::is_wild_card_type(typ)
+        || matches!(
         typ,
-        EnumToken::WildCardFunctionTokenType
-            | EnumToken::WildCardFunctionTokenDefType
-            | EnumToken::CustomFunctionTokenType
+        EnumToken::CustomFunctionTokenType
             | EnumToken::CustomFunctionTokenDefType
             | EnumToken::BadCdoTokenType
             | EnumToken::BadCommentTokenType
@@ -1480,13 +1535,9 @@ pub(crate) fn is_in_range(arena: &AstArena, token: u32, syntax: &ValidationToken
     let Some(range) = &syntax.range else {
         return true;
     };
-    if matches!(
-        arena.data_types.get(token),
-        EnumToken::MathFunctionTokenType
-            | EnumToken::MathFunctionTokenDefType
-            | EnumToken::WildCardFunctionTokenType
-            | EnumToken::WildCardFunctionTokenDefType
-    ) {
+    if matches!(arena.data_types.get(token), EnumToken::MathFunctionTokenType | EnumToken::MathFunctionTokenDefType)
+        || crate::syntax::constants::is_wild_card_type(arena.data_types.get(token))
+    {
         return true;
     }
     let value = arena.numeric_value.get(token);

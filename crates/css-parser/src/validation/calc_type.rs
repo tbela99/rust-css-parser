@@ -444,6 +444,13 @@ impl RangeParser<'_> {
     }
 }
 
+/// true if two values of a calculation can be added (`+`, `-`): they have the same type, or one is a percentage and the
+/// other is a base type (`0% + 1px`, `0px + 1em`). `0px + 1s` and `0 + 1px` cannot be added. the values that cannot be
+/// typed (`var()`) can be added
+pub fn can_add(arena: &AstArena, a: u32, b: u32) -> bool {
+    !matches!(add(token_type(arena, a), token_type(arena, b)), Invalid)
+}
+
 /// the type of a syntax: its base type (None: a number), and whether it accepts percentages
 fn expected(syntax: &str) -> Option<(Option<usize>, bool)> {
     Some(match syntax {

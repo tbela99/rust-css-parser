@@ -22,7 +22,7 @@ use crate::parser::utils::text::{camelize, dasherize, equals_ignore_case};
 use crate::parser::utils::token::trim_white_space_tokens;
 use crate::printer::render::{render_value, render_value_default};
 use crate::syntax::constants::{is_function_def_type, tokens_func_def_map, PAGE_MARGIN_BOX_TYPE};
-use crate::syntax::syntax::{is_color, parse_color};
+use crate::syntax::syntax::{get_color_status, is_valid_color, parse_color};
 use crate::types::ErrorDescription;
 use crate::validation::config::get_syntax_rule;
 use crate::validation::match_::{create_validation_context, drop_error, match_all_syntaxes, match_selector_syntax, token_location, trim_array};
@@ -655,7 +655,9 @@ pub fn parse_at_rule(
                     errors.push(drop_error(arena, "at-rule @else block is defined after last @else block".into(), at_rule, options));
                 }
             }
-            let options = ParserOptions { minify: Some(false), convert_color: Some(ConvertColor::Bool(false)), ..options.clone() };
+            // the conditions are rendered as they are written: the values are not minified, `light-dark()` is not
+            // replaced with its arguments. `@supports (color: light-dark(red, red))` is not `@supports (color: red)`
+            let options = ParserOptions { minify: Some(false), minify_values: Some(false), convert_color: Some(ConvertColor::Bool(false)), ..options.clone() };
             at_rule_end = last_or(stream, at_rule);
             let state = if ok { EnumAstNodeStatus::Validated } else { EnumAstNodeStatus::Invalid };
             let node_errors = if result_success {
@@ -1068,6 +1070,8 @@ pub fn parse_tokens(arena: &AstArena, tokens: &mut Vec<u32>, options: Option<&Pa
             arena.set_span(func, arena.get_source_id(func), arena.get_span_start(func), arena.get_span_end(tk));
             i = index as isize;
             if t(func) == EnumToken::ColorTokenType && parse_colors {
+                // the arguments of the color are checked: an invalid color is marked, it is not parsed
+                get_color_status(arena, func, None, true);
                 parse_color(arena, func);
             }
             stack.pop();
@@ -1158,7 +1162,7 @@ pub fn parse_tokens(arena: &AstArena, tokens: &mut Vec<u32>, options: Option<&Pa
                     i += 1;
                     continue;
                 }
-            } else if parse_colors && is_color(arena, tk, None) {
+            } else if parse_colors && is_valid_color(arena, tk, None) {
                 parse_color(arena, tk);
             }
         }

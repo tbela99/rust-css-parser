@@ -358,6 +358,8 @@ fn matches_any_syntax(arena: &AstArena, token: u32, typ: u8) -> bool {
     match typ {
         EnumToken::WildCardFunctionTokenType
         | EnumToken::WildCardFunctionTokenDefType
+        | EnumToken::AttrFunctionTokenType
+        | EnumToken::AttrFunctionTokenDefType
         | EnumToken::MathFunctionTokenType
         | EnumToken::MathFunctionTokenDefType
         // a custom function call is substituted by its result, like var()

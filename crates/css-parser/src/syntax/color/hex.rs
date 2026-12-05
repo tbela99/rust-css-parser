@@ -113,16 +113,17 @@ pub fn rgb2hexvalues(arena: &AstArena, token: u32) -> Option<String> {
         return None;
     }
     let mut value = String::from("#");
+    // the channels and the alpha out of range are clamped: `rgb(300 0 0 / 2)` is `red`
     for &t in &components[..3] {
         if arena.data_types.get(t) == EnumToken::Iden && &*arena.resolve_string(arena.string_value.get(t)) == "none" {
             value.push_str("00");
         } else {
             let factor = if arena.data_types.get(t) == EnumToken::PercentageTokenType { 255.0 } else { 1.0 };
-            value.push_str(&hex2(js_round(get_number(arena, t) * factor)));
+            value.push_str(&hex2(crate::syntax::color::color::minmax(js_round(get_number(arena, t) * factor), 0.0, 255.0)));
         }
     }
     if components.len() == 4 {
-        let v = get_number(arena, components[3]);
+        let v = crate::syntax::color::color::minmax(get_number(arena, components[3]), 0.0, 1.0);
         if v < 1.0 {
             value.push_str(&hex2(js_round(255.0 * v)));
         }

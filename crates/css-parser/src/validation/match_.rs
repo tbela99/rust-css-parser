@@ -7,6 +7,7 @@
 //! - syntax identity (typescript object identity) is the `Rc` address; the stacks keep the syntaxes alive
 
 use super::config::{get_parsed_syntax, get_syntax_config};
+use crate::parser::utils::text::lowercase;
 use super::first::{is_nullable, matching_alternatives, may_start_with};
 use super::parser::typedef::{MediaFeatureType, ValidationSyntaxGroupEnum, ValidationTokenEnum as V};
 use super::parser::types::{MatchMax, ValidationToken};
@@ -173,7 +174,7 @@ pub fn match_simple_selector(arena: &AstArena, tokens: &mut Vec<u32>) -> bool {
 
 /// `ValidationMediaFeature`
 pub fn get_mf_info(feature_name: &str) -> Option<&'static serde_json::Value> {
-    get_syntax_config()["mediaFeatures"].get(feature_name.to_lowercase())
+    get_syntax_config()["mediaFeatures"].get(&*lowercase(feature_name))
 }
 
 /// `MediaFeatureRange`: the range of the value of a numeric media feature, the bounds are included, see
@@ -217,7 +218,7 @@ fn mf_numeric_value(arena: &AstArena, tokens: &[u32]) -> Option<f64> {
         EnumToken::NumberTokenType => Some(mf_number(arena, token)),
         t @ (EnumToken::LengthTokenType | EnumToken::ResolutionTokenType) => crate::ast::math::expression::canonical_value(
             t,
-            &arena.resolve_string(arena.unit.get(token)).to_lowercase(),
+            &arena.resolve_string(arena.lower_string_id(arena.unit.get(token))),
             mf_number(arena, token),
         ),
         _ => None,
@@ -265,7 +266,7 @@ pub fn is_mf_value(arena: &AstArena, feature_name: &str, tokens: &[u32], is_mf_r
         }
         MediaFeatureType::KeywordType => {
             one && t(0) == EnumToken::IdenTokenType && {
-                let v = arena.resolve_string(arena.string_value.get(tokens[0])).to_lowercase();
+                let v = arena.resolve_string(arena.lower_string_id(arena.string_value.get(tokens[0])));
                 feature["values"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(v.as_str())))
             }
         }

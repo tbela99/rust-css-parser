@@ -1,6 +1,7 @@
 //! Port of `src/syntax/color/color.ts`.
 
 use super::a98rgb::{a98rgb2srgbvalues, srgb2a98values};
+use crate::syntax::color::utils::color_type::color_type_name;
 use super::alpha::alpha;
 use super::cmyk::*;
 use super::color_mix::color_mix;
@@ -29,8 +30,8 @@ use crate::syntax::syntax::is_ident_color;
 use crate::validation::match_::trim_array;
 
 /// `ColorType[to].toLowerCase().replaceAll("_", "-")`
-fn color_space_name(to: u8) -> String {
-    ColorType::name(to).unwrap_or("").to_lowercase().replace('_', "-")
+fn color_space_name(to: u8) -> &'static str {
+    color_type_name(to)
 }
 
 /// convert a color to another color space. `None`: not converted
@@ -229,7 +230,7 @@ pub fn convert_color(arena: &AstArena, token: u32, to: u8) -> Option<u32> {
             ColorType::COLOR => color2oklch_token(arena, token),
             _ => None,
         },
-        _ if COLOR_FUNC_COLOR_SPACE.contains(&color_space_name(to).as_str()) => {
+        _ if COLOR_FUNC_COLOR_SPACE.contains(&color_space_name(to)) => {
             let values = match kin {
                 ColorType::HEX | ColorType::LIT => Some(hex2srgbvalues(arena, token)),
                 ColorType::RGB => rgb2srgb(arena, token),
@@ -305,12 +306,12 @@ fn values2colortoken(arena: &AstArena, values: &[f64], to: u8) -> Option<u32> {
         chi.push(arena.create_token(EnumToken::PercentageTokenType, TokenValue::Num(values[3] * 100.0), None));
     }
     let color_space = color_space_name(to);
-    Some(if COLOR_FUNC_COLOR_SPACE.contains(&color_space.as_str()) {
-        let mut tokens = vec![arena.create_token(EnumToken::IdenTokenType, TokenValue::Str(&color_space), None)];
+    Some(if COLOR_FUNC_COLOR_SPACE.contains(&color_space) {
+        let mut tokens = vec![arena.create_token(EnumToken::IdenTokenType, TokenValue::Str(color_space), None)];
         tokens.extend(chi);
         arena.create_color("color", ColorType::COLOR, Some(&tokens))
     } else {
-        arena.create_color(&color_space, to, Some(&chi))
+        arena.create_color(color_space, to, Some(&chi))
     })
 }
 

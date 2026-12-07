@@ -4,6 +4,7 @@
 //! [`crate::parser::input`]): the values of the tokens are ranges of the code units, no string is created.
 
 use crate::ast::arena::AstArena;
+use crate::parser::utils::text::lowercase;
 use crate::ast::strings::StringSource;
 use crate::ast::types::{ColorType, EnumToken};
 use crate::parser::input::{to_code_units, CssInput, Utf8Text};
@@ -130,11 +131,11 @@ impl<T> HashTable<T> {
     }
 
     fn get_key(&self, key: &str) -> Option<&T> {
-        self.map.get(key.to_ascii_lowercase().as_bytes())
+        self.map.get(lowercase(key).as_bytes())
     }
 
     fn get_key_mut(&mut self, key: &str) -> Option<&mut T> {
-        self.map.get_mut(key.to_ascii_lowercase().as_bytes())
+        self.map.get_mut(lowercase(key).as_bytes())
     }
 
     fn set(&mut self, key: &str, value: T) {

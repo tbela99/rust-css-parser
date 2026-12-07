@@ -7,6 +7,7 @@
 //! alive while their variables are resolved.
 
 use super::custom_function::FunctionRegistry;
+use crate::parser::utils::text::lowercase;
 use crate::ast::arena::{AstArena, TokenValue};
 use crate::ast::types::{EnumAstNodeStatus, EnumToken};
 use crate::options::{ConvertColor, ParserOptions};
@@ -452,7 +453,7 @@ fn is_unresolved_value(value: &str) -> bool {
         "var", "env", "attr", "if", "calc", "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
         "hypot", "log", "exp", "abs", "sign", "calc-size", "progress", "random",
     ];
-    let lower = value.to_ascii_lowercase();
+    let lower = lowercase(value);
     let bytes = lower.as_bytes();
     NAMES.iter().any(|name| {
         let pattern = format!("{}(", name);

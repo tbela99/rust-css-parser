@@ -833,7 +833,7 @@ fn calculation_context(arena: &AstArena, token: u32) -> CalculationContext {
             EnumToken::ListTokenType => parent = arena.get_parent(parent),
             EnumToken::BinaryExpressionTokenType => return CalculationContext::Operand,
             EnumToken::MathFunctionTokenType => {
-                let name = arena.with_string(arena.string_value.get(parent), |name| name.to_ascii_lowercase());
+                let name = arena.resolve_string(arena.lower_string_id(arena.string_value.get(parent)));
                 return if NOT_CALCULATION_FUNCTIONS.contains(&name.as_str()) { CalculationContext::None } else { CalculationContext::Argument };
             }
             _ => return CalculationContext::None,
@@ -1450,6 +1450,62 @@ fn render_color(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
     format!("{}({})", name, result.trim_start())
 }
 
+/// the functions whose angles may be a unitless zero (`<zero>`, CSS Values 4, or `<number>`): the transform functions,
+/// `hue-rotate()`, the gradients whose direction or color stops are angles, the hue of a color
+const UNITLESS_ZERO_ANGLE_FUNCTIONS: [&str; 18] = [
+    "rotate",
+    "rotatex",
+    "rotatey",
+    "rotatez",
+    "rotate3d",
+    "skew",
+    "skewx",
+    "skewy",
+    "hue-rotate",
+    "linear-gradient",
+    "repeating-linear-gradient",
+    "conic-gradient",
+    "repeating-conic-gradient",
+    // `<hue>` is `<number> | <angle>`
+    "hsl",
+    "hsla",
+    "hwb",
+    "lch",
+    "oklch",
+];
+
+/// true if the name of a function is one of [`UNITLESS_ZERO_ANGLE_FUNCTIONS`], ignoring the case
+fn is_unitless_zero_angle_function(arena: &AstArena, token: u32) -> bool {
+    arena.with_string(arena.string_value.get(token), |name| UNITLESS_ZERO_ANGLE_FUNCTIONS.iter().any(|f| f.eq_ignore_ascii_case(name)))
+}
+
+/// the zero angles of the arguments of a gradient (`slice`) are unitless zeros when the gradient accepts `<zero>`: the
+/// name of the function is only compared when the arguments contain a zero angle
+#[inline(never)]
+fn unitless_zero_gradient_angles(arena: &AstArena, token: u32, slice: &mut [u32]) {
+    let zero = |tk: u32| arena.data_types.get(tk) == EnumToken::AngleTokenType && arena.numeric_value.get(tk) == 0.0;
+    if !slice.iter().any(|&tk| zero(tk)) || !is_unitless_zero_angle_function(arena, token) {
+        return;
+    }
+    for tk in slice.iter_mut() {
+        if zero(*tk) {
+            *tk = arena.create_token(EnumToken::NumberTokenType, TokenValue::Num(0.0), None);
+        }
+    }
+}
+
+/// true if a zero angle may be a unitless zero: it is an argument of a function that accepts `<zero>` for an angle.
+/// `rotate: 0deg`, `offset-rotate: auto 0deg`, `font-style: oblique 0deg` and `ray(0deg)` keep the unit, `rotate(0)`,
+/// `hue-rotate(0)` and `linear-gradient(0, red, blue)` are valid
+#[inline(never)]
+fn is_unitless_zero_angle(arena: &AstArena, token: u32) -> bool {
+    let mut parent = arena.get_parent(token);
+    while parent != 0 && arena.data_types.get(parent) == EnumToken::ListTokenType {
+        parent = arena.get_parent(parent);
+    }
+    parent != 0 && is_function_type(arena.data_types.get(parent)) && is_unitless_zero_angle_function(arena, parent)
+}
+
 /// true if a zero length or percentage is the basis of `flex` and keeps its unit: a unitless zero that is not preceded
 /// by two flex factors is a flex factor (`flex: 1 0%` is not `flex: 1 0`, which sets `flex-shrink: 0`), a percentage
 /// is not a length (`flex: 1 1 0%` is not `flex: 1 1 0`)
@@ -1546,7 +1602,7 @@ fn minify_gradient(arena: &AstArena, token: u32, slice: &mut Vec<u32>) {
                         k += 1;
                     }
                     if k < slice.len() && typ_of(arena, at(slice, k)) == EnumToken::IdenTokenType {
-                        let key = arena.resolve_string(arena.string_value.get(slice[k])).to_lowercase();
+                        let key = arena.resolve_string(arena.lower_string_id(arena.string_value.get(slice[k])));
                         match key.as_str() {
                             "right" => {
                                 let angle = arena.create_token(EnumToken::AngleTokenType, TokenValue::Num(90.0), Some("deg"));
@@ -2030,6 +2086,9 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
             if typ == EnumToken::ImageFunctionTokenType && minify_values {
                 let mut slice = arena.tokens(token);
                 minify_gradient(arena, token, &mut slice);
+                // the angles of the gradients may be a unitless zero: the direction and the color stops are created by
+                // the minification, they are not attached to the gradient, see is_unitless_zero_angle()
+                unitless_zero_gradient_angles(arena, token, &mut slice);
                 let reducer_ref: &Reducer = match reducer {
                     Some(r) => r,
                     None => {
@@ -2308,6 +2367,14 @@ fn render_dimension(arena: &AstArena, token: u32, options: &RenderOptions, cache
             EnumToken::TimeTokenType => "0s".into(),
             EnumToken::FrequencyTokenType => "0Hz".into(),
             EnumToken::ResolutionTokenType => "0x".into(),
+            // a zero angle is not a number, except in some functions: `rotate: 0deg` is not `rotate: 0`
+            EnumToken::AngleTokenType if !is_unitless_zero_angle(arena, token) => {
+                if minify_values {
+                    "0deg".into()
+                } else {
+                    format!("0{}", unit)
+                }
+            }
             _ => {
                 if minify_values && !is_flex_basis(arena, token, false) {
                     "0".into()

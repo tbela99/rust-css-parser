@@ -438,7 +438,7 @@ fn match_one(
         }
         V::Function => {
             let is_func = is_function_def_type(t) || FUNC_LIKE.contains(&t) || is_func_type(t);
-            let name_ok = arena.with_string(arena.string_value.get(token), |v| equals_ignore_case(syntax.val_str(), &v.to_lowercase()));
+            let name_ok = arena.with_string(arena.string_value.get(token), |v| equals_ignore_case(syntax.val_str(), v));
             if !is_func || !name_ok {
                 let mut error = ErrorDescription::drop(format!("Expecting a function {}", EnumToken::name(t).unwrap_or("undefined")));
                 error.node = Some(token);

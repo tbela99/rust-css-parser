@@ -4,6 +4,7 @@
 //! token (`undefined`) is 0.
 
 use super::color::{convert_color, get_number};
+use crate::syntax::color::utils::color_type::color_type_key;
 use super::utils::components::get_color_components;
 use crate::ast::arena::{AstArena, TokenValue};
 use crate::ast::math::expression::{evaluate, evaluate_func};
@@ -93,7 +94,7 @@ pub fn parse_relative_color_components(
             let mut walker = ValueWalker::of_tokens(&tokens, WalkerValueOptions::default(), false);
             while let Some(value) = walker.next(arena) {
                 if arena.data_types.get(value) == EnumToken::IdenTokenType {
-                    let val = s(value).to_lowercase();
+                    let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(value)));
                     if !is_math_constant(&val)
                         && !KEYWORDS.contains(&val.as_str())
                         && !COLORS_FUNC.contains(&val.as_str())
@@ -174,7 +175,7 @@ fn get_value(arena: &AstArena, t: u32, converted: Option<u32>, component: &str) 
     if arena.data_types.get(t) == EnumToken::PercentageTokenType {
         let mut value = get_number(arena, t);
         if let Some(converted) = converted {
-            let color_space = ColorType::name(arena.color_type.get(converted)).unwrap_or("").to_lowercase();
+            let color_space = color_type_key(arena.color_type.get(converted));
             if let Some(range) = color_range(&color_space, component) {
                 value *= range[1];
             }

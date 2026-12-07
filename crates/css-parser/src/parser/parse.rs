@@ -4,6 +4,7 @@
 //! `parseAtRule()`), the token parsers (`parseString()`, `parseTokens()`) and their helpers.
 
 use crate::ast::arena::{AstArena, StrOrId, TokenField, TokenValue};
+use crate::parser::utils::text::lowercase;
 use crate::ast::types::{EnumAstNodeStatus, EnumToken};
 use crate::options::{ConvertColor, ParserOptions};
 use crate::parser::input::CssInput;
@@ -377,10 +378,10 @@ fn unprefixed_at_rule_name(nam: &str) -> String {
     if let Some(rest) = nam.strip_prefix('-') {
         let letters = rest.bytes().take_while(|b| b.is_ascii_lowercase()).count();
         if letters > 0 && rest.as_bytes().get(letters) == Some(&b'-') {
-            return rest[letters + 1..].to_lowercase();
+            return lowercase(&rest[letters + 1..]).into_owned();
         }
     }
-    nam.to_lowercase()
+    lowercase(nam).into_owned()
 }
 
 fn last_or(stream: &[u32], default: u32) -> u32 {
@@ -426,8 +427,13 @@ pub fn parse_at_rule(
     let block_allowed = syntax_rules.as_ref().is_some_and(|r| r.get_block_rules().is_some());
     let as_block = |p: Option<bool>| p.unwrap_or(false);
     let Some(syntax_rules) = syntax_rules else {
-        errors.push(drop_error(arena, "unknown at-rule".into(), at_rule, options));
         let (ok, result_errors) = match_generic_syntax(arena, stream, options);
+        // an unknown at-rule is preserved in lenient mode, it is rejected otherwise
+        let mut error = drop_error(arena, "unknown at-rule".into(), at_rule, options);
+        if ok && options.lenient != Some(false) {
+            error.action = crate::types::ErrorAction::Ignore;
+        }
+        errors.push(error);
         parse_tokens(arena, stream, None, None);
         let state = if ok { EnumAstNodeStatus::Unknown } else { EnumAstNodeStatus::Invalid };
         let mut node_errors = last_error(errors);
@@ -438,7 +444,7 @@ pub fn parse_at_rule(
         let val = render_tokens(arena, stream, Some(options));
         return Some(create_at_rule_node(arena, at_rule, EnumToken::AtRuleNodeType, stream, state, node_errors, at_rule_end, &val, as_block(parse_as_block)));
     };
-    if context_name.as_deref() == Some("page") && PAGE_MARGIN_BOX_TYPE.contains(&at_rule_name.to_lowercase().as_str()) {
+    if context_name.as_deref() == Some("page") && PAGE_MARGIN_BOX_TYPE.contains(&&*lowercase(&at_rule_name)) {
         let invalid = |stream: &mut Vec<u32>, errors: &mut Vec<ErrorDescription>| {
             parse_tokens(arena, stream, None, None);
             let node_errors = last_error(errors);

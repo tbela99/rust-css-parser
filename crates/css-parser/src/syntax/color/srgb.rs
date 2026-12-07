@@ -1,6 +1,7 @@
 //! Port of `src/syntax/color/srgb.ts` (from <https://www.w3.org/TR/css-color-4/#color-conversion-code>).
 
 use super::color::{color2srgbvalues, get_angle, get_number};
+use crate::parser::utils::text::lowercase;
 use super::hex::expand_hex_value;
 use super::hwb::hwbvalues;
 use super::lab::{get_lab_components, lab_to_srgb, lchvalues2labvalues};
@@ -75,7 +76,7 @@ pub(super) fn hex_value(arena: &AstArena, token: u32) -> String {
     let val = arena.resolve_string(arena.string_value.get(token));
     if arena.color_type.get(token) == ColorType::LIT {
         // typescript: `undefined` when the name is not a color name
-        expand_hex_value(color_name_to_hex(&val.to_lowercase()).unwrap_or(""))
+        expand_hex_value(color_name_to_hex(&lowercase(&val)).unwrap_or(""))
     } else {
         expand_hex_value(&val)
     }

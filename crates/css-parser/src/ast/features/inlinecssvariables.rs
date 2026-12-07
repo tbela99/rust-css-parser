@@ -3,6 +3,7 @@
 use super::r#type::FeatureWalkMode;
 use super::{FeatureResult, MinifyFeature, SharedFeature};
 use crate::ast::arena::{AstArena, StrOrId, TokenField, TokenValue};
+use crate::ast::strings::SharedStr;
 use crate::ast::minify::{split_rule, MinifyContext};
 use crate::ast::mixins::utils::is_in_template;
 use crate::ast::types::{EnumAstNodeStatus, EnumToken};
@@ -25,6 +26,9 @@ pub struct VariableScopeInfo {
     pub node: u32,
     /// detached copies of the value tokens
     pub values: Vec<u32>,
+    /// the variable is still referenced: a declaration is kept as it is written because its substitution produced an
+    /// invalid value. the declaration of the variable is not removed
+    pub referenced: bool,
 }
 
 /// the custom properties by name, insertion ordered (`context.variableScope`)
@@ -41,8 +45,40 @@ fn inline_expression(arena: &AstArena, token: u32) -> Vec<u32> {
     vec![arena.create_list(EnumToken::ParensTokenType, Some(&chi))]
 }
 
-/// replace the variables of a declaration with their values. returns true if a variable is replaced
-fn replace(arena: &AstArena, node: u32, variable_scope: &VariableScope) -> bool {
+/// the variable replaced with its value: `var(--a)` whose value is defined in a replaceable declaration. returns the
+/// name of the variable and its declaration
+fn get_replaceable_variable(arena: &AstArena, value: u32, variable_scope: &VariableScope) -> Option<(SharedStr, u32)> {
+    let typ = arena.data_types.get(value);
+    if typ == EnumToken::MathFunctionTokenType || (typ == EnumToken::WildCardFunctionTokenType && arena.string_equals(arena.string_value.get(value), "var")) {
+        let first = arena.first_token.get(value);
+        if first != 0 && arena.next_sibling.get(first) == 0 && arena.data_types.get(first) == EnumToken::DashedIdenTokenType {
+            let scope = variable_scope.borrow();
+            let name = arena.resolve_string(arena.string_value.get(first));
+            // the variable declaration may have been released
+            if let Some(info) = scope.get(&name) {
+                if info.replaceable && arena.name.get(info.node) != 0 && arena.parents.get(value) != 0 {
+                    return Some((name, info.node));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// the declaration contains a variable that can be replaced with its value
+fn has_replaceable_variable(arena: &AstArena, node: u32, variable_scope: &VariableScope) -> bool {
+    let mut walker = ValueWalker::of_node(arena, node, WalkerValueOptions::default(), false);
+    while let Some(value) = walker.next(arena) {
+        if get_replaceable_variable(arena, value, variable_scope).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+/// replace the variables of a declaration with their values. `replaced_variables` records the variables that are
+/// replaced (their name and their declaration). returns true if a variable is replaced
+fn replace(arena: &AstArena, node: u32, variable_scope: &VariableScope, mut replaced_variables: Option<&mut Vec<(SharedStr, u32)>>) -> bool {
     let mut replaced = false;
     let mut walker = ValueWalker::of_node(arena, node, WalkerValueOptions::default(), false);
     while let Some(value) = walker.next(arena) {
@@ -57,22 +93,15 @@ fn replace(arena: &AstArena, node: u32, variable_scope: &VariableScope) -> bool 
     }
     let mut walker = ValueWalker::of_node(arena, node, WalkerValueOptions::default(), false);
     while let Some(value) = walker.next(arena) {
-        let typ = arena.data_types.get(value);
-        if typ == EnumToken::MathFunctionTokenType || (typ == EnumToken::WildCardFunctionTokenType && arena.string_equals(arena.string_value.get(value), "var")) {
-            let first = arena.first_token.get(value);
-            if first != 0 && arena.next_sibling.get(first) == 0 && arena.data_types.get(first) == EnumToken::DashedIdenTokenType {
-                let scope = variable_scope.borrow();
-                let info = arena.with_string(arena.string_value.get(first), |name| scope.get(name).map(|i| (i.replaceable, i.node)));
-                // the variable declaration may have been released
-                if let Some((true, declaration)) = info {
-                    if arena.name.get(declaration) != 0 && arena.parents.get(value) != 0 {
-                        let tokens: Vec<u32> = arena.tokens(declaration).into_iter().map(|t| arena.clone_node_deep(t, true, None)).collect();
-                        drop(scope);
-                        arena.replace_token(value, &tokens);
-                        replaced = true;
-                    }
+        if let Some((name, declaration)) = get_replaceable_variable(arena, value, variable_scope) {
+            let tokens: Vec<u32> = arena.tokens(declaration).into_iter().map(|t| arena.clone_node_deep(t, true, None)).collect();
+            arena.replace_token(value, &tokens);
+            if let Some(replaced_variables) = replaced_variables.as_deref_mut() {
+                if !replaced_variables.iter().any(|(n, d)| *d == declaration && *n == name) {
+                    replaced_variables.push((name, declaration));
                 }
             }
+            replaced = true;
         }
     }
     replaced
@@ -80,7 +109,7 @@ fn replace(arena: &AstArena, node: u32, variable_scope: &VariableScope) -> bool 
 
 /// check the colors of a declaration whose variables are replaced: the number of their arguments may have changed,
 /// their commas may come from a variable (see `EnumAstNodeStatus::ModernColorSyntax`). `rgba(var(--rgb) .03)` is
-/// `rgba(0, 0, 0 .03)` with `--rgb: 0, 0, 0`: the color is invalid. returns true if a color is invalid
+/// `rgba(0, 0, 0 .03)` with `--rgb: 0, 0, 0`: the color is invalid, the substitution is not completed. returns true if a color is invalid
 fn has_invalid_color(arena: &AstArena, node: u32, mut errors: Option<&mut Vec<ErrorDescription>>, options: &ParserOptions) -> bool {
     let mut colors: Vec<u32> = Vec::new();
     let mut walker = ValueWalker::of_node(arena, node, WalkerValueOptions::default(), false);
@@ -98,7 +127,8 @@ fn has_invalid_color(arena: &AstArena, node: u32, mut errors: Option<&mut Vec<Er
             invalid = true;
             if let Some(errors) = errors.as_deref_mut() {
                 let message = color_errors.last().map_or_else(|| "invalid color".to_string(), |e| e.message.clone());
-                let mut error = ErrorDescription::drop(message).with_node(color);
+                // the substitution is not completed: the declaration is kept as it is written
+                let mut error = ErrorDescription::ignore(message).with_node(node);
                 error.location = token_location(arena, node, options);
                 errors.push(error);
             }
@@ -151,7 +181,7 @@ impl MinifyFeature for InlineCssVariablesFeature {
                     // css variable: the last declaration wins
                     let name = arena.resolve_string(arena.name.get(node));
                     let values = arena.tokens(node).into_iter().map(|t| arena.clone_node_deep(t, true, None)).collect();
-                    variable_scope.borrow_mut().set(name, VariableScopeInfo { replaceable: is_root, parent: ast, node, values });
+                    variable_scope.borrow_mut().set(name, VariableScopeInfo { replaceable: is_root, parent: ast, node, values, referenced: false });
                     let mut recursive = false;
                     let mut walker = ValueWalker::of_node(arena, node, WalkerValueOptions::default(), false);
                     while let Some(value) = walker.next(arena) {
@@ -165,13 +195,36 @@ impl MinifyFeature for InlineCssVariablesFeature {
                         }
                     }
                     // a custom property is any value: its invalid colors are not converted, it is kept
-                    if recursive && replace(arena, node, &variable_scope) {
+                    if recursive && replace(arena, node, &variable_scope, None) {
                         has_invalid_color(arena, node, None, _options);
                     }
-                } else if replace(arena, node, &variable_scope) && has_invalid_color(arena, node, context.errors.as_mut(), _options) {
-                    // a declaration that contains an invalid color is invalid
-                    arena.flags.set(node, arena.flags.get(node) | EnumAstNodeStatus::Invalid);
-                    arena.detach(node);
+                } else if has_replaceable_variable(arena, node, &variable_scope) {
+                    // the values are restored when the substitution produces an invalid value
+                    let values: Vec<u32> = arena.tokens(node).into_iter().map(|t| arena.clone_node_deep(t, true, None)).collect();
+                    let mut replaced_variables: Vec<(SharedStr, u32)> = Vec::new();
+                    if replace(arena, node, &variable_scope, Some(&mut replaced_variables))
+                        && has_invalid_color(arena, node, context.errors.as_mut(), _options)
+                    {
+                        // the substitution produces an invalid color: the declaration is kept as it is written
+                        let substituted = arena.tokens(node);
+                        arena.set_token_list(node, &values);
+                        for token in substituted {
+                            arena.release(Some(token), true);
+                        }
+                        // the declarations of the variables are still referenced, they are not removed
+                        let mut scope = variable_scope.borrow_mut();
+                        for (name, declaration) in replaced_variables {
+                            if let Some(info) = scope.get_mut(&name).filter(|info| info.node == declaration) {
+                                info.referenced = true;
+                            }
+                        }
+                    } else {
+                        for token in values {
+                            arena.release(Some(token), true);
+                        }
+                    }
+                } else {
+                    replace(arena, node, &variable_scope, None);
                 }
             }
             node = next;
@@ -191,8 +244,8 @@ impl MinifyFeature for InlineCssVariablesFeature {
             static OPTIONS: ParserOptions = ParserOptions { convert_color: Some(ConvertColor::Bool(false)), ..Default::default() };
         }
         for info in variable_scope.borrow().values() {
-            // drop the declarations from :root{}
-            if info.replaceable && arena.parents.get(info.node) == info.parent {
+            // the declarations of the variables that are still referenced are kept. drop the declarations from :root{}
+            if info.replaceable && !info.referenced && arena.parents.get(info.node) == info.parent {
                 let mut text = format!("/* {}: ", arena.resolve_string(arena.name.get(info.node)));
                 OPTIONS.with(|o| {
                     for &t in &info.values {

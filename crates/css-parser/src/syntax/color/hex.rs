@@ -1,12 +1,13 @@
 //! Port of `src/syntax/color/hex.ts`.
 
 use crate::syntax::constants::{color_name_to_hex, hex_to_color_name};
+use crate::parser::utils::text::lowercase;
 
 /// shortest representation of a hex color or a named color
 pub fn reduce_hex_value(value: &str) -> String {
     let mut value = value.to_string();
     if !value.starts_with('#') {
-        if let Some(hex) = color_name_to_hex(&value.to_lowercase()) {
+        if let Some(hex) = color_name_to_hex(&lowercase(&value)) {
             value = hex.to_string();
         }
     }

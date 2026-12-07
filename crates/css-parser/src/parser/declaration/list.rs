@@ -103,9 +103,33 @@ fn longhands_of(name: &str) -> Vec<Cow<'static, str>> {
     }
 }
 
+/// the group of declarations of a property: the shorthand of a set (`margin` for `margin-top`), the shorthand of a map
+/// (`outline` for `outline-color`), or the parent shorthand of a shorthand that is merged into another one (`grid-area`
+/// for `grid-row`). None when the property is not merged with other properties. `name`: the lowercase name of the
+/// property
+fn group_of(name: &str) -> Option<&'static str> {
+    // computed once, see `ConfigIndex::groups`
+    config_index().groups.get(name).copied()
+}
+
 thread_local! {
     /// the keys of the groups of `!important` declarations, by group: the groups are the names of the configuration
     static IMPORTANT_KEYS: RefCell<HashMap<&'static str, &'static str>> = RefCell::new(HashMap::default());
+    /// the properties whose last valid declaration is found by [`PropertyList::remove_overridden`], see
+    /// [`OverriddenStates`]: the buffers are not cleared between the calls
+    static OVERRIDDEN: RefCell<OverriddenStates> = RefCell::new(OverriddenStates::default());
+}
+
+/// the properties whose last valid declaration is found by [`PropertyList::remove_overridden`], by lowercase name id
+#[derive(Default)]
+struct OverriddenStates {
+    /// 1 if the declaration is not `!important`, 2 if it is `!important`. a state is set for the call whose generation
+    /// is stored in `generations`
+    states: Vec<u8>,
+    /// the generation of the call that set the state of a property
+    generations: Vec<u32>,
+    /// the generation of the current call
+    generation: u32,
 }
 
 /// the key of the group of the `!important` declarations of a group: `!` followed by the group. the keys are created
@@ -179,6 +203,20 @@ impl<'o> PropertyList<'o> {
         }
     }
 
+    /// close the group of a declaration that is not merged (a declaration that is not valid, or whose duplicates are
+    /// preserved): the declarations of the group that follow it are not merged with the declarations that precede it,
+    /// they are not moved before it. `transition: opacity 1s; transition: foo(1) 2s; transition: color 3s` was
+    /// `transition: color 3s; transition: foo(1) 2s`, the declaration that is not valid for the validator was last
+    fn close_group_of(&mut self, name: &str) {
+        let Some(group) = group_of(&lowercase(name)) else {
+            return;
+        };
+        self.close(group);
+        if self.has_important {
+            self.close(important_key(group));
+        }
+    }
+
     /// close a group of declarations: the declarations that follow are not merged with the declarations that precede.
     /// the declarations of the closed group are still merged together, at their position
     ///
@@ -249,13 +287,6 @@ impl<'o> PropertyList<'o> {
         self.memo.borrow_mut().key(arena, node)
     }
 
-    /// keep the declaration by key: a previous identical declaration is replaced (moved to the end)
-    fn set_by_key(&mut self, arena: &AstArena, declaration: u32) {
-        let key = self.key(arena, declaration);
-        self.declarations.delete(&key);
-        self.declarations.set(key, DeclEntry::Node(declaration));
-    }
-
     /// add a declaration
     pub fn add_declaration(&mut self, arena: &AstArena, declaration: u32) -> &mut Self {
         if arena.data_types.get(declaration) != EnumToken::DeclarationNodeType {
@@ -316,7 +347,10 @@ impl<'o> PropertyList<'o> {
             || equals_ignore_case("composes", &name)
             || keep_duplicates
         {
-            self.set_by_key(arena, declaration);
+            let key = self.key(arena, declaration);
+            self.declarations.delete(&key);
+            self.close_group_of(&name);
+            self.declarations.set(key, DeclEntry::Node(declaration));
             return self;
         }
         if self.options.compute_shorthand != Some(true) {
@@ -326,6 +360,7 @@ impl<'o> PropertyList<'o> {
         }
         // do not compute shorthand for invalid declarations
         if !self.validate(arena, declaration, &name) {
+            self.close_group_of(&name);
             self.set_by_key_no_delete(arena, declaration);
             return self;
         }
@@ -500,7 +535,7 @@ impl<'o> PropertyList<'o> {
                         if arena.data_types.get(v) != EnumToken::IdenTokenType {
                             return true;
                         }
-                        let value = arena.resolve_string(arena.string_value.get(v)).to_lowercase();
+                        let value = arena.resolve_string(arena.lower_string_id(arena.string_value.get(v)));
                         let matched = value == pattern || delimited_match(&value, pattern);
                         if matched {
                             val.push(v);
@@ -523,8 +558,8 @@ impl<'o> PropertyList<'o> {
         }
         for &val in &declaration_values {
             if arena.data_types.get(val) == EnumToken::IdenTokenType {
-                let name = arena.resolve_string(arena.string_value.get(val)).to_lowercase();
-                if let Some(m) = mapping.get("mapping").and_then(|m| m.get(&name)).filter(|m| !m.is_null()) {
+                let name = arena.resolve_string(arena.lower_string_id(arena.string_value.get(val)));
+                if let Some(m) = mapping.get("mapping").and_then(|m| m.get(&*name)).filter(|m| !m.is_null()) {
                     let typ = m.get("typ").and_then(|t| t.as_str()).and_then(EnumToken::value).unwrap_or(0);
                     let v = m.get("val");
                     let value = match v {
@@ -537,8 +572,8 @@ impl<'o> PropertyList<'o> {
             } else if arena.data_types.get(val) == EnumToken::LengthTokenType {
                 // a length whose unit has the meaning of another type: `stroke-width: 2px` is `stroke-width: 2`
                 if let Some(units) = mapping.get("units").filter(|u| !u.is_null()) {
-                    let unit = arena.resolve_string(arena.unit.get(val)).to_lowercase();
-                    if let Some(typ) = units.get(&unit).filter(|u| !u.is_null()).and_then(|u| u.get("typ")).and_then(|t| t.as_str()).and_then(EnumToken::value) {
+                    let unit = arena.resolve_string(arena.lower_string_id(arena.unit.get(val)));
+                    if let Some(typ) = units.get(&*unit).filter(|u| !u.is_null()).and_then(|u| u.get("typ")).and_then(|t| t.as_str()).and_then(EnumToken::value) {
                         arena.reset_token(val, typ, TokenValue::Num(arena.numeric_value.get(val)), None);
                     }
                 }
@@ -625,6 +660,114 @@ impl<'o> PropertyList<'o> {
         longhands_of(name).iter().all(|longhand| important_longhands.contains(longhand))
     }
 
+    /// remove the declarations that are overridden by a valid declaration of the same property that follows them: a
+    /// declaration that fails the validation never replaces a valid declaration, a valid declaration replaces every
+    /// declaration that precedes it.
+    ///
+    /// the declarations are visited from the last to the first: the last valid declaration of a property is found
+    /// lazily, the declarations that precede it are removed without being validated. the declarations that follow it
+    /// are kept, they failed the validation:
+    ///
+    /// ```css
+    /// width: 2px; width: foo(1); width: 1vh; width: bar
+    /// ```
+    ///
+    /// is
+    ///
+    /// ```css
+    /// width: 1vh; width: bar
+    /// ```
+    ///
+    /// an `!important` declaration is removed by a valid `!important` declaration only. an unknown declaration (an
+    /// unknown property, an unknown unit) is removed by a valid declaration that follows it, it does not replace the
+    /// declarations that precede it. the custom properties (any value is valid) and the properties preserved by the
+    /// option `removeDuplicateDeclarations` are not removed
+    /// `nodes`: the nodes of a segment of the declarations, in order. the removed declarations are replaced by 0
+    pub fn remove_overridden(&self, arena: &AstArena, nodes: &mut [u32]) {
+        let preserved: &[String] = match &self.options.remove_duplicate_declarations {
+            Some(RemoveDuplicateDeclarations::Bool(true)) => &[],
+            Some(RemoveDuplicateDeclarations::Names(names)) => names,
+            _ => return,
+        };
+
+        if !self.style_declarations || nodes.len() < 2 {
+            return;
+        }
+
+        OVERRIDDEN.with(|cell| {
+            let mut overridden = cell.borrow_mut();
+
+            // the states of the previous calls are ignored
+            if overridden.generation == u32::MAX {
+                // the generations start again
+                overridden.generations.fill(0);
+                overridden.generation = 0;
+            }
+
+            overridden.generation += 1;
+
+            let generation = overridden.generation;
+
+            for i in (0..nodes.len()).rev() {
+                let node = nodes[i];
+                let flags = arena.flags.get(node);
+
+                if arena.data_types.get(node) != EnumToken::DeclarationNodeType || flags & EnumAstNodeStatus::Invalid != 0 {
+                    continue;
+                }
+
+                // the name is not created: the lowercase name id is cached
+                let id = arena.lower_string_id(arena.name.get(node));
+
+                // a custom property: any value is valid
+                if arena.string_code_at(id, 0) == 0x2d && arena.string_code_at(id, 1) == 0x2d {
+                    continue;
+                }
+
+                let index = id as usize;
+
+                if index >= overridden.states.len() {
+                    let size = (index + 1).max(overridden.states.len() * 2).max(1024);
+
+                    overridden.states.resize(size, 0);
+                    overridden.generations.resize(size, 0);
+                }
+
+                let important = flags & EnumAstNodeStatus::ImportantDeclaration != 0;
+                let state = if overridden.generations[index] == generation { overridden.states[index] } else { 0 };
+
+                // overridden: the declaration is not validated
+                if state == 2 || (state == 1 && !important) {
+                    nodes[i] = 0;
+                    continue;
+                }
+
+                // an unknown declaration (an unknown property, an unknown unit: `width: 10foo`) is removed by a valid
+                // declaration that follows it, it does not replace the declarations that precede it. `composes` (CSS
+                // modules) is not validated
+                if flags & EnumAstNodeStatus::Unknown != 0 || arena.string_equals(id, "composes") {
+                    continue;
+                }
+
+                let name = arena.resolve_string(id);
+
+                // the properties preserved by the option are not removed
+                if preserved.iter().any(|preserved| **preserved == *name) {
+                    continue;
+                }
+
+                // the declarations validated by the parser or by a previous list are not validated again. the result
+                // of the validation is kept by the declaration: the list does not validate it again
+                if flags & EnumAstNodeStatus::Validated != 0
+                    || (flags & EnumAstNodeStatus::ValidationFailed == 0 && self.validate(arena, node, &name))
+                {
+                    overridden.states[index] = if important { 2 } else { 1 };
+                    overridden.generations[index] = generation;
+                }
+            }
+        });
+    }
+
     /// validate a declaration that is not validated by the parser, with the syntax of the property or of the
     /// descriptor. true if the declaration is valid
     fn validate(&self, arena: &AstArena, declaration: u32, name: &str) -> bool {
@@ -638,7 +781,8 @@ impl<'o> PropertyList<'o> {
                 } else {
                     EnumAstNodeStatus::ValidationFailed
                 };
-                arena.flags.set(declaration, arena.flags.get(declaration) | (state & !EnumAstNodeStatus::Unvalidated));
+                // the state replaces `Unvalidated`: `ValidationFailed`, not `Unvalidated | ValidationFailed`
+                arena.flags.set(declaration, (arena.flags.get(declaration) & !EnumAstNodeStatus::Unvalidated) | state);
             }
         }
         arena.flags.get(declaration) & EnumAstNodeStatus::Validated != 0

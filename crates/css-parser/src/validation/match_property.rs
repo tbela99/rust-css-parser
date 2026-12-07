@@ -1,6 +1,7 @@
 //! Port of `matchProperty()` (the built-in types) and `matchRepeatableSyntax()` of `src/validation/match.ts`.
 
 use super::config::{get_parsed_syntax, get_syntax, get_syntax_config, has_syntax};
+use crate::parser::utils::text::lowercase;
 use super::match_::{
     create_validation_context, is_css_wide_keyword, match_selector_syntax, Context, ContextExt, Syntax, ValidationMatch, function_syntax,
 };
@@ -261,35 +262,57 @@ pub fn match_property(arena: &AstArena, property: &Syntax, context: &Context, op
                     })
                     .clone()
             });
-            success = t == EnumToken::IdenTokenType && values.contains(&str_of(token.unwrap()).to_lowercase());
+            success = t == EnumToken::IdenTokenType && values.iter().any(|v| equals_ignore_case(v, &str_of(token.unwrap())));
         }
         "mf-name" => {
             success = t == EnumToken::IdenTokenType
-                && get_syntax_config()["mediaFeatures"].get(str_of(token.unwrap()).to_lowercase()).is_some();
+                && get_syntax_config()["mediaFeatures"].get(&*lowercase(&str_of(token.unwrap()))).is_some();
         }
         "dashed-ident" | "extension-name" | "custom-property-name" => success = t == EnumToken::DashedIdenTokenType,
         "namespace-prefix" | "ident" | "ident-token" | "custom-ident" | "counter-name" | "counter-style-name" => {
             success = t == EnumToken::IdenTokenType || t == EnumToken::DashedIdenTokenType;
             if success && t == EnumToken::IdenTokenType {
-                let v = str_of(token.unwrap()).to_lowercase();
+                let v = arena.resolve_string(arena.lower_string_id(arena.string_value.get(token.unwrap())));
                 success = v != "none" && !is_css_wide_keyword_exact(&v);
             }
         }
         "any-value" => {
-            success = token.is_none()
-                || [
-                    EnumToken::String,
-                    EnumToken::NumberTokenType,
-                    EnumToken::DashedIdenTokenType,
-                    EnumToken::IdenTokenType,
-                    EnumToken::FunctionTokenType,
-                    EnumToken::ImageFunctionTokenType,
-                    EnumToken::UrlFunctionTokenType,
-                    EnumToken::TimingFunctionTokenType,
-                    EnumToken::TimelineFunctionTokenType,
-                    EnumToken::TransformFunctionTokenType,
-                ]
-                .contains(&t);
+            // any sequence of tokens without an unmatched `)`, `]` or `}` and without a bad token (CSS Syntax): the
+            // tokens that precede the unmatched closing token are matched. `alpha(opacity=75)` in
+            // `<-ms-filter-function-legacy>`, `attr(data-a type(<length>), 1px 2px)`
+            if token.is_none() {
+                success = true;
+            } else {
+                let mut depth: i32 = 0;
+                let mut count: isize = 0;
+                let mut current = token;
+                while let Some(tk) = current {
+                    let tt = arena.data_types.get(tk);
+                    if tt == EnumToken::EndParensTokenType || tt == EnumToken::BlockEndTokenType || tt == EnumToken::AttrEndTokenType {
+                        if depth == 0 {
+                            break;
+                        }
+                        depth -= 1;
+                    } else if tt == EnumToken::StartParensTokenType
+                        || tt == EnumToken::BlockStartTokenType
+                        || tt == EnumToken::AttrStartTokenType
+                        || is_function_def_type(tt)
+                    {
+                        depth += 1;
+                    } else if tt == EnumToken::BadStringTokenType || tt == EnumToken::BadUrlTokenType {
+                        break;
+                    }
+                    count += 1;
+                    current = context.borrow().peek(arena, count);
+                }
+                success = count > 0 && depth == 0;
+                // the last token is consumed below
+                let mut i = 1;
+                while success && i < count {
+                    context.next_token(arena);
+                    i += 1;
+                }
+            }
         }
         "unicode-range-token" => success = t == EnumToken::UniCodeRange,
         "hash-token" => {

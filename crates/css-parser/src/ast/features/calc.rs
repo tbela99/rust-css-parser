@@ -79,7 +79,10 @@ impl MinifyFeature for ComputeCalcExpressionFeature {
                         continue;
                     }
                     let name = s(value);
-                    let should_evaluate = typ == EnumToken::MathFunctionTokenType || (typ == EnumToken::FunctionTokenType && MATH_FUNCS.contains(&name.as_str()));
+                    // a malformed expression that a substituted function may complete is not evaluated:
+                    // `calc(1px var(--op) 2px)`, see parse_declaration()
+                    let should_evaluate = arena.flags.get(value) & EnumAstNodeStatus::Malformed == 0
+                        && (typ == EnumToken::MathFunctionTokenType || (typ == EnumToken::FunctionTokenType && MATH_FUNCS.contains(&name.as_str())));
                     if !should_evaluate {
                         continue;
                     }

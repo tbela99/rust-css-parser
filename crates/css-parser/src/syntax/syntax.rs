@@ -477,7 +477,8 @@ pub fn get_color_status(arena: &AstArena, token: u32, mut errors: Option<&mut Ve
                 )))
         && arena.string_value.get(token) != 0
     {
-        let name = lowercase(&arena.resolve_string(arena.string_value.get(token))).into_owned();
+        let raw = arena.resolve_string(arena.string_value.get(token));
+        let name = lowercase(&raw);
         // a color that contains an invalid color is invalid: `color-mix(in srgb, red, rgb(1 2))`
         if arena.token_iter(token).any(|child| {
             arena.data_types.get(child) == EnumToken::ColorTokenType && arena.flags.get(child) & EnumAstNodeStatus::ValidationFailed != 0
@@ -507,12 +508,15 @@ pub fn get_color_status(arena: &AstArena, token: u32, mut errors: Option<&mut Ve
     }
 }
 
-/// the tokens of a function, without whitespace and comments
-fn significant_children(arena: &AstArena, token: u32) -> Vec<u32> {
-    arena
-        .token_iter(token)
-        .filter(|&t| !matches!(arena.data_types.get(t), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType))
-        .collect()
+/// the tokens of a function, without whitespace and comments, in a pooled buffer
+fn significant_children(arena: &AstArena, token: u32) -> crate::utils::pool::PooledVec {
+    let mut children = crate::utils::pool::PooledVec::new();
+    children.extend(
+        arena
+            .token_iter(token)
+            .filter(|&t| !matches!(arena.data_types.get(t), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType)),
+    );
+    children
 }
 
 /// true if the token is the identifier `name`, ignoring the case
@@ -556,7 +560,8 @@ fn is_convertible(arena: &AstArena, token: u32) -> bool {
         return false;
     }
     let children = significant_children(arena, token);
-    let name = lowercase(&arena.resolve_string(arena.string_value.get(token))).into_owned();
+    let raw = arena.resolve_string(arena.string_value.get(token));
+    let name = lowercase(&raw);
     // a custom color space: `color(from red --custom a b c d)`
     if name == "color" && children.iter().any(|&child| arena.data_types.get(child) == EnumToken::DashedIdenTokenType) {
         return false;
@@ -644,7 +649,7 @@ fn is_color_syntax(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<Err
             {
                 for &value in &components {
                     if arena.data_types.get(value) == EnumToken::IdenTokenType {
-                        let val = arena.resolve_string(arena.string_value.get(value)).to_lowercase();
+                        let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(value)));
                         if unexpected_constant(&val, &color_space) {
                             push_error(&mut errors, format!("Unexpected constant '{}'", val), value);
                             return false;
@@ -656,7 +661,7 @@ fn is_color_syntax(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<Err
                         let mut walker = ValueWalker::of_tokens(&tokens, WalkerValueOptions::default(), false);
                         while let Some(v) = walker.next(arena) {
                             if arena.data_types.get(v) == EnumToken::IdenTokenType {
-                                let val = arena.resolve_string(arena.string_value.get(v)).to_lowercase();
+                                let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(v)));
                                 if unexpected_constant(&val, &color_space) {
                                     push_error(&mut errors, format!("Unexpected constant '{}'", val), v);
                                     return false;
@@ -827,8 +832,8 @@ pub fn parse_color(arena: &AstArena, token: u32) -> u32 {
     }
     let typ = arena.data_types.get(token);
     if typ == EnumToken::IdenTokenType {
-        let val = arena.resolve_string(arena.string_value.get(token)).to_lowercase();
-        if non_standard_colors().contains(&val) {
+        let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(token)));
+        if non_standard_colors().contains(&*val) {
             arena.data_types.set(token, EnumToken::ColorTokenType);
             arena.color_type.set(token, ColorType::NON_STD);
             return token;
@@ -1026,7 +1031,7 @@ pub fn length2_px(arena: &AstArena, value: u32) -> Option<f64> {
     let result = if arena.data_types.get(value) == EnumToken::NumberTokenType {
         Some(val)
     } else {
-        arena.with_string(arena.unit.get(value), |unit| match unit.to_lowercase().as_str() {
+        match &*arena.resolve_string(arena.lower_string_id(arena.unit.get(value))) {
             "cm" => Some((val * 96.0) / 2.54),
             "mm" => Some((val * 96.0) / 25.4),
             "q" => Some((val * 96.0) / 101.6),
@@ -1035,7 +1040,7 @@ pub fn length2_px(arena: &AstArena, value: u32) -> Option<f64> {
             "pt" => Some((val * 4.0) / 3.0),
             "px" => Some(val),
             _ => None,
-        })
+        }
     };
     result.filter(|r| !r.is_nan())
 }

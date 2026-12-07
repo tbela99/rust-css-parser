@@ -357,6 +357,11 @@ pub fn parse_selector(arena: &AstArena, tokens: &mut Vec<u32>, context: Option<u
                         rules.iter().any(|r| r.typ == ValidationTokenEnum::PropertyType && matches!(r.val_str(), "block-contents" | "rule-list"))
                     })
             });
+            // the content of an unknown at-rule is not known: its rules are preserved in lenient mode
+            // (`@unknown { .a { color: red } }`), the at-rule is rejected otherwise
+            if !allowed && options.lenient != Some(false) && arena.flags.get(context.unwrap()) & EnumAstNodeStatus::Unknown != 0 {
+                allowed = true;
+            }
         }
     }
     let mut parent = context.unwrap_or(0);

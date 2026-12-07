@@ -5,6 +5,7 @@
 //! options (`options.cache`) lives in the context: both belong to one `minify()` call.
 
 use super::arena::{AstArena, OptimizedSelector, RawSelector, RawSelectorTokens, TokenValue};
+use crate::parser::utils::text::lowercase;
 use super::features::r#type::FeatureWalkMode;
 use super::features::{register_features, FeatureResult, SharedFeature};
 use super::mixins::utils::move_result;
@@ -290,12 +291,12 @@ fn reduce_join(selectors: &mut [Vec<String>]) -> String {
 
 /// true if the selector part is a simple selector that can be moved into `:is()`
 fn is_compound_part(part: &str) -> bool {
-    let lower = part.to_lowercase();
+    let lower = lowercase(part);
     !part.trim().is_empty()
         && part != "&"
         && !is_combinator(part)
         && !part.starts_with("::")
-        && !matches!(lower.as_str(), ":before" | ":after" | ":first-line" | ":first-letter")
+        && !matches!(&*lower, ":before" | ":after" | ":first-line" | ":first-letter")
 }
 
 /// factor the common prefix of the selectors of a rule into `:is()`. `None` when the selectors cannot be factored

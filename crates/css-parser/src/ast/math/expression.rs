@@ -4,7 +4,7 @@
 
 use crate::ast::arena::{is_numeric_token_type, AstArena, TokenField, TokenValue};
 use crate::ast::math::math::{compute, rem, NumOrFraction};
-use crate::ast::types::EnumToken;
+use crate::ast::types::{EnumAstNodeStatus, EnumToken};
 use crate::parser::utils::text::equals_ignore_case;
 use crate::printer::render::{render_value, RenderOptions};
 use crate::syntax::constants::MATH_FUNCS;
@@ -109,6 +109,11 @@ pub fn evaluate(arena: &AstArena, tokens: &[u32]) -> Vec<u32> {
 /// evaluate an array of tokens. the tokens are moved into the result
 fn evaluate_tokens(arena: &AstArena, tokens: Vec<u32>) -> Vec<u32> {
     let t = |x: u32| arena.data_types.get(x);
+    // a malformed expression that a substituted function may complete is not evaluated: `calc(1px var(--op) 2px)`, see
+    // parse_declaration()
+    if tokens.len() == 1 && arena.flags.get(tokens[0]) & EnumAstNodeStatus::Malformed != 0 {
+        return tokens;
+    }
     if tokens.len() == 1
         && matches!(t(tokens[0]), EnumToken::MathFunctionTokenType | EnumToken::FunctionTokenType)
         && is_math_func(&str_of(arena, tokens[0]))
@@ -663,9 +668,9 @@ fn convert_unit(arena: &AstArena, token: u32, target: u32) -> Option<u32> {
         NumOrFraction::Num(n) => n,
         NumOrFraction::Fraction(n, d) => n / d,
     };
-    let unit = arena.resolve_string(arena.unit.get(target)).to_string();
-    let a = arena.with_string(arena.unit.get(token), |u| canonical_value(typ, &u.to_ascii_lowercase(), value))?;
-    let b = canonical_value(typ, &unit.to_ascii_lowercase(), 1.0)?;
+    let unit = arena.resolve_string(arena.unit.get(target));
+    let a = canonical_value(typ, &arena.resolve_string(arena.lower_string_id(arena.unit.get(token))), value)?;
+    let b = canonical_value(typ, &arena.resolve_string(arena.lower_string_id(arena.unit.get(target))), 1.0)?;
     Some(token_at(arena, typ, token, TokenValue::Num(a / b), Some(&unit)))
 }
 
@@ -682,8 +687,8 @@ fn ratio(arena: &AstArena, l: u32, r: u32) -> Option<u32> {
         NumOrFraction::Num(n) => n,
         NumOrFraction::Fraction(n, d) => n / d,
     };
-    let l_unit = arena.with_string(arena.unit.get(l), |s| s.to_ascii_lowercase());
-    let r_unit = arena.with_string(arena.unit.get(r), |s| s.to_ascii_lowercase());
+    let l_unit = arena.resolve_string(arena.lower_string_id(arena.unit.get(l)));
+    let r_unit = arena.resolve_string(arena.lower_string_id(arena.unit.get(r)));
     let val = if l_unit == r_unit {
         // the same unit: the fraction is kept when it is shorter (`10px / 3px` is 10/3)
         let (a, b) = (as_number(v1), as_number(v2));
@@ -1020,7 +1025,12 @@ fn is_scalar_token(arena: &AstArena, token: u32) -> bool {
 
 /// generate a binary expression tree
 pub fn build_expression(arena: &AstArena, tokens: &[u32]) -> u32 {
-    let filtered: Vec<u32> = tokens.iter().copied().filter(|&t| arena.data_types.get(t) != EnumToken::WhitespaceTokenType).collect();
+    // the comments are not operands: `calc(1px /* c */ + 2px)`
+    let filtered: Vec<u32> = tokens
+        .iter()
+        .copied()
+        .filter(|&t| !matches!(arena.data_types.get(t), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType))
+        .collect();
     let first = factor(arena, filtered, &["/", "*"]);
     factor(arena, first, &["+", "-"]).first().copied().unwrap_or(0)
 }

@@ -199,6 +199,10 @@ pub struct Arena {
     pub spans: Column<u64>,
     /// validation errors by node id
     pub errors: RefCell<HashMap<u32, Vec<ErrorDescription>>>,
+    /// 1 for the ids that have an entry in `errors`: a recycled id is removed from the errors only when it has errors,
+    /// the map is not read for the other ids. a mark may be kept after the errors are removed: the id is then removed
+    /// from the map again when it is recycled
+    error_marks: RefCell<Vec<u8>>,
     /// head of the list of recycled node ids, linked through `next_sibling`
     free_list: Cell<u32>,
     /// incremented when the columns are reallocated: the javascript views are recreated
@@ -257,6 +261,7 @@ impl Arena {
             color_type: Column::new(size),
             spans: Column::new(size),
             errors: RefCell::new(HashMap::default()),
+            error_marks: RefCell::new(Vec::new()),
             free_list: Cell::new(0),
             generation: Cell::new(0),
             transferred: Cell::new(false),
@@ -340,6 +345,33 @@ impl Arena {
         id
     }
 
+    /// store the errors of an id and mark it, see `error_marks`
+    fn set_error_list(&self, id: u32, errors: Vec<ErrorDescription>) {
+        {
+            let mut marks = self.error_marks.borrow_mut();
+            let index = id as usize;
+            if index >= marks.len() {
+                let size = (index + 1).max(marks.len() * 2).max(1024);
+                marks.resize(size, 0);
+            }
+            marks[index] = 1;
+        }
+        self.errors.borrow_mut().insert(id, errors);
+    }
+
+    /// mark every id of `errors`: the map is replaced
+    fn mark_all_errors(&self) {
+        let mut marks = self.error_marks.borrow_mut();
+        marks.clear();
+        for &id in self.errors.borrow().keys() {
+            let index = id as usize;
+            if index >= marks.len() {
+                marks.resize((index + 1).max(1024), 0);
+            }
+            marks[index] = 1;
+        }
+    }
+
     /// recycle a detached leaf node that is no longer referenced: its id is reused by the next allocation
     pub fn recycle(&self, id: u32) {
         self.data_types.set(id, 0);
@@ -350,8 +382,14 @@ impl Arena {
         self.flags.set(id, 0);
         self.color_type.set(id, 0);
         self.spans.set(id, 0);
-        if !self.errors.borrow().is_empty() {
-            self.errors.borrow_mut().remove(&id);
+        {
+            let mut marks = self.error_marks.borrow_mut();
+            if let Some(mark) = marks.get_mut(id as usize) {
+                if *mark != 0 {
+                    *mark = 0;
+                    self.errors.borrow_mut().remove(&id);
+                }
+            }
         }
         self.next_sibling.set(id, self.free_list.get());
         self.free_list.set(id);
@@ -1519,6 +1557,7 @@ impl Arena {
         }
         self.import_columns(t);
         *self.errors.borrow_mut() = node_errors;
+        self.mark_all_errors();
         self.current.set(next as u32 - 1);
         self.free_list.set(0);
         mapping
@@ -1603,7 +1642,7 @@ impl Arena {
     pub fn set_errors(&self, id: u32, errors: Option<Vec<ErrorDescription>>) {
         match errors {
             Some(errors) if !errors.is_empty() => {
-                self.errors.borrow_mut().insert(id, errors);
+                self.set_error_list(id, errors);
             }
             _ => {
                 self.errors.borrow_mut().remove(&id);
@@ -1683,6 +1722,7 @@ impl Arena {
         self.current.set(properties.current);
         self.strings().import(&properties.strings);
         *self.errors.borrow_mut() = properties.errors.iter().cloned().collect();
+        self.mark_all_errors();
         self.transferred.set(false);
     }
 
@@ -2034,7 +2074,7 @@ impl AstArena {
             self.append_token_list(id, tokens);
         }
         if let Some(errors) = errors.filter(|e| !e.is_empty()) {
-            self.errors.borrow_mut().insert(id, errors);
+            self.set_error_list(id, errors);
         }
         id
     }
@@ -2058,7 +2098,7 @@ impl AstArena {
             self.append_token_list(id, tokens);
         }
         if let Some(errors) = errors.filter(|e| !e.is_empty()) {
-            self.errors.borrow_mut().insert(id, errors);
+            self.set_error_list(id, errors);
         }
         id
     }
@@ -2072,7 +2112,7 @@ impl AstArena {
             self.append_token_list(id, val);
         }
         if let Some(errors) = errors.filter(|e| !e.is_empty()) {
-            self.errors.borrow_mut().insert(id, errors);
+            self.set_error_list(id, errors);
         }
         id
     }
@@ -2419,7 +2459,7 @@ impl AstArena {
         self.copy_span(target, id);
         let errors = self.errors.borrow().get(&id).cloned();
         if let Some(errors) = errors {
-            self.errors.borrow_mut().insert(target, errors);
+            self.set_error_list(target, errors);
         }
         target
     }
@@ -2450,7 +2490,7 @@ impl AstArena {
         }
         let errors = self.errors.borrow().get(&id).cloned();
         if let Some(errors) = errors {
-            self.errors.borrow_mut().insert(target, errors);
+            self.set_error_list(target, errors);
         }
         let is_node = flags & (EnumAstNodeStatus::HasChildren | EnumAstNodeStatus::HasValues) != 0;
         if !is_node || deep || flags & EnumAstNodeStatus::HasValues == 0 {
@@ -2501,7 +2541,7 @@ impl AstArena {
             self.set_location(target, Some(source.get_source(id)), Some(source.get_span_start(id)), Some(source.get_span_end(id)));
         }
         if let Some(errors) = source.errors.borrow().get(&id) {
-            self.errors.borrow_mut().insert(target, errors.clone());
+            self.set_error_list(target, errors.clone());
         }
         let mut token = source.first_token.get(id);
         while token != 0 {
@@ -2742,7 +2782,7 @@ impl AstArena {
             self.set_location(id, plain_u32(loc.get("srcId")), plain_u32(loc.get("sta")), plain_u32(loc.get("end")));
         }
         if let Some(errors) = node.get("errors").as_array().filter(|e| !e.is_empty()) {
-            self.errors.borrow_mut().insert(id, errors.iter().map(ErrorDescription::from_plain).collect());
+            self.set_error_list(id, errors.iter().map(ErrorDescription::from_plain).collect());
         }
         if let Some(children) = node.get("chi").as_array() {
             if self.flags.get(id) & EnumAstNodeStatus::HasChildren != 0 {

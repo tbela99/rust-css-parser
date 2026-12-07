@@ -79,6 +79,8 @@ impl MinifyFeature for ComputeShorthandFeature {
             let mut first = 0u32;
             // at-rule without a block that ends the segment
             let mut boundary = 0u32;
+            // the declarations of the segment and their leading comments, in order
+            let mut nodes: Vec<u32> = Vec::new();
             while child != 0 {
                 let mut last = child;
                 if !do_not_sort {
@@ -101,7 +103,7 @@ impl MinifyFeature for ComputeShorthandFeature {
                     while node != next {
                         let next_node = arena.next_sibling.get(node);
                         arena.detach(node);
-                        list.add_declaration(arena, node);
+                        nodes.push(node);
                         node = next_node;
                     }
                 } else if first == 0 {
@@ -110,6 +112,16 @@ impl MinifyFeature for ComputeShorthandFeature {
                 child = next;
             }
             if has_declarations {
+                // the declarations overridden by a valid declaration that follows them are removed, from the last to
+                // the first: the overridden declarations are not validated
+                if !do_not_sort {
+                    list.remove_overridden(arena, &mut nodes);
+                }
+                for &node in &nodes {
+                    if node != 0 {
+                        list.add_declaration(arena, node);
+                    }
+                }
                 // the declarations are inserted before the rules of the segment
                 let reference = if first != 0 { first } else { boundary };
                 for node in list.iterate(arena) {

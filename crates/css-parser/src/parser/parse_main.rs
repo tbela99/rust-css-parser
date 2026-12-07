@@ -1446,7 +1446,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                     fn_: Some(Box::new(|ar, value, _| {
                         let tv = ar.data_types.get(value);
                         if tv == EnumToken::PseudoClassTokenType || tv == EnumToken::PseudoElementTokenType {
-                            let val = ar.resolve_string(ar.string_value.get(value)).to_lowercase();
+                            let val = ar.resolve_string(ar.lower_string_id(ar.string_value.get(value)));
                             if val == ":local" || val == ":global" {
                                 let next = ar.next_sibling.get(value);
                                 ar.detach(value);
@@ -1455,7 +1455,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                                 }
                             }
                         } else if tv == EnumToken::PseudoClassFuncTokenType {
-                            let val = ar.resolve_string(ar.string_value.get(value)).to_lowercase();
+                            let val = ar.resolve_string(ar.lower_string_id(ar.string_value.get(value)));
                             if val == ":global" || val == ":local" {
                                 let children = ar.tokens(value);
                                 if val == ":global" {
@@ -1508,7 +1508,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
             let selector: String = a.tokens(node).iter().map(|&tk| render_value_default(a, tk)).collect();
             a.name.set(node, a.intern_string(&selector));
         } else if node_type == EnumToken::AtRuleNodeType || node_type == EnumToken::KeyframesAtRuleNodeType {
-            let val = s(a.name.get(node)).to_lowercase();
+            let val = a.resolve_string(a.lower_string_id(a.name.get(node)));
             if a.first_token.get(node) == 0 {
                 let tokens = parse_string(a, &s(a.string_value.get(node)));
                 a.set_token_list(node, &tokens);

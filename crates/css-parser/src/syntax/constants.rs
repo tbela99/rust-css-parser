@@ -1,6 +1,7 @@
 //! Port of `src/syntax/constants.ts`.
 
 use crate::ast::types::EnumToken;
+use crate::parser::utils::text::lowercase;
 use crate::plain::Plain;
 use crate::utils::fx::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -27,7 +28,7 @@ pub fn reg_match_radial_gradient(name: &str) -> bool {
 }
 
 fn match_prefixed_gradient(name: &str, kind: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+    let lower = lowercase(name);
     let Some(rest) = ["-webkit", "-o", "-moz"].iter().find_map(|p| lower.strip_prefix(p)) else {
         return false;
     };

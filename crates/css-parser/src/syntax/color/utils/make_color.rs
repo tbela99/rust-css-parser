@@ -1,6 +1,7 @@
 //! Port of `src/syntax/color/utils/make-color.ts`.
 
 use super::values::hex2;
+use crate::syntax::color::utils::color_type::color_type_key;
 use crate::ast::arena::{AstArena, TokenValue};
 use crate::ast::types::{ColorType, EnumToken};
 use crate::parser::utils::text::equals_ignore_case;
@@ -51,6 +52,6 @@ pub fn make_color(arena: &AstArena, kind: u8, components: &[u32], alpha: Option<
         let len = components.len();
         components[len - 2] = arena.create_token(EnumToken::LiteralTokenType, TokenValue::Str("/"), None);
     }
-    let name = ColorType::name(kind).unwrap_or("").to_lowercase();
-    Some(arena.create_color(&name, kind, Some(&components)))
+    let name = color_type_key(kind);
+    Some(arena.create_color(name, kind, Some(&components)))
 }

@@ -191,7 +191,7 @@ pub fn parse_at_rule_support_syntax(arena: &AstArena, stream: &mut Vec<u32>, con
             }
             EnumToken::ColonTokenType => stack.push(current),
             EnumToken::IdenTokenType => {
-                let val = arena.resolve_string(arena.string_value.get(current)).to_lowercase();
+                let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(current)));
                 if val == "not" {
                     stack.push(current);
                     arena.data_types.set(current, EnumToken::NotTokenType);

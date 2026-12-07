@@ -2,6 +2,7 @@
 //! the custom function calls by the result of the function (<https://drafts.csswg.org/css-mixins-1/#mixin-rule>).
 
 use super::r#type::FeatureWalkMode;
+use crate::parser::utils::text::lowercase;
 use super::{FeatureResult, MinifyFeature, SharedFeature};
 use crate::ast::arena::{AstArena, StrOrId, TokenValue};
 use crate::ast::minify::{split_rule, MinifyContext};
@@ -264,7 +265,7 @@ fn initial_value_of(syntax: &str) -> Option<String> {
             if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-') {
                 return None;
             }
-            if let Some(value) = defaults(&name.to_lowercase()) {
+            if let Some(value) = defaults(&lowercase(name)) {
                 return Some(value.to_string());
             }
         } else {
@@ -347,7 +348,7 @@ fn is_nesting_part(part: &str) -> bool {
     if part == "&" {
         return true;
     }
-    let lower = part.to_ascii_lowercase();
+    let lower = lowercase(part);
     ["is", "where"].iter().any(|f| {
         lower
             .strip_prefix(':')

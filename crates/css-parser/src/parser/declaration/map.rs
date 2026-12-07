@@ -939,8 +939,8 @@ impl PropertyMap {
             }
         }
         if !self.exact && values.len() == 1 && arena.string_value.get(values[0]) != 0 {
-            let lower = arena.resolve_string(arena.string_value.get(values[0])).to_lowercase();
-            if defaults.contains(&lower.as_str()) && self.initial() != lower {
+            let lower = arena.resolve_string(arena.lower_string_id(arena.string_value.get(values[0])));
+            if defaults.contains(&lower.as_str()) && self.initial() != &*lower {
                 values = self.parse(arena, self.initial());
             }
         }

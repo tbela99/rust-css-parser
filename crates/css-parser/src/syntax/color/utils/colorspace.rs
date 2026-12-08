@@ -1,5 +1,6 @@
 //! Port of `src/syntax/color/utils/colorspace.ts`.
 
+use crate::syntax::constants::predefined_rgb_color_spaces;
 use super::components::get_color_components;
 use crate::ast::arena::AstArena;
 use crate::parser::utils::text::equals_ignore_case;
@@ -31,7 +32,7 @@ pub fn get_color_space(arena: &AstArena, color: u32) -> Option<String> {
         "cmyk".into()
     } else if name.starts_with("xyz") {
         "xyz".into()
-    } else if ["srgb", "srgb-linear", "display-p3", "a98-rgb", "prophoto-rgb", "rec2020", "rgb"].iter().any(|t| equals_ignore_case(t, &name)) {
+    } else if std::iter::once("rgb").chain(predefined_rgb_color_spaces().iter().copied()).any(|t| equals_ignore_case(t, &name)) {
         "rgb".into()
     } else {
         // `name.slice(-3)`

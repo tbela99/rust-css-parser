@@ -1647,7 +1647,7 @@ pub static NODES: &[Node] = &[
     /* 1634 */ Seq(&[1617], &[false]),
     /* 1635 */ Seq(&[1600, 46, 1613], &[false, false, false]),
     /* 1636 */ Seq(&[1635], &[false]),
-    /* 1637 */ Ref(1398),
+    /* 1637 */ Leaf("line-names", 0),
     /* 1638 */ Opt(1637),
     /* 1639 */ Opt(1622),
     /* 1640 */ Seq(&[1638, 99, 1639, 1638], &[false, false, true, true]),

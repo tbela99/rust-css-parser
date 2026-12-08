@@ -2,26 +2,18 @@
 //!
 //! The mixed values are javascript arrays that may hold `undefined` (`color[3]` of an opaque color): `Option<f64>`.
 
-use super::color::{get_number, minmax};
-use super::hsl::srgb2hslvalues;
-use super::hwb::{hwbvalues, srgb2hwb};
-use super::lab::srgb2labvalues;
-use super::lch::{get_lch_components, srgb2lch, xyz2lchvalues};
-use super::oklab::srgb2oklab;
-use super::oklch::{get_oklch_components, srgb2oklch};
-use super::p3::{srgb2lp3values, srgb2p3values};
-use super::prophotorgb::srgb2prophotorgbvalues;
-use super::rec2020::srgb2rec2020values;
-use super::a98rgb::srgb2a98values;
-use super::srgb::{hslvalues, srgb2lsrgbvalues, srgbvalues};
+use super::color::{color_values, get_number, minmax, values_token};
+use super::hub::convert_values;
+use super::hwb::hwbvalues;
+use super::lch::get_lch_components;
+use super::oklch::get_oklch_components;
+use super::srgb::hslvalues;
+use super::utils::color_type::{color_type_of, is_hdr_color};
 use super::utils::components::get_color_components;
-use super::utils::values::{at, opt};
-use super::xyz::srgb2xyz_d65;
-use super::xyzd50::{xyz_d65_to_d50, xyzd502lch};
 use crate::ast::arena::{AstArena, TokenValue};
 use crate::ast::types::{ColorType, EnumAstNodeStatus, EnumToken};
 use crate::parser::utils::text::equals_ignore_case;
-use crate::syntax::syntax::{is_polar_colorspace, is_rectangular_orthogonal_colorspace};
+use crate::syntax::syntax::{is_polar_colorspace, is_rectangular_orthogonal_colorspace, parse_color};
 
 type JsValues = Vec<Option<f64>>;
 
@@ -68,6 +60,15 @@ fn get(values: &JsValues, i: usize) -> Option<f64> {
     values.get(i).copied().flatten()
 }
 
+/// an lch or oklch color without chroma, black or white: its hue is powerless. the converted values are not rounded,
+/// they are compared to `epsilon`. `white`: the lightness of white
+fn is_achromatic(color: &JsValues, white: f64) -> bool {
+    let chroma = get(color, 1).unwrap_or(f64::NAN);
+    let lightness = get(color, 0).unwrap_or(f64::NAN);
+    let e = crate::syntax::constants::epsilon;
+    (-e < chroma && chroma < e) || (-e < lightness && lightness < e) || (white - e < lightness && lightness < white + e)
+}
+
 struct Mix {
     color: JsValues,
     alpha: f64,
@@ -86,9 +87,11 @@ pub fn color_mix(arena: &AstArena, args: &[u32]) -> Option<u32> {
     let mut total_percentage = 0.0f64;
     let mut left_over_percentage = 0.0f64;
     let mut color_space = String::from("oklab");
-    let mut hue_interpolation_method = String::from("shorter");
+    // the hue is interpolated in the polar color spaces only: the third channel of a rectangular color space (the `b`
+    // of lab) is not a hue. `color-mix(in lab, red, blue)` was interpolated with the shorter hue
+    let mut hue_interpolation_method: Option<String> = None;
     let mut percentages: Vec<Option<f64>> = Vec::new();
-    let mut srgb_component_values: Vec<JsValues> = Vec::new();
+    let mut component_values: Vec<JsValues> = Vec::new();
     let mut color_components: Vec<Vec<u32>> = Vec::new();
     let mut colors: Vec<u32> = Vec::new();
     if typ(i) == EnumToken::IdenTokenType {
@@ -106,13 +109,14 @@ pub fn color_mix(arena: &AstArena, args: &[u32]) -> Option<u32> {
         } else if is_polar_colorspace(arena, args[i]) {
             color_space = s(i);
             i += 1;
+            hue_interpolation_method = Some(String::from("shorter"));
             if typ(i) != EnumToken::IdenTokenType && typ(i) != EnumToken::ColorTokenType {
                 return None;
             }
             if typ(i) == EnumToken::IdenTokenType && !equals_ignore_case(&s(i), "hue") {
-                hue_interpolation_method = s(i);
+                hue_interpolation_method = Some(s(i));
                 i += 1;
-                if !matches!(hue_interpolation_method.as_str(), "increasing" | "decreasing" | "longer" | "shorter") {
+                if !matches!(hue_interpolation_method.as_deref(), Some("increasing" | "decreasing" | "longer" | "shorter")) {
                     return None;
                 }
                 let v = s(i);
@@ -133,31 +137,17 @@ pub fn color_mix(arena: &AstArena, args: &[u32]) -> Option<u32> {
         }
         // typescript: a `null` list throws when it is read
         color_components.push(get_color_components(arena, args[i]).unwrap_or_default());
-        let values = srgbvalues(arena, args[i])?;
+        // the colors are converted to the color space of the interpolation through xyz-d65, see convert_values()
+        let color = color_values(arena, if typ(i) == EnumToken::IdenTokenType { parse_color(arena, args[i]) } else { args[i] });
+        let target = color_type_of(&color_space);
+        // device-cmyk() is not allowed in color-mix()
+        let color = color.filter(|c| c.kind != ColorType::DEVICE_CMYK)?;
+        let mut values = convert_values(color.kind, target?, &color.values)?;
+        if let Some(alpha) = color.alpha.filter(|&a| a != 1.0) {
+            values.push(alpha);
+        }
         colors.push(process_powerless_components(arena, args[i]));
-        let (r, g, b, a) = (at(&values, 0), at(&values, 1), at(&values, 2), opt(&values, 3));
-        let values: Vec<f64> = match color_space.as_str() {
-            "srgb" => values,
-            "display-p3" => srgb2p3values(r, g, b, a),
-            "display-p3-linear" => srgb2lp3values(r, g, b, a),
-            "a98-rgb" => srgb2a98values(r, g, b, a),
-            "prophoto-rgb" => srgb2prophotorgbvalues(r, g, b, a),
-            "srgb-linear" => srgb2lsrgbvalues(r, g, b, a),
-            "rec2020" => srgb2rec2020values(r, g, b, a),
-            "xyz" | "xyz-d65" => srgb2xyz_d65(r, g, b, a),
-            "xyz-d50" => {
-                let v = srgb2xyz_d65(r, g, b, a);
-                xyz_d65_to_d50(at(&v, 0), at(&v, 1), at(&v, 2), opt(&v, 3))
-            }
-            "hsl" => srgb2hslvalues(r, g, b, a),
-            "hwb" => srgb2hwb(r, g, b, a),
-            "lab" => srgb2labvalues(r, g, b, a),
-            "lch" => srgb2lch(r, g, b, a),
-            "oklab" => srgb2oklab(r, g, b, a),
-            "oklch" => srgb2oklch(r, g, b, a),
-            _ => return None,
-        };
-        srgb_component_values.push(values.into_iter().map(Some).collect());
+        component_values.push(values.into_iter().map(Some).collect());
         i += 1;
         if i >= args.len() {
             missing_percentage_count += 1;
@@ -200,9 +190,9 @@ pub fn color_mix(arena: &AstArena, args: &[u32]) -> Option<u32> {
         }
     }
     let is_lch_or_oklch = color_space == "lch" || color_space == "oklch";
-    let mut stack: Vec<Mix> = (0..srgb_component_values.len())
+    let mut stack: Vec<Mix> = (0..component_values.len())
         .rev()
-        .map(|i| Mix { color: srgb_component_values[i].clone(), alpha: percentages.get(i).copied().flatten().unwrap_or(f64::NAN) })
+        .map(|i| Mix { color: component_values[i].clone(), alpha: percentages.get(i).copied().flatten().unwrap_or(f64::NAN) })
         .collect();
     let comp = |ci: usize, idx: usize| color_components.get(ci).and_then(|c| c.get(idx)).copied();
     let is_none_iden = |t: Option<u32>| {
@@ -232,8 +222,7 @@ pub fn color_mix(arena: &AstArena, args: &[u32]) -> Option<u32> {
         let last = &stack[n - 1].color;
         if (get(last, 2) == Some(0.0) && is_none_iden(comp(0, offset1 + 2)))
             || powerless(comp(0, 2))
-            || (is_lch_or_oklch
-                && (get(last, 1) == Some(0.0) || get(last, 0) == Some(0.0) || get(last, 0) == Some(l_max(colors[0]))))
+            || (is_lch_or_oklch && is_achromatic(last, l_max(colors[0])))
         {
             let v = get(&stack[n - 2].color, 2);
             set(&mut stack[n - 1].color, 2, v);
@@ -259,15 +248,14 @@ pub fn color_mix(arena: &AstArena, args: &[u32]) -> Option<u32> {
         }
         if (get(&r2.color, 2) == Some(0.0) && is_none_iden(comp(ci, offset1 + 2)))
             || powerless(comp(ci, offset1 + 2))
-            || (is_lch_or_oklch
-                && (get(&r2.color, 1) == Some(0.0) || get(&r2.color, 0) == Some(0.0) || get(&r2.color, 0) == Some(l_max(color))))
+            || (is_lch_or_oklch && is_achromatic(&r2.color, l_max(color)))
         {
             set(&mut r2.color, 2, get(&r1.color, 2));
         }
-        {
+        if let Some(hue_interpolation_method) = &hue_interpolation_method {
             let (hue_index, multiplier) = if color_space == "hwb" || color_space == "hsl" { (0, 360.0) } else { (2, 1.0) };
             let (h1, h2) = interpolate_hue(
-                &hue_interpolation_method,
+                hue_interpolation_method,
                 get(&r1.color, hue_index).unwrap_or(f64::NAN) * multiplier,
                 get(&r2.color, hue_index).unwrap_or(f64::NAN) * multiplier,
             );
@@ -293,15 +281,14 @@ pub fn color_mix(arena: &AstArena, args: &[u32]) -> Option<u32> {
     }
     let number = |v: f64| arena.create_token(EnumToken::NumberTokenType, TokenValue::Num(v), None);
     match color_space.as_str() {
-        "xyz" | "xyz-d65" | "xyz-d50" => {
-            let values = if color_space == "xyz-d50" {
-                xyzd502lch(values[0], values[1], values[2], opt(&values, 3))
-            } else {
-                xyz2lchvalues(values[0], values[1], values[2], opt(&values, 3))
-            };
-            let chi: Vec<u32> = values.iter().map(|&v| number(v)).collect();
-            Some(arena.create_color("lch", ColorType::LCH, Some(&chi)))
-        }
+        // the xyz colors are not converted to lch: the hdr colors would lose information, see convert_color()
+        "xyz" | "xyz-d65" | "xyz-d50" => values_token(
+            arena,
+            if color_space == "xyz-d50" { ColorType::XYZ_D50 } else { ColorType::XYZ_D65 },
+            &values[..3],
+            values.get(3).copied(),
+            colors.iter().any(|&color| is_hdr_color(arena, color)),
+        ),
         "srgb" | "srgb-linear" | "a98-rgb" | "rec2020" | "display-p3" | "display-p3-linear" | "prophoto-rgb" => {
             let mut chi = vec![arena.create_token(EnumToken::IdenTokenType, TokenValue::Str(&color_space), None)];
             chi.extend(values.iter().map(|&v| number(v)));
@@ -328,7 +315,7 @@ pub fn color_mix(arena: &AstArena, args: &[u32]) -> Option<u32> {
                 arena.data_types.set(components[1], EnumToken::PercentageTokenType);
                 arena.data_types.set(components[2], EnumToken::PercentageTokenType);
             }
-            let kin = ColorType::value(&color_space.to_uppercase().replace('-', "_")).unwrap_or(0);
+            let kin = color_type_of(&color_space).unwrap_or(ColorType::NONE);
             Some(arena.create_color(&color_space, kin, Some(&components)))
         }
         _ => None,
@@ -352,7 +339,7 @@ fn process_powerless_components(arena: &AstArena, color: u32) -> u32 {
             let epsilon = if kin == ColorType::LCH { 0.0015 } else { 0.000004 };
             let none = |t: u32| arena.reset_token(t, EnumToken::IdenTokenType, TokenValue::Str("none"), None);
             let flag = |t: u32| arena.flags.set(t, arena.flags.get(t) | EnumAstNodeStatus::PowerlessColorComponent);
-            if values[0] < epsilon || (values[0] - max).abs() < epsilon {
+            if values[0] < epsilon || (max - epsilon < values[0] && values[0] < max + epsilon) {
                 arena.reset_token(components[0], EnumToken::NumberTokenType, TokenValue::Num(if values[0] < epsilon { 0.0 } else { max }), None);
                 none(components[1]);
                 none(components[2]);

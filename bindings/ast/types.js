@@ -31,6 +31,12 @@ export const ColorType = Object.freeze({
     "DISPLAY_P3_LINEAR": 27,
     "CONTRAST_COLOR": 28,
     "COLOR_LAYERS": 29,
+    "REC2100_PQ": 30,
+    "REC2100_HLG": 31,
+    "REC2100_LINEAR": 32,
+    "JZAZBZ": 33,
+    "JZCZHZ": 34,
+    "ICTCP": 35,
     "RGB": 5,
     "HSL": 6,
     "XYZ": 21,
@@ -61,6 +67,12 @@ export const ColorType = Object.freeze({
     "27": "DISPLAY_P3_LINEAR",
     "28": "CONTRAST_COLOR",
     "29": "COLOR_LAYERS",
+    "30": "REC2100_PQ",
+    "31": "REC2100_HLG",
+    "32": "REC2100_LINEAR",
+    "33": "JZAZBZ",
+    "34": "JZCZHZ",
+    "35": "ICTCP",
     "5": "RGB",
     "6": "HSL",
     "21": "XYZ",
@@ -86,6 +98,10 @@ export const EnumAstNodeStatus = Object.freeze({
     "Matched": 1048576,
     "LegacyColorSyntax": 2097152,
     "ModernColorSyntax": 4194304,
+    "HdrPrecision": 8388608,
+    "HdrColor": 16777216,
+    "ColorFallback": 33554432,
+    "Preserve": 67108864,
     "1": "Validated",
     "2": "Invalid",
     "4": "Unvalidated",
@@ -104,6 +120,10 @@ export const EnumAstNodeStatus = Object.freeze({
     "1048576": "Matched",
     "2097152": "LegacyColorSyntax",
     "4194304": "ModernColorSyntax",
+    "8388608": "HdrPrecision",
+    "16777216": "HdrColor",
+    "33554432": "ColorFallback",
+    "67108864": "Preserve",
 });
 
 export const EnumToken = Object.freeze({
@@ -250,6 +270,7 @@ export const EnumToken = Object.freeze({
     "UniCodeRange": 141,
     "AttrFunctionTokenDefType": 142,
     "AttrFunctionTokenType": 143,
+    "LineNamesTokenType": 144,
     "Time": 26,
     "Iden": 8,
     "EOF": 49,
@@ -270,6 +291,7 @@ export const EnumToken = Object.freeze({
     "Resolution": 28,
     "Whitespace": 37,
     "IdenList": 72,
+    "LineNames": 144,
     "DashedIden": 9,
     "GridTemplateFunc": 73,
     "ImageFunc": 20,
@@ -413,6 +435,7 @@ export const EnumToken = Object.freeze({
     "28": "Resolution",
     "37": "Whitespace",
     "72": "IdenList",
+    "144": "LineNames",
     "9": "DashedIden",
     "73": "GridTemplateFunc",
     "20": "ImageFunc",
@@ -420,6 +443,33 @@ export const EnumToken = Object.freeze({
     "2": "CDOCOMMNodeType",
     "18": "TimingFunction",
     "17": "TimelineFunction",
+});
+
+export const Features = Object.freeze({
+    "NONE": 0,
+    "EXPAND_NESTING_RULES": 1,
+    "IF_SYNTAX": 2,
+    "MIXINS": 4,
+    "REMOVE_PREFIXES": 8,
+    "HDR_COLORS": 16,
+    "COMPUTE_CALC_EXPRESSION": 32,
+    "COMPUTE_SHORTHAND": 64,
+    "COMPUTE_TRANSFORM": 128,
+    "INLINE_CSS_VARIABLES": 256,
+    "DEFAULT": 224,
+    "ALL": 511,
+    "0": "NONE",
+    "1": "EXPAND_NESTING_RULES",
+    "2": "IF_SYNTAX",
+    "4": "MIXINS",
+    "8": "REMOVE_PREFIXES",
+    "16": "HDR_COLORS",
+    "32": "COMPUTE_CALC_EXPRESSION",
+    "64": "COMPUTE_SHORTHAND",
+    "128": "COMPUTE_TRANSFORM",
+    "256": "INLINE_CSS_VARIABLES",
+    "224": "DEFAULT",
+    "511": "ALL",
 });
 
 export const MergeRulesEnum = Object.freeze({
@@ -455,6 +505,21 @@ export const ModuleScopeEnumOptions = Object.freeze({
     "128": "Pure",
     "256": "ICSS",
     "512": "Shortest",
+});
+
+export const SYNTAX_LOWERED_SHIFT = 27;
+
+export const SyntaxLoweredEnum = Object.freeze({
+    "ExpandNestingRulesLowered": 134217728,
+    "IfSyntaxLowered": 268435456,
+    "MixinsLowered": 536870912,
+    "PrefixesLowered": 1073741824,
+    "HdrColorLowered": -2147483648,
+    "134217728": "ExpandNestingRulesLowered",
+    "268435456": "IfSyntaxLowered",
+    "536870912": "MixinsLowered",
+    "1073741824": "PrefixesLowered",
+    "-2147483648": "HdrColorLowered",
 });
 
 export const WalkerEvent = Object.freeze({

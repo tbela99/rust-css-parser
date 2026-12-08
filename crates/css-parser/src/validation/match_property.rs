@@ -268,6 +268,16 @@ pub fn match_property(arena: &AstArena, property: &Syntax, context: &Context, op
             success = t == EnumToken::IdenTokenType
                 && get_syntax_config()["mediaFeatures"].get(&*lowercase(&str_of(token.unwrap()))).is_some();
         }
+        "line-names" => {
+            // the line names of a grid property are a token, see parse_line_names(): `[a b]`. the brackets are matched
+            // by the definition otherwise
+            if t == EnumToken::LineNamesTokenType {
+                success = true;
+            } else {
+                let parsed = get_parsed_syntax(ValidationSyntaxGroupEnum::Syntaxes, val);
+                return match_syntax(arena, parsed.as_deref().map(|v| v.as_slice()), context, options);
+            }
+        }
         "dashed-ident" | "extension-name" | "custom-property-name" => success = t == EnumToken::DashedIdenTokenType,
         "namespace-prefix" | "ident" | "ident-token" | "custom-ident" | "counter-name" | "counter-style-name" => {
             success = t == EnumToken::IdenTokenType || t == EnumToken::DashedIdenTokenType;

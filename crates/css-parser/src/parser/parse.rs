@@ -3,6 +3,7 @@
 //! `doParse()` / `doParseSync()`: see `parse_main.rs`. this module holds the statement parsers (`parseNode()`,
 //! `parseAtRule()`), the token parsers (`parseString()`, `parseTokens()`) and their helpers.
 
+use crate::utils::time::Millis;
 use crate::ast::arena::{AstArena, StrOrId, TokenField, TokenValue};
 use crate::parser::utils::text::lowercase;
 use crate::ast::types::{EnumAstNodeStatus, EnumToken};
@@ -23,7 +24,7 @@ use crate::parser::utils::text::{camelize, dasherize, equals_ignore_case};
 use crate::parser::utils::token::trim_white_space_tokens;
 use crate::printer::render::{render_value, render_value_default};
 use crate::syntax::constants::{is_function_def_type, tokens_func_def_map, PAGE_MARGIN_BOX_TYPE};
-use crate::syntax::syntax::{get_color_status, is_valid_color, parse_color};
+use crate::syntax::syntax::{find_unknown_unit, is_valid_color, parse_color};
 use crate::types::ErrorDescription;
 use crate::validation::config::get_syntax_rule;
 use crate::validation::match_::{create_validation_context, drop_error, match_all_syntaxes, match_selector_syntax, token_location, trim_array};
@@ -39,10 +40,10 @@ pub struct ParseResultStats {
     pub bytes_in: u64,
     pub imported_bytes_in: u64,
     pub tokenize: String,
-    pub parse: String,
-    pub minify: String,
-    pub module: Option<String>,
-    pub total: String,
+    pub parse: Millis,
+    pub minify: Millis,
+    pub module: Option<Millis>,
+    pub total: Millis,
     pub imports: Vec<ParseResultStats>,
     pub nodes_count: u64,
     pub tokens_count: u64,
@@ -53,9 +54,6 @@ impl ParseResultStats {
         Self {
             src: src.to_string(),
             tokenize: "0ms".into(),
-            parse: "0ms".into(),
-            minify: "0ms".into(),
-            total: "0ms".into(),
             ..Default::default()
         }
     }
@@ -101,10 +99,10 @@ pub fn create_comment_node(arena: &AstArena, token: u32) -> u32 {
 pub fn arena_capacity(tokenizer: &Tokenizer) -> usize {
     // a stream: the size of the css when it is known, the arena is allocated as for an ArrayBuffer
     let length = tokenizer.stream_length().max(tokenizer.expected_length());
-    if length == 0 {
+    if length == 0 && tokenizer.is_streaming() {
         4096
     } else {
-        (1usize << 25).min(length.div_ceil(4) + 1024)
+        (1usize << 25).min(length.div_ceil(4) + 64)
     }
 }
 
@@ -147,6 +145,19 @@ pub fn allocate_whitespace(arena: &AstArena, source_index: u32, start: u32, end:
     arena.data_types.set(item, EnumToken::WhitespaceTokenType);
     arena.set_token_location(item, source_index, start, end);
     item
+}
+
+/// true if the statement is the declaration of a custom property: `--a:`, followed by a block. the value of a custom
+/// property may contain blocks (`--a: {b: c}`), the statement is not a rule. a statement of the stylesheet is a rule
+pub fn is_custom_property_statement(arena: &AstArena, tokens: &[u32], context: u32) -> bool {
+    if arena.data_types.get(context) == EnumToken::StyleSheetNodeType {
+        return false;
+    }
+    let mut it = tokens
+        .iter()
+        .map(|&x| arena.data_types.get(x))
+        .filter(|&k| k != EnumToken::WhitespaceTokenType && k != EnumToken::CommentTokenType);
+    it.next() == Some(EnumToken::DashedIdenTokenType) && it.next() == Some(EnumToken::ColonTokenType)
 }
 
 /// true if the token ends a statement or a block: the whitespace that precedes it is not significant
@@ -309,6 +320,7 @@ pub fn parse_node(
         }
         let at_options = ParserOptions { nested_rule: Some(nested_rule), ..options.clone() };
         let node = parse_at_rule(arena, tokens, context, &at_options, errors, Some(t(delim) == EnumToken::BlockStartTokenType))?;
+        check_unknown_unit(arena, node, options, errors);
         if arena.flags.get(node) & INVALID_STATES != 0 {
             invalid_nodes.push(node);
         }
@@ -405,6 +417,58 @@ fn render_skip_comments(arena: &AstArena, stream: &[u32], options: &ParserOption
 }
 
 /// parse an at-rule
+/// an at-rule whose prelude contains a dimension with an unknown unit (see `is_known_unit`) is unknown, like a rule
+/// whose selector contains an unknown pseudo: `@media (min-width: 10foo)`. it is preserved in lenient mode, rejected
+/// otherwise. the prelude is unknown when it is valid, or when its errors are the errors of the dimensions with an
+/// unknown unit: the validation of the prelude does not match the unknown unit. `@supports` tests the support of a
+/// feature: its conditions are not checked
+fn check_unknown_unit(arena: &AstArena, node: u32, options: &ParserOptions, errors: &mut Vec<ErrorDescription>) {
+    if arena.data_types.get(node) != EnumToken::AtRuleNodeType
+        || arena.flags.get(node) & (EnumAstNodeStatus::Unknown | EnumAstNodeStatus::Disallowed | EnumAstNodeStatus::Malformed) != 0
+        || arena.resolve_string(arena.lower_string_id(arena.name.get(node))) == "supports"
+    {
+        return;
+    }
+    let node_errors: Vec<ErrorDescription> = arena.get_errors(node).unwrap_or_default();
+    let mut unknown_unit = find_unknown_unit(arena, &arena.tokens(node));
+    // the tokens of a prelude that is not valid may not be kept: the unknown unit is the node of an error
+    for error in &node_errors {
+        if unknown_unit != 0 {
+            break;
+        }
+        if let Some(n) = error.node {
+            unknown_unit = find_unknown_unit(arena, &[n]);
+        }
+    }
+    if unknown_unit == 0 {
+        return;
+    }
+    // the prelude is not valid for another reason
+    if arena.flags.get(node) & (EnumAstNodeStatus::Invalid | EnumAstNodeStatus::ValidationFailed) != 0
+        && node_errors.iter().any(|error| error.node.map_or(true, |n| find_unknown_unit(arena, &[n]) == 0))
+    {
+        return;
+    }
+    // the errors of the unknown units are not reported: the at-rule is unknown
+    for error in &node_errors {
+        if let Some(index) = errors.iter().position(|e| e == error) {
+            errors.remove(index);
+        }
+    }
+    let mut error = if options.lenient == Some(false) { ErrorDescription::drop("unknown unit") } else { ErrorDescription::ignore("unknown unit") }.with_node(unknown_unit);
+    error.location = token_location(arena, unknown_unit, options);
+    if options.lenient == Some(false) {
+        errors.push(error.clone());
+    }
+    arena.flags.set(
+        node,
+        (arena.flags.get(node)
+            & !(EnumAstNodeStatus::Validated | EnumAstNodeStatus::Invalid | EnumAstNodeStatus::ValidationFailed | EnumAstNodeStatus::Unvalidated))
+            | EnumAstNodeStatus::Unknown,
+    );
+    arena.set_errors(node, Some(vec![error]));
+}
+
 pub fn parse_at_rule(
     arena: &AstArena,
     stream: &mut Vec<u32>,
@@ -622,6 +686,18 @@ pub fn parse_at_rule(
             }) {
                 let inner = arena.tokens(stream[0]);
                 stream.splice(0..1, inner);
+                // the url is written as a string: `@import url(a.css)` is `@import "a.css"`. a url token is written
+                // without url(): `@import a.css` is not valid
+                for &x in stream.iter() {
+                    if t(x) == EnumToken::UrlTokenTokenType {
+                        arena.data_types.set(x, EnumToken::StringTokenType);
+                        // the value of a url token is its source text: it does not contain a quote, a whitespace or a
+                        // newline that is not escaped
+                        let quoted = format!("\"{}\"", arena.resolve_string(arena.string_value.get(x)));
+                        arena.string_value.set(x, arena.intern_string(&quoted));
+                        break;
+                    }
+                }
             }
             at_rule_end = last_or(stream, at_rule);
             let state = if ok { EnumAstNodeStatus::Validated } else { EnumAstNodeStatus::Invalid };
@@ -968,8 +1044,7 @@ pub fn parse_rule_content(content: &str, arena: Rc<AstArena>, parse_color: Optio
         validation: Some(false),
         lenient: Some(true),
         nesting_rules: Some(true),
-        expand_nesting_rules: Some(false),
-        evaluate_mixins: Some(false),
+        features: Some(crate::ast::types::Features::DEFAULT),
         parse_color: Some(parse_color.unwrap_or(true)),
         source: Some(source.clone()),
         sources_map: Some(sources),
@@ -1075,9 +1150,12 @@ pub fn parse_tokens(arena: &AstArena, tokens: &mut Vec<u32>, options: Option<&Pa
             arena.set_token_list(func, &inner);
             arena.set_span(func, arena.get_source_id(func), arena.get_span_start(func), arena.get_span_end(tk));
             i = index as isize;
+            if t(func) == EnumToken::ColorTokenType {
+                crate::syntax::color::utils::color_type::alias_color_space(arena, func);
+            }
             if t(func) == EnumToken::ColorTokenType && parse_colors {
                 // the arguments of the color are checked: an invalid color is marked, it is not parsed
-                get_color_status(arena, func, None, true);
+                crate::parser::utils::declaration::check_color(arena, func);
                 parse_color(arena, func);
             }
             stack.pop();

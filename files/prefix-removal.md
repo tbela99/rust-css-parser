@@ -6,7 +6,7 @@ category: Guides
 
 ## Prefix Removal
 
-Vendor prefixes can be removed by enabling the `removePrefix` flag.
+Vendor prefixes are removed with the `Features.REMOVE_PREFIXES` flag: `{features: Features.DEFAULT | Features.REMOVE_PREFIXES}`.
 
 ```ts   
 
@@ -118,9 +118,9 @@ const css = `
 
 `;
 const result = await transformSync(css, {
+            features: Features.DEFAULT | Features.REMOVE_PREFIXES,
 
-            beautify: true,
-            removePrefix: true
+            beautify: true
         }
 );
 

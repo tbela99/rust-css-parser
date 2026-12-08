@@ -621,9 +621,11 @@
                 "none",
                 "initial"
             ],
-            "default": [],
+            "default": [
+                "1"
+            ],
             "mapping": {
-                "0 1 auto": "initial",
+                "initial": "0 auto",
                 "0 0 auto": "none",
                 "1 1 auto": "auto"
             }
@@ -632,9 +634,10 @@
             {
                 "shorthand": "flex-grow",
                 "properties": {
-                    "required": true,
                     "keywords": [],
-                    "default": [],
+                    "default": [
+                        "1"
+                    ],
                     "types": [
                         "Number"
                     ]
@@ -644,7 +647,9 @@
                 "shorthand": "flex-shrink",
                 "properties": {
                     "keywords": [],
-                    "default": [],
+                    "default": [
+                        "1"
+                    ],
                     "types": [
                         "Number"
                     ]
@@ -661,10 +666,14 @@
                         "content",
                         "auto"
                     ],
-                    "default": [],
-                    "required": true,
+                    "default": [
+                        "0%"
+                    ],
                     "types": [
                         "Length",
+                        "Perc"
+                    ],
+                    "keepZeroUnit": [
                         "Perc"
                     ]
                 }
@@ -1126,7 +1135,6 @@
                 "none"
             ],
             "default": [
-                "0",
                 "none"
             ]
         },
@@ -1142,6 +1150,230 @@
             {
                 "shorthand": "border-width",
                 "properties": {}
+            },
+            {
+                "shorthand": "border-top-color",
+                "properties": {
+                    "map": "border",
+                    "shorthand": "border-top",
+                    "types": [
+                        "Color"
+                    ],
+                    "default": [
+                        "currentcolor"
+                    ],
+                    "keywords": []
+                }
+            },
+            {
+                "shorthand": "border-top-style",
+                "properties": {
+                    "map": "border",
+                    "shorthand": "border-top",
+                    "types": [],
+                    "default": [
+                        "none"
+                    ],
+                    "keywords": [
+                        "none",
+                        "hidden",
+                        "dotted",
+                        "dashed",
+                        "solid",
+                        "double",
+                        "groove",
+                        "ridge",
+                        "inset",
+                        "outset"
+                    ]
+                }
+            },
+            {
+                "shorthand": "border-top-width",
+                "properties": {
+                    "map": "border",
+                    "shorthand": "border-top",
+                    "types": [
+                        "Length",
+                        "Perc"
+                    ],
+                    "default": [
+                        "medium"
+                    ],
+                    "keywords": [
+                        "thin",
+                        "medium",
+                        "thick"
+                    ]
+                }
+            },
+            {
+                "shorthand": "border-right-color",
+                "properties": {
+                    "map": "border",
+                    "shorthand": "border-right",
+                    "types": [
+                        "Color"
+                    ],
+                    "default": [
+                        "currentcolor"
+                    ],
+                    "keywords": []
+                }
+            },
+            {
+                "shorthand": "border-right-style",
+                "properties": {
+                    "map": "border",
+                    "shorthand": "border-right",
+                    "types": [],
+                    "default": [
+                        "none"
+                    ],
+                    "keywords": [
+                        "none",
+                        "hidden",
+                        "dotted",
+                        "dashed",
+                        "solid",
+                        "double",
+                        "groove",
+                        "ridge",
+                        "inset",
+                        "outset"
+                    ]
+                }
+            },
+            {
+                "shorthand": "border-right-width",
+                "properties": {
+                    "map": "border",
+                    "shorthand": "border-right",
+                    "types": [
+                        "Length",
+                        "Perc"
+                    ],
+                    "default": [
+                        "medium"
+                    ],
+                    "keywords": [
+                        "thin",
+                        "medium",
+                        "thick"
+                    ]
+                }
+            },
+            {
+                "shorthand": "border-bottom-color",
+                "properties": {
+                    "map": "border",
+                    "shorthand": "border-bottom",
+                    "types": [
+                        "Color"
+                    ],
+                    "default": [
+                        "currentcolor"
+                    ],
+                    "keywords": []
+                }
+            },
+            {
+                "shorthand": "border-bottom-style",
+                "properties": {
+                    "map": "border",
+                    "shorthand": "border-bottom",
+                    "types": [],
+                    "default": [
+                        "none"
+                    ],
+                    "keywords": [
+                        "none",
+                        "hidden",
+                        "dotted",
+                        "dashed",
+                        "solid",
+                        "double",
+                        "groove",
+                        "ridge",
+                        "inset",
+                        "outset"
+                    ]
+                }
+            },
+            {
+                "shorthand": "border-bottom-width",
+                "properties": {
+                    "map": "border",
+                    "shorthand": "border-bottom",
+                    "types": [
+                        "Length",
+                        "Perc"
+                    ],
+                    "default": [
+                        "medium"
+                    ],
+                    "keywords": [
+                        "thin",
+                        "medium",
+                        "thick"
+                    ]
+                }
+            },
+            {
+                "shorthand": "border-left-color",
+                "properties": {
+                    "map": "border",
+                    "shorthand": "border-left",
+                    "types": [
+                        "Color"
+                    ],
+                    "default": [
+                        "currentcolor"
+                    ],
+                    "keywords": []
+                }
+            },
+            {
+                "shorthand": "border-left-style",
+                "properties": {
+                    "map": "border",
+                    "shorthand": "border-left",
+                    "types": [],
+                    "default": [
+                        "none"
+                    ],
+                    "keywords": [
+                        "none",
+                        "hidden",
+                        "dotted",
+                        "dashed",
+                        "solid",
+                        "double",
+                        "groove",
+                        "ridge",
+                        "inset",
+                        "outset"
+                    ]
+                }
+            },
+            {
+                "shorthand": "border-left-width",
+                "properties": {
+                    "map": "border",
+                    "shorthand": "border-left",
+                    "types": [
+                        "Length",
+                        "Perc"
+                    ],
+                    "default": [
+                        "medium"
+                    ],
+                    "keywords": [
+                        "thin",
+                        "medium",
+                        "thick"
+                    ]
+                }
             }
         ]
     ],
@@ -1153,7 +1385,6 @@
                 "none"
             ],
             "default": [
-                "0",
                 "none"
             ]
         },
@@ -1292,7 +1523,6 @@
                 "none"
             ],
             "default": [
-                "0",
                 "none"
             ]
         },
@@ -1431,7 +1661,6 @@
                 "none"
             ],
             "default": [
-                "0",
                 "none"
             ]
         },
@@ -1497,7 +1726,7 @@
                 "outside"
             ],
             "default": [
-                "none",
+                "disc",
                 "outside"
             ]
         },
@@ -1566,7 +1795,6 @@
                 "none"
             ],
             "default": [
-                "0",
                 "none",
                 "currentcolor"
             ]
@@ -1621,6 +1849,156 @@
                         "thin",
                         "medium",
                         "thick"
+                    ]
+                }
+            }
+        ]
+    ],
+    [
+        {
+            "shorthand": "column-rule",
+            "pattern": "column-rule-color column-rule-style column-rule-width",
+            "keywords": [
+                "none"
+            ],
+            "default": [
+                "none",
+                "medium",
+                "currentcolor"
+            ]
+        },
+        [
+            {
+                "shorthand": "column-rule-color",
+                "properties": {
+                    "types": [
+                        "Color"
+                    ],
+                    "default": [
+                        "currentcolor"
+                    ],
+                    "keywords": [
+                        "currentcolor"
+                    ]
+                }
+            },
+            {
+                "shorthand": "column-rule-style",
+                "properties": {
+                    "types": [],
+                    "default": [
+                        "none"
+                    ],
+                    "keywords": [
+                        "none",
+                        "ridge",
+                        "inset",
+                        "solid",
+                        "dotted",
+                        "dashed",
+                        "double",
+                        "groove",
+                        "hidden",
+                        "outset"
+                    ]
+                }
+            },
+            {
+                "shorthand": "column-rule-width",
+                "properties": {
+                    "types": [
+                        "Length",
+                        "Perc"
+                    ],
+                    "default": [
+                        "medium"
+                    ],
+                    "keywords": [
+                        "thin",
+                        "thick",
+                        "medium"
+                    ]
+                }
+            }
+        ]
+    ],
+    [
+        {
+            "shorthand": "text-decoration",
+            "pattern": "text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness",
+            "keywords": [
+                "none"
+            ],
+            "default": [
+                "none",
+                "auto",
+                "solid",
+                "currentcolor"
+            ]
+        },
+        [
+            {
+                "shorthand": "text-decoration-line",
+                "properties": {
+                    "multiple": true,
+                    "types": [],
+                    "default": [
+                        "none"
+                    ],
+                    "keywords": [
+                        "none",
+                        "blink",
+                        "overline",
+                        "underline",
+                        "line-through",
+                        "grammar-error",
+                        "spelling-error"
+                    ]
+                }
+            },
+            {
+                "shorthand": "text-decoration-style",
+                "properties": {
+                    "types": [],
+                    "default": [
+                        "solid"
+                    ],
+                    "keywords": [
+                        "wavy",
+                        "solid",
+                        "double",
+                        "dotted",
+                        "dashed"
+                    ]
+                }
+            },
+            {
+                "shorthand": "text-decoration-color",
+                "properties": {
+                    "types": [
+                        "Color"
+                    ],
+                    "default": [
+                        "currentcolor"
+                    ],
+                    "keywords": [
+                        "currentcolor"
+                    ]
+                }
+            },
+            {
+                "shorthand": "text-decoration-thickness",
+                "properties": {
+                    "types": [
+                        "Length",
+                        "Perc"
+                    ],
+                    "default": [
+                        "auto"
+                    ],
+                    "keywords": [
+                        "auto",
+                        "from-font"
                     ]
                 }
             }
@@ -2280,6 +2658,208 @@
     ],
     [
         {
+            "shorthand": "text-wrap",
+            "pattern": "text-wrap-mode text-wrap-style",
+            "keywords": [],
+            "default": [
+                "wrap"
+            ]
+        },
+        [
+            {
+                "shorthand": "text-wrap-mode",
+                "properties": {
+                    "keywords": [
+                        "wrap",
+                        "nowrap"
+                    ],
+                    "default": [
+                        "wrap"
+                    ],
+                    "types": []
+                }
+            },
+            {
+                "shorthand": "text-wrap-style",
+                "properties": {
+                    "keywords": [
+                        "auto",
+                        "stable",
+                        "pretty",
+                        "balance",
+                        "avoid-short-last-line"
+                    ],
+                    "default": [
+                        "auto"
+                    ],
+                    "types": []
+                }
+            }
+        ]
+    ],
+    [
+        {
+            "shorthand": "text-box",
+            "pattern": "text-box-trim text-box-edge",
+            "keywords": [
+                "normal"
+            ],
+            "default": [
+                "trim-both"
+            ]
+        },
+        [
+            {
+                "shorthand": "text-box-trim",
+                "properties": {
+                    "keywords": [
+                        "none",
+                        "normal",
+                        "trim-end",
+                        "trim-both",
+                        "trim-start"
+                    ],
+                    "default": [
+                        "trim-both"
+                    ],
+                    "mapping": {
+                        "normal": "none"
+                    },
+                    "types": []
+                }
+            },
+            {
+                "shorthand": "text-box-edge",
+                "properties": {
+                    "multiple": true,
+                    "keywords": [
+                        "ex",
+                        "cap",
+                        "auto",
+                        "text",
+                        "alphabetic",
+                        "ideographic",
+                        "ideographic-ink"
+                    ],
+                    "default": [
+                        "auto"
+                    ],
+                    "types": [],
+                    "mapping": {
+                        "text text": "text",
+                        "ideographic ideographic": "ideographic",
+                        "ideographic-ink ideographic-ink": "ideographic-ink"
+                    }
+                }
+            }
+        ]
+    ],
+    [
+        {
+            "shorthand": "position-try",
+            "pattern": "position-try-order position-try-fallbacks",
+            "keywords": [
+                "none"
+            ],
+            "default": [
+                "none"
+            ]
+        },
+        [
+            {
+                "shorthand": "position-try-order",
+                "properties": {
+                    "keywords": [
+                        "normal",
+                        "most-width",
+                        "most-height",
+                        "most-block-size",
+                        "most-inline-size"
+                    ],
+                    "default": [
+                        "normal"
+                    ],
+                    "types": []
+                }
+            },
+            {
+                "shorthand": "position-try-fallbacks",
+                "properties": {
+                    "multiple": true,
+                    "keywords": [
+                        "top",
+                        "end",
+                        "none",
+                        "left",
+                        "right",
+                        "x-end",
+                        "y-end",
+                        "start",
+                        "flip-x",
+                        "flip-y",
+                        "center",
+                        "bottom",
+                        "x-start",
+                        "y-start",
+                        "span-all",
+                        "span-top",
+                        "span-end",
+                        "self-end",
+                        "span-left",
+                        "block-end",
+                        "flip-block",
+                        "flip-start",
+                        "span-right",
+                        "span-x-end",
+                        "self-x-end",
+                        "span-y-end",
+                        "self-y-end",
+                        "inline-end",
+                        "span-start",
+                        "self-start",
+                        "flip-inline",
+                        "span-bottom",
+                        "block-start",
+                        "span-x-start",
+                        "self-x-start",
+                        "span-y-start",
+                        "self-y-start",
+                        "inline-start",
+                        "span-self-end",
+                        "span-block-end",
+                        "self-block-end",
+                        "span-self-x-end",
+                        "span-self-y-end",
+                        "span-inline-end",
+                        "self-inline-end",
+                        "span-self-start",
+                        "span-block-start",
+                        "self-block-start",
+                        "span-self-x-start",
+                        "span-self-y-start",
+                        "span-inline-start",
+                        "self-inline-start",
+                        "span-self-block-end",
+                        "span-self-inline-end",
+                        "span-self-block-start",
+                        "span-self-inline-start"
+                    ],
+                    "default": [
+                        "none"
+                    ],
+                    "required": true,
+                    "types": [
+                        "DashedIden"
+                    ],
+                    "separator": {
+                        "typ": "Comma"
+                    }
+                }
+            }
+        ]
+    ],
+    [
+        {
             "shorthand": "background",
             "pattern": "background-image background-attachment background-origin background-clip background-color background-repeat background-position background-size",
             "keywords": [
@@ -2287,14 +2867,7 @@
             ],
             "default": [
                 "0 0",
-                "none",
-                "auto",
-                "repeat",
-                "transparent",
-                "#0000",
-                "scroll",
-                "padding-box",
-                "border-box"
+                "none"
             ],
             "multiple": true,
             "set": {
@@ -2860,7 +3433,7 @@
             "multiple": false,
             "mapping": {
                 "auto auto": "auto",
-                "auto/auto": "auto"
+                "auto / auto": "auto"
             }
         },
         [
@@ -2928,7 +3501,7 @@
             ],
             "multiple": false,
             "mapping": {
-                "auto/auto": "auto"
+                "auto / auto": "auto"
             }
         },
         [
@@ -2975,6 +3548,83 @@
     ],
     [
         {
+            "shorthand": "grid",
+            "pattern": "grid-template grid-auto-rows grid-auto-columns grid-auto-flow",
+            "keywords": [
+                "none"
+            ],
+            "default": [
+                "none"
+            ],
+            "mapping": {
+                "none / none": "none"
+            }
+        },
+        [
+            {
+                "shorthand": "grid-template",
+                "properties": {
+                    "types": [
+                        "String",
+                        "Perc",
+                        "Length",
+                        "Flex",
+                        "LineNames",
+                        "GridTemplateFunc"
+                    ],
+                    "default": [
+                        "none"
+                    ],
+                    "keepDefault": true,
+                    "multiple": true,
+                    "keywords": [
+                        "none",
+                        "auto",
+                        "subgrid",
+                        "masonry",
+                        "auto-fit",
+                        "auto-fill",
+                        "min-content",
+                        "max-content"
+                    ]
+                }
+            },
+            {
+                "shorthand": "grid-auto-rows",
+                "properties": {
+                    "types": [],
+                    "default": [
+                        "auto"
+                    ],
+                    "keywords": []
+                }
+            },
+            {
+                "shorthand": "grid-auto-columns",
+                "properties": {
+                    "types": [],
+                    "default": [
+                        "auto"
+                    ],
+                    "keywords": []
+                }
+            },
+            {
+                "shorthand": "grid-auto-flow",
+                "properties": {
+                    "types": [],
+                    "default": [
+                        "row"
+                    ],
+                    "keywords": [
+                        "row"
+                    ]
+                }
+            }
+        ]
+    ],
+    [
+        {
             "shorthand": "grid-template",
             "pattern": "grid-template-areas grid-template-rows grid-template-columns",
             "keywords": [
@@ -2983,12 +3633,7 @@
             "default": [
                 "none"
             ],
-            "multiple": false,
-            "mapping": {
-                "none none": "none",
-                "none/none": "none",
-                "none none/none": "none"
-            }
+            "multiple": false
         },
         [
             {
@@ -3001,11 +3646,10 @@
                         "none"
                     ],
                     "multiple": true,
+                    "keepDefault": true,
                     "keywords": [
-                        "none",
-                        "auto"
-                    ],
-                    "mapping": {}
+                        "none"
+                    ]
                 }
             },
             {
@@ -3013,38 +3657,57 @@
                 "properties": {
                     "types": [
                         "Perc",
-                        "Iden",
                         "Length",
-                        "Flex"
+                        "Flex",
+                        "LineNames"
                     ],
                     "default": [
                         "none"
                     ],
+                    "keepDefault": true,
                     "multiple": true,
                     "keywords": [
-                        "none"
-                    ]
+                        "none",
+                        "auto",
+                        "subgrid",
+                        "masonry",
+                        "auto-fit",
+                        "auto-fill",
+                        "min-content",
+                        "max-content"
+                    ],
+                    "interleave": {
+                        "with": "grid-template-areas",
+                        "exclude": [
+                            "repeat"
+                        ]
+                    }
                 }
             },
             {
                 "shorthand": "grid-template-columns",
                 "properties": {
                     "types": [
+                        "Length",
+                        "Flex",
                         "Perc",
                         "Iden",
-                        "Length",
-                        "Flex"
+                        "LineNames"
                     ],
                     "default": [
                         "none"
                     ],
+                    "keepDefault": true,
+                    "previous": "grid-template-rows",
                     "prefix": {
                         "typ": "Literal",
                         "val": "/"
                     },
                     "multiple": true,
                     "keywords": [
-                        "none"
+                        "none",
+                        "auto",
+                        "subgrid"
                     ]
                 }
             }

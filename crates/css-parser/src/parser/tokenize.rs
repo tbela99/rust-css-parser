@@ -241,7 +241,7 @@ fn build_tables() -> Tables {
     assign(&TIMELINE_FUNC, EnumToken::TimelineFunctionTokenDefType, "(", false, &mut definitions, &mut items);
     assign(&SUPPORT_FUNC, EnumToken::SupportsFunctionTokenDefType, "(", false, &mut definitions, &mut items);
     assign(&TIMING_FUNC, EnumToken::TimingFunctionTokenDefType, "(", false, &mut definitions, &mut items);
-    assign(&COLORS_FUNC, EnumToken::ColorFunctionTokenDefType, "(", false, &mut definitions, &mut items);
+    assign(COLORS_FUNC(), EnumToken::ColorFunctionTokenDefType, "(", false, &mut definitions, &mut items);
     assign(&MATH_FUNCS, EnumToken::MathFunctionTokenDefType, "(", false, &mut definitions, &mut items);
     assign(&TRANSFORM_FUNCTIONS, EnumToken::TransformFunctionTokenDefType, "(", true, &mut definitions, &mut items);
     assign(&WHEN_ELSE_FUNC, EnumToken::WhenElseFunctionTokenDefType, "(", false, &mut definitions, &mut items);

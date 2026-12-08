@@ -162,6 +162,11 @@ pub struct ParserOptions {
     pub convert_color: Option<ConvertColor>,
     pub with_parents: Option<bool>,
     pub output: Option<String>,
+    /// `features?: Features`: the flags of the features, `Features::DEFAULT` when it is not set. the deprecated
+    /// boolean options set or clear their flag, see `resolve_features()`
+    pub features: Option<u32>,
+    /// `hdrColorType?: ColorType`: the color type the hdr colors are converted to (`Features::HDR_COLORS`)
+    pub hdr_color_type: Option<u8>,
 }
 
 impl ParserOptions {
@@ -173,6 +178,12 @@ impl ParserOptions {
     /// `options.validation` is truthy
     pub fn validation(&self) -> bool {
         self.validation == Some(true)
+    }
+
+    /// `(options.features ?? Features.DEFAULT) & flag`
+    #[inline]
+    pub fn has_feature(&self, flag: u32) -> bool {
+        self.features.unwrap_or(crate::ast::types::Features::DEFAULT) & flag != 0
     }
 }
 
@@ -314,11 +325,15 @@ impl ParserOptions {
                 "convertColor" => {
                     o.convert_color = Some(match &value {
                         HostDef::Number(n) => ConvertColor::Type(*n as u8),
-                        HostDef::Str(name) => ConvertColor::Type(crate::ast::types::ColorType::value(&name.to_uppercase().replace('-', "_")).unwrap_or(0)),
+                        HostDef::Str(name) => ConvertColor::Type(
+                            crate::syntax::color::utils::color_type::color_type_of(name).unwrap_or(crate::ast::types::ColorType::HEX),
+                        ),
                         other => ConvertColor::Bool(truthy(other)),
                     })
                 }
                 "withParents" => o.with_parents = b(),
+                "features" => o.features = n().map(|n| n as u32),
+                "hdrColorType" => o.hdr_color_type = n().map(|n| n as u8),
                 "output" => o.output = s(),
                 _ => {}
             }

@@ -10,6 +10,10 @@
 //! keys with `localeCompare()` (see [`locale_compare`]) or by utf-16 code units (`Array.prototype.sort()`), the
 //! `JSON.stringify()` formatting and the string concatenation of missing values (`undefined`).
 
+#[path = "constants.rs"]
+mod constants;
+
+use constants::{build_constants, fetch_text, parse_color_names, split_top_level_alternatives, stringify_constants, summarize_constants_changes, COLOR_NAMES_URL};
 use regex::{NoExpand, Regex};
 use serde_json::{Map, Value};
 use std::cell::RefCell;
@@ -1418,10 +1422,26 @@ fn run() -> Result<()> {
     let previous_origins: Origins = std::fs::read_to_string(&origins_file).ok().and_then(|c| serde_json::from_str(&c).ok()).map_or_else(Origins::new, |v| parse_origins(&v));
 
     let json = generator.json.clone();
+
+    // the constants derived from the syntax file and from the local patch (color functions, color spaces, named colors,
+    // vendor prefixed aliases), read by src/syntax/constants.rs. they are updated every time the syntax file is updated,
+    // see scripts/constants.rs
+    let constants_file = output_directory.join("constants.json");
+    let previous_constants: Option<Value> = std::fs::read_to_string(&constants_file).ok().and_then(|c| serde_json::from_str(&c).ok());
+    let constants = build_constants(&json, &generator.local_patch, &parse_color_names(&fetch_text(COLOR_NAMES_URL, USER_AGENT)?), &mut |message| eprintln!("{}", message));
+
     std::fs::write(&output_file, serde_json::to_string(&json).expect("json")).map_err(|e| format!("{}: {}", output_file.display(), e))?;
     std::fs::write(&origins_file, serialize_origins(&collect_origins(&json, &generator.origins))).map_err(|e| format!("{}: {}", origins_file.display(), e))?;
+    std::fs::write(&constants_file, stringify_constants(&constants)).map_err(|e| format!("{}: {}", constants_file.display(), e))?;
 
-    let summary = generator.summarize_changes(previous.as_ref(), &json, &previous_origins);
+    let constants_changes = summarize_constants_changes(previous_constants.as_ref(), &constants);
+    let mut summary = generator.summarize_changes(previous.as_ref(), &json, &previous_origins);
+
+    if let Some(stripped) = summary.strip_suffix("\nno changes") {
+        summary = format!("{}\n{}", stripped, if constants_changes.is_empty() { "no changes" } else { "no syntax changes" });
+    }
+
+    let summary = std::iter::once(summary).chain(constants_changes).collect::<Vec<_>>().join("\n");
 
     println!("{}", summary);
 
@@ -1433,38 +1453,6 @@ fn run() -> Result<()> {
     }
 
     Ok(())
-}
-
-/// split a syntax at its top level `|`: the `|` inside `[ ]`, `( )` and `{ }` are not separators
-/// (`splitTopLevelAlternatives()`)
-fn split_top_level_alternatives(syntax: &str) -> Vec<String> {
-    let chars: Vec<char> = syntax.chars().collect();
-    let mut parts: Vec<String> = Vec::new();
-    let mut depth: i32 = 0;
-    let mut start: usize = 0;
-    let mut quote: Option<char> = None;
-
-    for i in 0..chars.len() {
-        let c = chars[i];
-
-        if let Some(q) = quote {
-            if c == q {
-                quote = None;
-            }
-        } else if c == '\'' || c == '"' {
-            quote = Some(c);
-        } else if c == '[' || c == '(' || c == '{' {
-            depth += 1;
-        } else if c == ']' || c == ')' || c == '}' {
-            depth -= 1;
-        } else if c == '|' && depth == 0 && (i == 0 || chars[i - 1] != '|') && chars.get(i + 1) != Some(&'|') {
-            parts.push(chars[start..i].iter().collect::<String>().trim().to_string());
-            start = i + 1;
-        }
-    }
-
-    parts.push(chars[start..].iter().collect::<String>().trim().to_string());
-    parts
 }
 
 /// an at-rule defined with several forms (`@property <custom-property-name># { <declaration-list> } | @property

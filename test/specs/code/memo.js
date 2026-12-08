@@ -142,4 +142,86 @@ width: 10px;
             }
         });
     });
+
+    describe("arena memos", function () {
+        it("the renders of an arena with different options are the renders of a new arena #1", function () {
+            const css = `a { border-color: #fffff0; color: rgb(255 0 0 / 50%); background: linear-gradient(to right, #ff0000, blue) }
+/*! license */
+b { margin: 0px 0px; width: calc(1px + 2px) }`;
+            const options = [{}, { minify: false }, { beautify: true }, { convertColor: false }, { convertColor: ColorType.OKLCH }, { removeComments: true }, { removeComments: true, preserveLicense: true }, { minifyValues: false }, {}];
+            const shared = parseSync(css, { minify: false });
+
+            for (const option of options) {
+                const fresh = parseSync(css, { minify: false });
+
+                expect(render(shared.arena, shared.ast, option).code).equals(render(fresh.arena, fresh.ast, option).code);
+            }
+        });
+
+        it("a converted color is not modified #2", function () {
+            const result = parseSync(`a { border-color: #fffff0 }`, { minify: false });
+
+            expect(render(result.arena, result.ast, {}).code).equals("a{border-color:ivory}");
+            expect(render(result.arena, result.ast, { convertColor: false }).code).equals("a{border-color:#fffff0}");
+        });
+
+        it("the identical colors are checked once, the errors are reported for each of them #3", function () {
+            const result = transformSync(`a { color: rgb(300 0 0 / 2 3) } b { color: rgb(300 0 0 / 2 3) } c { background: color-mix(in srgb, red, rgb(1 2)) } d { background: color-mix(in srgb, red, rgb(1 2)) }`);
+
+            expect(result.errors.map((error) => error.message)).deep.equals([
+                "invalid number of arguments in rgb()",
+                "invalid number of arguments in rgb()",
+                "invalid number of arguments in rgb()",
+                "invalid color in color-mix()",
+                "invalid number of arguments in rgb()",
+                "invalid color in color-mix()",
+            ]);
+        });
+    });
+
+    describe("arena dispose", function () {
+        const css = `a { color: red; margin: 0px 0px } b { width: calc(1px + 2px) }`;
+
+        it("a disposed arena can no longer be used #1", function () {
+            const result = parseSync(css);
+
+            result.arena.dispose();
+            expect(() => render(result.arena, result.ast, {})).throws("the arena was disposed");
+            expect(() => result.arena.allocate()).throws("the arena was disposed");
+            // a second dispose does nothing
+            result.arena.dispose();
+        });
+
+        it("the arenas created after a dispose reuse its memory and hold their own nodes #2", function () {
+            const expected = transformSync(css).code;
+            const large = transformSync(`${css} ${css.replaceAll("a {", "c {")} @media print { ${css} }`);
+
+            large.arena.dispose();
+
+            for (let i = 0; i < 4; i++) {
+                const result = transformSync(css);
+
+                expect(result.code).equals(expected);
+                expect(render(result.arena, result.ast, {}).code).equals(expected);
+                expect(result.arena.toObject(result.ast).chi.length).equals(2);
+                result.arena.dispose();
+            }
+        });
+
+        it("Symbol.dispose disposes the arena of a result #3", function () {
+            if (typeof Symbol.dispose !== "symbol") {
+                return;
+            }
+
+            for (const result of [parseSync(css), transformSync(css)]) {
+                result[Symbol.dispose]();
+                expect(() => result.arena.allocate()).throws("the arena was disposed");
+            }
+
+            const parsed = parseSync(css);
+
+            parsed.arena[Symbol.dispose]();
+            expect(() => parsed.arena.allocate()).throws("the arena was disposed");
+        });
+    });
 }

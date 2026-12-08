@@ -69,7 +69,7 @@ fn evaluate_calc(arena: &AstArena, val: &mut [u32]) {
 fn reduce_ratio(arena: &AstArena, val: &mut Vec<u32>, options: &ParserOptions) {
     let filtered: Vec<u32> = val.iter().copied().filter(|&n| !is_ws(arena, n)).collect();
     if filtered.len() == 3 {
-        if options.compute_calc_expression == Some(true) {
+        if options.has_feature(crate::ast::types::Features::COMPUTE_CALC_EXPRESSION) {
             let div = gcd(arena.numeric_value.get(filtered[0]), arena.numeric_value.get(filtered[2]));
             if div > 1.0 {
                 arena.numeric_value.set(filtered[0], arena.numeric_value.get(filtered[0]) / div);
@@ -307,7 +307,7 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
                                 let filtered_names: Vec<u32> = names.iter().copied().filter(|&n| !is_ws(arena, n)).collect();
                                 let name = filtered_names.first().map_or(String::new(), |&n| arena.resolve_string(arena.string_value.get(n)).to_string());
                                 let info = get_mf_info(&name);
-                                if options.compute_calc_expression == Some(true)
+                                if options.has_feature(crate::ast::types::Features::COMPUTE_CALC_EXPRESSION)
                                     && (info.is_none() || !matches!(mf_type(info), Some(MediaFeatureType::KeywordType) | Some(MediaFeatureType::StringType)))
                                 {
                                     evaluate_calc(arena, &mut left);
@@ -362,7 +362,7 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
                             let filtered_names: Vec<u32> = names.iter().copied().filter(|&n| !is_ws(arena, n)).collect();
                             let name = filtered_names.first().map_or(String::new(), |&n| arena.resolve_string(arena.string_value.get(n)).to_string());
                             let info = get_mf_info(&name);
-                            if options.compute_calc_expression == Some(true)
+                            if options.has_feature(crate::ast::types::Features::COMPUTE_CALC_EXPRESSION)
                                 && (info.is_none() || !matches!(mf_type(info), Some(MediaFeatureType::KeywordType) | Some(MediaFeatureType::StringType)))
                             {
                                 evaluate_calc(arena, &mut values);

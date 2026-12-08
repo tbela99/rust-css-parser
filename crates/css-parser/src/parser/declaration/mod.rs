@@ -6,11 +6,10 @@
 
 pub mod list;
 pub mod map;
+pub mod remap;
 pub mod set;
-pub mod shorthands;
 
-use crate::ast::arena::{AstArena, TokenValue};
-use crate::ast::types::EnumToken;
+use crate::ast::arena::AstArena;
 use serde_json::Value;
 
 /// insertion ordered map with the semantics of the javascript `Map`
@@ -103,31 +102,6 @@ pub(crate) fn has_key(v: &Value, key: &str) -> bool {
 /// a string array of the configuration (empty when missing)
 pub(crate) fn str_list(v: &Value) -> Vec<&str> {
     v.as_array().map(|a| a.iter().filter_map(|s| s.as_str()).collect()).unwrap_or_default()
-}
-
-/// `EnumToken[config.typ]`
-pub(crate) fn config_type(config: &Value) -> u8 {
-    config.get("typ").and_then(|t| t.as_str()).and_then(EnumToken::value).unwrap_or(0)
-}
-
-/// create a token from the shorthand configuration (a whitespace without configuration)
-pub(crate) fn config_token(arena: &AstArena, config: Option<&Value>) -> u32 {
-    match config.filter(|c| !c.is_null()) {
-        None => arena.create_token(EnumToken::WhitespaceTokenType, TokenValue::None, None),
-        Some(config) => {
-            let val = config.get("val").and_then(|v| v.as_str());
-            arena.create_token(config_type(config), val.map_or(TokenValue::None, TokenValue::Str), None)
-        }
-    }
-}
-
-/// true if the token matches the configuration token
-pub(crate) fn match_config_token(arena: &AstArena, token: u32, config: Option<&Value>) -> bool {
-    let Some(config) = config.filter(|c| !c.is_null()) else {
-        return false;
-    };
-    arena.data_types.get(token) == config_type(config)
-        && config.get("val").and_then(|v| v.as_str()).is_none_or(|val| arena.string_equals(arena.string_value.get(token), val))
 }
 
 use std::cell::RefCell;

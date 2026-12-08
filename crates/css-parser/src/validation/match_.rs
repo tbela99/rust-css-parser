@@ -13,6 +13,7 @@ use super::parser::typedef::{MediaFeatureType, ValidationSyntaxGroupEnum, Valida
 use super::parser::types::{MatchMax, ValidationToken};
 use super::calc_type::{matches_calc_type, CalcTokens};
 use crate::ast::arena::AstArena;
+use crate::ast::cache::ArenaMemos;
 use crate::ast::strings::StringDerived;
 use crate::ast::types::EnumToken;
 use crate::options::ParserOptions;
@@ -259,6 +260,11 @@ pub fn is_mf_value(arena: &AstArena, feature_name: &str, tokens: &[u32], is_mf_r
         };
         let success = syntax.is_some_and(|syntax| matches_calc_type(arena, CalcTokens::Token(tokens[0]), syntax));
         return MFValue { valid: true, success, is_value_allowed: None, range: None };
+    }
+    // a dimension whose unit is not known (`(width >= 10foo)`) is not matched: the prelude is kept, the at-rule is
+    // unknown (see check_unknown_unit() in src/parser/parse.rs). it is preserved in lenient mode, rejected otherwise
+    if crate::syntax::syntax::find_unknown_unit(arena, &tokens) != 0 {
+        return MFValue { valid: true, success: true, is_value_allowed: None, range: None };
     }
     let success = match feature["type"].as_str().unwrap_or("") {
         MediaFeatureType::BooleanType => {
@@ -678,6 +684,30 @@ pub fn match_selector_syntax(
             if top(&stack).is_some_and(|x| SELECTOR_NODE_TYPES.contains(&x)) {
                 stack.pop();
             }
+            // the arguments of a pseudo function that has no syntax (an unknown pseudo function, see
+            // is_known_pseudo()) are not validated: the tokens are kept until the closing parenthesis. `:foo(1)`
+            if t(token) == EnumToken::PseudoClassFunctionTokenDefType && selector_function_syntax(arena, token).is_none() {
+                let mut depth = 1;
+                while depth > 0 {
+                    i += 1;
+                    if i >= stream.len() {
+                        break;
+                    }
+                    let typ = t(stream[i]);
+                    tokens.push(stream[i]);
+                    if is_function_def_type(typ) || typ == EnumToken::StartParensTokenType {
+                        depth += 1;
+                    } else if typ == EnumToken::EndParensTokenType {
+                        depth -= 1;
+                    }
+                }
+                // the parentheses are not balanced: the selector is malformed
+                if depth > 0 {
+                    return fail(format!("Unmatched token {}", token_type_name(t(token))), token);
+                }
+                i += 1;
+                continue;
+            }
             stack.push(token);
             i += 1;
             continue;
@@ -689,7 +719,8 @@ pub fn match_selector_syntax(
             stack.pop();
         }
         match t(token) {
-            EnumToken::PseudoClassFuncTokenType => {
+            // the arguments of a pseudo function that has no syntax are not validated
+            EnumToken::PseudoClassFuncTokenType if selector_function_syntax(arena, token).is_some() => {
                 let syntax = selector_function_syntax(arena, token);
                 // the children of the syntax are borrowed: the parsed syntax is shared (Rc)
                 let chi: &[Syntax] = syntax.as_ref().and_then(|s| s.first()).map_or(&[], |f| f.children());
@@ -699,6 +730,7 @@ pub fn match_selector_syntax(
                     errors.extend(result.errors);
                 }
             }
+            EnumToken::PseudoClassFuncTokenType => {}
             EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType | EnumToken::CDOCOMMTokenType => {}
             EnumToken::NestingSelectorTokenType => {
                 if !nested && options.nested_rule != Some(true) {
@@ -883,15 +915,18 @@ struct CachedValidation {
     errors: Option<Vec<CachedError>>,
 }
 
+/// declaration validations (successful and failed) of an arena, by syntax and by hash of the value encoding. the
+/// encoding contains interned string ids: the cache is a memo of the arena, dropped when the string ids change (see
+/// [`ArenaMemos`])
 #[derive(Default)]
-struct ValidationCache {
+pub(crate) struct ValidationCache {
     by_syntax: HashMap<(usize, usize), (Vec<Syntax>, HashMap<i32, Vec<CachedValidation>>)>,
     pool: Vec<f64>,
+    /// the colors checked by the parser, by structure (see [`ColorCheck`]): created on first use
+    pub(crate) colors: Option<crate::ast::cache::StructuralMemo<crate::parser::utils::declaration::ColorCheck>>,
 }
 
 struct EncodingState {
-    caches: HashMap<u64, ValidationCache>,
-    epochs: Vec<u64>,
     encoding: Vec<f64>,
     hash: i32,
     /// the encoded value contains a token the compiled matchers do not handle (var(), a custom function call, ...): the
@@ -900,7 +935,7 @@ struct EncodingState {
 }
 
 thread_local! {
-    static ENCODING: RefCell<EncodingState> = RefCell::new(EncodingState { caches: HashMap::default(), epochs: Vec::new(), encoding: Vec::with_capacity(512), hash: 0, bail: false });
+    static ENCODING: RefCell<EncodingState> = RefCell::new(EncodingState { encoding: Vec::with_capacity(512), hash: 0, bail: false });
 }
 
 /// `value | 0`
@@ -970,23 +1005,22 @@ fn syntaxes_key(syntaxes: &[Syntax]) -> (usize, usize) {
     (syntaxes.as_ptr() as usize, syntaxes.len())
 }
 
-/// the cache of the arena strings (by string epoch). the old epochs are dropped
-fn cache_of(state: &mut EncodingState, epoch: u64) -> &mut ValidationCache {
-    if !state.caches.contains_key(&epoch) {
-        state.epochs.push(epoch);
-        if state.epochs.len() > 16 {
-            let old = state.epochs.remove(0);
-            state.caches.remove(&old);
-        }
+/// the validation cache of an arena, see [`ArenaMemos`]
+/// `create`: create the cache when missing
+pub(crate) fn validation_cache(arena: &AstArena, create: bool) -> Option<Rc<RefCell<ValidationCache>>> {
+    let mut memos = ArenaMemos::of(arena);
+    if memos.validation.is_none() && create {
+        memos.validation = Some(Rc::default());
     }
-    state.caches.entry(epoch).or_default()
+    memos.validation.clone()
 }
 
 /// the cached validation of the current encoding for the syntax: (index in the bucket, validation)
 fn find_validation(arena: &AstArena, syntaxes: &[Syntax]) -> Option<CachedValidation> {
+    let cache = validation_cache(arena, false)?;
+    let cache = cache.borrow();
     ENCODING.with(|e| {
         let state = e.borrow();
-        let cache = state.caches.get(&arena.string_epoch())?;
         let (keep, by_hash) = cache.by_syntax.get(&syntaxes_key(syntaxes))?;
         if keep.len() != syntaxes.len() || !keep.iter().zip(syntaxes).all(|(a, b)| Rc::ptr_eq(a, b)) {
             return None;
@@ -1001,11 +1035,12 @@ fn find_validation(arena: &AstArena, syntaxes: &[Syntax]) -> Option<CachedValida
 
 /// copy the current encoding to the pool of the cache: (offset, length, hash)
 fn store_encoding(arena: &AstArena) -> (usize, usize, i32) {
+    let cache = validation_cache(arena, true).expect("validation cache");
+    let mut cache = cache.borrow_mut();
     ENCODING.with(|e| {
         let mut state = e.borrow_mut();
         let encoding = std::mem::take(&mut state.encoding);
         let hash = state.hash;
-        let cache = cache_of(&mut state, arena.string_epoch());
         let offset = cache.pool.len();
         cache.pool.extend_from_slice(&encoding);
         state.encoding = encoding;
@@ -1014,33 +1049,31 @@ fn store_encoding(arena: &AstArena) -> (usize, usize, i32) {
 }
 
 fn cache_validation(arena: &AstArena, syntaxes: &[Syntax], offset: usize, length: usize, hash: i32, valid: bool, errors: Option<Vec<CachedError>>) {
-    ENCODING.with(|e| {
-        let mut state = e.borrow_mut();
-        let cache = cache_of(&mut state, arena.string_epoch());
+    let cache = validation_cache(arena, true).expect("validation cache");
+    let mut cache = cache.borrow_mut();
+    {
         let entry = cache.by_syntax.entry(syntaxes_key(syntaxes)).or_insert_with(|| (syntaxes.to_vec(), HashMap::default()));
         if !(entry.0.len() == syntaxes.len() && entry.0.iter().zip(syntaxes).all(|(a, b)| Rc::ptr_eq(a, b))) {
             *entry = (syntaxes.to_vec(), HashMap::default());
         }
         entry.1.entry(hash).or_default().push(CachedValidation { offset, length, valid, errors });
-    });
+    }
 }
 
 /// record the errors of a failure cached without its errors
 fn set_cached_errors(arena: &AstArena, syntaxes: &[Syntax], offset: usize, errors: Option<Vec<CachedError>>) {
-    ENCODING.with(|e| {
-        let mut state = e.borrow_mut();
-        let cache = cache_of(&mut state, arena.string_epoch());
-        if let Some((_, by_hash)) = cache.by_syntax.get_mut(&syntaxes_key(syntaxes)) {
-            for bucket in by_hash.values_mut() {
-                for v in bucket.iter_mut() {
-                    if v.offset == offset {
-                        v.errors = errors;
-                        return;
-                    }
+    let cache = validation_cache(arena, true).expect("validation cache");
+    let mut cache = cache.borrow_mut();
+    if let Some((_, by_hash)) = cache.by_syntax.get_mut(&syntaxes_key(syntaxes)) {
+        for bucket in by_hash.values_mut() {
+            for v in bucket.iter_mut() {
+                if v.offset == offset {
+                    v.errors = errors;
+                    return;
                 }
             }
         }
-    });
+    }
 }
 
 fn collect_tokens(arena: &AstArena, token: u32, result: &mut Vec<u32>) {

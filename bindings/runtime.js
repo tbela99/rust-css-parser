@@ -11,6 +11,87 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+/**
+ * the longest string read and written without the text encoder and decoder when it is ascii: their fixed cost is higher
+ * than the copy of a few bytes (the keys of the results and of the options, the statistics)
+ */
+const SHORT_STRING = 32;
+
+/**
+ * the short ascii strings read, by hash of their bytes (one per hash): the keys of the results and the names are read
+ * again by every call, they are not created again. the cache is cleared when it is full
+ */
+const shortStrings = new Map();
+
+/**
+ * a short string of utf-8 bytes, see {@link SHORT_STRING}: an ascii string is taken from the cache of the short strings
+ * or created from its bytes
+ * @param bytes
+ * @param start
+ * @param length
+ */
+function shortString(bytes, start, length) {
+    const end = start + length;
+    let hash = length;
+
+    for (let i = start; i < end; i++) {
+        const code = bytes[i];
+
+        if (code >= 0x80) {
+            return decoder.decode(bytes.subarray(start, end));
+        }
+
+        hash = (Math.imul(hash, 31) + code) | 0;
+    }
+
+    const cached = shortStrings.get(hash);
+
+    if (cached !== undefined && cached.length === length) {
+        let i = 0;
+
+        while (i < length && cached.charCodeAt(i) === bytes[start + i]) {
+            i++;
+        }
+
+        if (i === length) {
+            return cached;
+        }
+    }
+
+    const s = String.fromCharCode.apply(null, bytes.subarray(start, end));
+
+    if (shortStrings.size >= 4096) {
+        shortStrings.clear();
+    }
+
+    shortStrings.set(hash, s);
+    return s;
+}
+
+/**
+ * read an unsigned 32 bits integer of a value, see {@link Runtime.decode}
+ * @param state
+ */
+function readU32(state) {
+    const v = state.view.getUint32(state.pos, true);
+
+    state.pos += 4;
+    return v;
+}
+
+/**
+ * read a string of a value, see {@link Runtime.decode}
+ * @param bytes
+ * @param state
+ */
+function readString(bytes, state) {
+    const length = readU32(state);
+    const start = state.pos;
+
+    state.pos += length;
+    return length <= SHORT_STRING ? shortString(bytes, start, length) : decoder.decode(bytes.subarray(start, start + length));
+}
+
 const ARENAID = Symbol.for("@tbela99/css-parser/ARENAID");
 const ARENA = Symbol.for("@tbela99/css-parser/ARENA");
 
@@ -74,8 +155,34 @@ class Output {
     }
 
     string(s) {
+        const length = s.length;
         // at most 3 bytes per utf-16 code unit
-        this.reserve(4 + s.length * 3);
+        this.reserve(4 + length * 3);
+
+        // a short ascii string (the keys of the options, the names) is written directly: encodeInto() has a fixed cost
+        // higher than the copy of a few bytes
+        if (length <= SHORT_STRING) {
+            const bytes = this.bytes;
+            const offset = this.length + 4;
+            let i = 0;
+
+            for (; i < length; i++) {
+                const code = s.charCodeAt(i);
+
+                if (code >= 0x80) {
+                    break;
+                }
+
+                bytes[offset + i] = code;
+            }
+
+            if (i === length) {
+                this.view.setUint32(this.length, length, true);
+                this.length = offset + length;
+                return;
+            }
+        }
+
         const { written } = encoder.encodeInto(s, this.bytes.subarray(this.length + 4));
         this.view.setUint32(this.length, written, true);
         this.length += 4 + written;
@@ -281,21 +388,7 @@ export class Runtime {
     }
 
     decode(bytes, state) {
-        const view = state.view;
         const tag = bytes[state.pos++];
-
-        const u32 = () => {
-            const v = view.getUint32(state.pos, true);
-            state.pos += 4;
-            return v;
-        };
-
-        const string = () => {
-            const length = u32();
-            const s = decoder.decode(bytes.subarray(state.pos, state.pos + length));
-            state.pos += length;
-            return s;
-        };
 
         switch (tag) {
             case TAG.undefined:
@@ -307,21 +400,21 @@ export class Runtime {
             case TAG.true:
                 return true;
             case TAG.number: {
-                const v = view.getFloat64(state.pos, true);
+                const v = state.view.getFloat64(state.pos, true);
                 state.pos += 8;
                 return v;
             }
             case TAG.string:
-                return string();
+                return readString(bytes, state);
             case TAG.bytes: {
-                const length = u32();
+                const length = readU32(state);
                 // a copy: the exchange buffer is reused by the next call
                 const result = bytes.slice(state.pos, state.pos + length);
                 state.pos += length;
                 return result;
             }
             case TAG.array: {
-                const n = u32();
+                const n = readU32(state);
                 const result = new Array(n);
 
                 for (let i = 0; i < n; i++) {
@@ -331,36 +424,36 @@ export class Runtime {
                 return result;
             }
             case TAG.object: {
-                const n = u32();
+                const n = readU32(state);
                 const result = {};
 
                 for (let i = 0; i < n; i++) {
-                    const key = string();
+                    const key = readString(bytes, state);
                     result[key] = this.decode(bytes, state);
                 }
 
                 return result;
             }
             case TAG.function: {
-                const id = u32();
-                string();
+                const id = readU32(state);
+                readString(bytes, state);
                 return this.callbacks.get(id);
             }
             case TAG.arena:
-                return this.classes.wrapArena(u32(), this);
+                return this.classes.wrapArena(readU32(state), this);
             case TAG.node: {
-                const arena = this.classes.wrapArena(u32(), this);
-                return new this.classes.AstArenaNode(arena, u32());
+                const arena = this.classes.wrapArena(readU32(state), this);
+                return new this.classes.AstArenaNode(arena, readU32(state));
             }
             case TAG.promise:
-                return this.promises.get(u32());
+                return this.promises.get(readU32(state));
             case TAG.output: {
-                const id = u32();
-                const length = u32();
+                const id = readU32(state);
+                const length = readU32(state);
                 return new Uint8Array(this.backend.output(id), 0, length);
             }
             case TAG.error: {
-                const error = new Error(string());
+                const error = new Error(readString(bytes, state));
 
                 error.fromRust = true;
                 return error;

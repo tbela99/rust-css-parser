@@ -25,6 +25,9 @@ pub struct ConfigIndex {
     /// the shorthands of a width, a style and a color (`border-top`, `outline`), with the properties that set their
     /// style (`zero`): `none` is minified into `0`
     pub zero: crate::utils::fx::HashMap<&'static str, Vec<&'static str>>,
+    /// the groups whose shorthand is closed by a property, by property name (`resets`): the shorthand resets the
+    /// property without setting it, see `PropertyMap::close`
+    pub resets: crate::utils::fx::HashMap<&'static str, Vec<&'static str>>,
     /// the group of declarations of a property (`groupOf()` of `PropertyList`): the shorthand of a set (`margin` for
     /// `margin-top`), the shorthand of a map (`outline` for `outline-color`), or the parent shorthand of a shorthand
     /// that is merged into another one (`grid-area` for `grid-row`). the properties that are not merged with other
@@ -94,6 +97,7 @@ pub fn config_index() -> &'static ConfigIndex {
             closed_by,
             longhands: lists("longhands"),
             zero: lists("zero"),
+            resets: lists("resets"),
         }
     })
 }

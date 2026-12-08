@@ -11,7 +11,7 @@ use crate::ast::math::expression::{evaluate, evaluate_func};
 use crate::ast::types::{ColorType, EnumToken};
 use crate::ast::walk::{ValueWalker, WalkerValueOptions};
 use crate::parser::utils::text::equals_ignore_case;
-use crate::syntax::constants::{color_range, COLORS_FUNC, COLOR_FUNC_COLOR_SPACE, MATH_FUNCS};
+use crate::syntax::constants::{color_range, predefined_rgb_color_spaces, COLORS_FUNC, COLOR_FUNC_COLOR_SPACE, MATH_FUNCS};
 
 /// ordered record of the relative color components
 pub type Components = Vec<(String, u32)>;
@@ -58,7 +58,7 @@ pub fn parse_relative_color_components(
     // colorFuncColorSpace x,y,z or r,g,b
     let names: String = if relative_keys.starts_with("xyz") {
         "xyz".into()
-    } else if ["srgb", "srgb-linear", "display-p3", "a98-rgb", "prophoto-rgb", "rec2020", "rgb"].iter().any(|t| equals_ignore_case(t, relative_keys)) {
+    } else if std::iter::once("rgb").chain(predefined_rgb_color_spaces().iter().copied()).any(|t| equals_ignore_case(t, relative_keys)) {
         "rgb".into()
     } else {
         let chars: Vec<char> = relative_keys.chars().collect();
@@ -81,8 +81,8 @@ pub fn parse_relative_color_components(
             let val = s(component);
             if !is_math_constant(&val)
                 && !KEYWORDS.iter().any(|k| equals_ignore_case(&val, k))
-                && !COLORS_FUNC.iter().any(|t| equals_ignore_case(t, &val))
-                && !COLOR_FUNC_COLOR_SPACE.contains(&val.as_str())
+                && !COLORS_FUNC().iter().any(|t| equals_ignore_case(t, &val))
+                && !COLOR_FUNC_COLOR_SPACE().contains(&val.as_str())
                 && !valid_key(&val)
             {
                 return None;
@@ -97,8 +97,8 @@ pub fn parse_relative_color_components(
                     let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(value)));
                     if !is_math_constant(&val)
                         && !KEYWORDS.contains(&val.as_str())
-                        && !COLORS_FUNC.contains(&val.as_str())
-                        && !COLOR_FUNC_COLOR_SPACE.contains(&val.as_str())
+                        && !COLORS_FUNC().contains(&val.as_str())
+                        && !COLOR_FUNC_COLOR_SPACE().contains(&val.as_str())
                         && !valid_key(&val)
                     {
                         return None;

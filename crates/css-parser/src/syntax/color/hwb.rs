@@ -1,89 +1,20 @@
 //! Port of `src/syntax/color/hwb.ts`.
 
-use super::color::{color2srgbvalues, get_angle, get_number};
-use super::srgb::{cmyk2srgbvalues, hslvalues, lab2srgbvalues, lch2srgbvalues, oklab2srgbvalues, oklch2srgbvalues};
+use super::color::{get_angle, get_number};
 use super::tokens::{number, percentage, slash};
 use super::utils::components::get_color_components;
-use super::utils::values::{at, js_max, js_min, opt};
+use super::utils::values::{js_max, js_min};
 use crate::ast::arena::AstArena;
-use crate::ast::types::{ColorType, EnumToken};
-
-macro_rules! to_token {
-    ($name:ident, $values:ident) => {
-        pub fn $name(arena: &AstArena, token: u32) -> Option<u32> {
-            let values = $values(arena, token)?;
-            Some(hwb_token(arena, &values))
-        }
-    };
-}
-
-to_token!(rgb2hwb_token, rgb2hwbvalues);
-to_token!(hsl2hwb_token, hsl2hwbvalues);
-to_token!(cmyk2hwb_token, cmyk2hwbvalues);
-to_token!(oklab2hwb_token, oklab2hwbvalues);
-to_token!(oklch2hwb_token, oklch2hwbvalues);
-to_token!(lab2hwb_token, lab2hwbvalues);
-to_token!(lch2hwb_token, lch2hwbvalues);
-to_token!(color2hwb_token, color2hwbvalues);
+use crate::ast::types::ColorType;
 
 pub fn hwb_token(arena: &AstArena, values: &[f64]) -> u32 {
-    let mut chi = vec![number(arena, at(values, 0)), percentage(arena, at(values, 1)), percentage(arena, at(values, 2))];
+    let at = |i: usize| values.get(i).copied().unwrap_or(f64::NAN);
+    let mut chi = vec![number(arena, at(0)), percentage(arena, at(1)), percentage(arena, at(2))];
     if values.len() == 4 {
         chi.push(slash(arena));
-        chi.push(percentage(arena, values[3] * 100.0));
+        chi.push(percentage(arena, at(3) * 100.0));
     }
     arena.create_color("hwb", ColorType::HWB, Some(&chi))
-}
-
-fn to_hwb(values: &[f64]) -> Vec<f64> {
-    srgb2hwb(at(values, 0), at(values, 1), at(values, 2), opt(values, 3))
-}
-
-/// `None` when the components cannot be computed: `var()`, ...
-pub fn rgb2hwbvalues(arena: &AstArena, token: u32) -> Option<Vec<f64>> {
-    let values: Vec<f64> = get_color_components(arena, token)?
-        .iter()
-        .enumerate()
-        .map(|(index, &t)| {
-            if index == 3 {
-                get_number(arena, t)
-            } else {
-                // the components are from 0 to 255: 100% is 255
-                (if arena.data_types.get(t) == EnumToken::PercentageTokenType { 255.0 } else { 1.0 }) * get_number(arena, t)
-                    / 255.0
-            }
-        })
-        .collect();
-    Some(to_hwb(&values))
-}
-
-pub fn cmyk2hwbvalues(arena: &AstArena, token: u32) -> Option<Vec<f64>> {
-    Some(to_hwb(&cmyk2srgbvalues(arena, token)?))
-}
-
-pub fn hsl2hwbvalues(arena: &AstArena, token: u32) -> Option<Vec<f64>> {
-    let v = hslvalues(arena, token)?;
-    Some(hslvalues2hwbvalues(v.h, v.s, v.l, v.a))
-}
-
-pub fn lab2hwbvalues(arena: &AstArena, token: u32) -> Option<Vec<f64>> {
-    Some(to_hwb(&lab2srgbvalues(arena, token)?))
-}
-
-pub fn lch2hwbvalues(arena: &AstArena, token: u32) -> Option<Vec<f64>> {
-    Some(to_hwb(&lch2srgbvalues(arena, token)?))
-}
-
-pub fn oklab2hwbvalues(arena: &AstArena, token: u32) -> Option<Vec<f64>> {
-    Some(to_hwb(&oklab2srgbvalues(arena, token)?))
-}
-
-pub fn oklch2hwbvalues(arena: &AstArena, token: u32) -> Option<Vec<f64>> {
-    Some(to_hwb(&oklch2srgbvalues(arena, token)?))
-}
-
-pub fn color2hwbvalues(arena: &AstArena, token: u32) -> Option<Vec<f64>> {
-    Some(to_hwb(&color2srgbvalues(arena, token)?))
 }
 
 /// h, w, b, a values of a hwb color
@@ -110,14 +41,17 @@ fn clamp01(v: f64) -> f64 {
 }
 
 pub fn srgb2hwb(r: f64, g: f64, b: f64, a: Option<f64>) -> Vec<f64> {
+    // 1. Clamp inputs to the standard web-safe sRGB gamut [0.0, 1.0]
     let r_clamp = clamp01(r);
     let g_clamp = clamp01(g);
     let b_clamp = clamp01(b);
     let c_max = js_max(&[r_clamp, g_clamp, b_clamp]);
     let c_min = js_min(&[r_clamp, g_clamp, b_clamp]);
     let delta = c_max - c_min;
+    // 2. Whiteness and Blackness calculations
     let w = c_min;
     let bl = 1.0 - c_max;
+    // 3. Calculate Hue
     let mut h = 0.0;
     if delta != 0.0 {
         if c_max == r_clamp {
@@ -136,19 +70,4 @@ pub fn srgb2hwb(r: f64, g: f64, b: f64, a: Option<f64>) -> Vec<f64> {
         result.push(a);
     }
     result
-}
-
-pub fn hslvalues2hwbvalues(h: f64, s: f64, l: f64, a: Option<f64>) -> Vec<f64> {
-    let s_norm = s / 100.0;
-    let l_norm = l / 100.0;
-    let hue = ((h % 360.0) + 360.0) % 360.0;
-    let v = l_norm + s_norm * js_min(&[l_norm, 1.0 - l_norm]);
-    let chroma = 2.0 * (v - l_norm);
-    let w = v - chroma;
-    let b = 1.0 - v;
-    let mut hwb = vec![hue, w * 100.0, b * 100.0];
-    if let Some(a) = a.filter(|&a| a != 1.0) {
-        hwb.push(a);
-    }
-    hwb
 }

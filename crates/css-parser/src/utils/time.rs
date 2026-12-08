@@ -22,3 +22,33 @@ pub fn now() -> f64 {
 pub fn format_ms(ms: f64) -> String {
     format!("{}ms", crate::utils::number::to_fixed(ms, 2))
 }
+
+/// a duration of the statistics, in milliseconds: formatted (`${ms.toFixed(2)}ms`) only when it is read as text. the
+/// bindings send the number, javascript formats it. not measured (the default): `0ms`
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Millis(pub f64);
+
+impl Millis {
+    /// a duration that is not measured: `0ms`
+    pub const UNSET: Millis = Millis(f64::NAN);
+
+    /// the duration in milliseconds, `None` when it is not measured
+    pub fn ms(self) -> Option<f64> {
+        (!self.0.is_nan()).then_some(self.0)
+    }
+}
+
+impl Default for Millis {
+    fn default() -> Self {
+        Millis::UNSET
+    }
+}
+
+impl std::fmt::Display for Millis {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.ms() {
+            Some(ms) => write!(f, "{}ms", crate::utils::number::to_fixed(ms, 2)),
+            None => f.write_str("0ms"),
+        }
+    }
+}

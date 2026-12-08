@@ -94,7 +94,9 @@ flowchart TB
 - **Streams**: a `ReadableStream` input is not read to its end by JavaScript: Rust calls a reader of the stream
   when the tokenizer reaches the end of the CSS received so far, and parses the next chunk when it arrives.
 - **Arenas**: an arena created by Rust and returned twice is the same JavaScript object. The Rust arena is released when
-  the JavaScript object is garbage collected. The N-API addon reports the memory of the arenas to V8
+  the JavaScript object is garbage collected, or at once by `arena.dispose()` and by `using result = transform(...)`
+  (see [Disposing an arena](./arena.md#disposing-an-arena)). The column memory of a released arena is reused by the
+  next arenas. The N-API addon reports the memory of the arenas to V8
   (`napi_adjust_external_memory`): V8 collects the results that are no longer referenced according to their size.
 - **Transferable arenas**: `AstArena.toTransferableArenaObject()` copies the columns into JavaScript buffers that can be
   transferred to a worker. An arena that uses JavaScript buffers copies them into Rust around the calls that receive

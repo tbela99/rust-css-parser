@@ -13,9 +13,11 @@ use crate::syntax::color::utils::validate::{
     check_color_arguments, check_color_mix_item, has_checked_arguments, has_wild_card, invalid_color, ColorStatus,
 };
 use crate::syntax::constants::{
-    anglePrecision, colorPrecision, color_name_to_hex, epsilon, is_substitution_type, non_standard_colors, validation_units, COLORS_FUNC,
-    COLOR_FUNC_COLOR_SPACE, DEPRECATED_SYSTEM_COLORS, SYSTEM_COLORS,
+    anglePrecision, colorPrecision, hdrColorPrecision, color_name_to_hex, epsilon, is_substitution_type, non_standard_colors, validation_units, COLORS_FUNC,
+    COLOR_FUNC_COLOR_SPACE, DEPRECATED_SYSTEM_COLORS, SYSTEM_COLORS, is_color_function_name, rectangular_color_spaces,
+    CONVERTIBLE_COLOR_SPACES,
 };
+use crate::syntax::color::utils::color_type::is_hdr_color;
 use crate::types::ErrorDescription;
 use crate::utils::number::{js_number_to_string, js_round};
 use crate::validation::match_::trim_array;
@@ -32,140 +34,11 @@ pub const ANGLE_UNITS: [&str; 4] = ["rad", "turn", "deg", "grad"];
 pub const RESOLUTION_UNITS: [&str; 4] = ["dpi", "dpcm", "dppx", "x"];
 pub const DIMENSION_UNITS: [&str; 49] = ["cap", "ch", "cm", "cqb", "cqh", "cqi", "cqmax", "cqmin", "cqw", "dvb", "dvh", "dvi", "dvmax", "dvmin", "dvw", "em", "ex", "ic", "in", "lh", "lvb", "lvh", "lvi", "lvmax", "lvmin", "lvw", "mm", "pc", "pt", "px", "Q", "rcap", "rch", "rem", "rex", "ric", "rlh", "svb", "svh", "svi", "svmax", "svmin", "svw", "vb", "vh", "vi", "vmax", "vmin", "vw"];
 
-/// `pseudoAliasMap`
+/// the vendor prefixed aliases of the standard pseudo classes, pseudo elements, properties, values and functions:
+/// `::-moz-selection` is `::selection`, `-webkit-box-orient` is `flex-direction`. maintained in
+/// scripts/local-patch.json (`pseudoAliases`), copied by the syntax update script (`pseudoAliasMap`)
 pub fn pseudo_alias_map(name: &str) -> Option<&'static str> {
-    match name {
-        "-moz-center" => Some("center"),
-        "-webkit-center" => Some("center"),
-        "-ms-grid-columns" => Some("grid-template-columns"),
-        "-ms-grid-rows" => Some("grid-template-rows"),
-        "-ms-grid-row" => Some("grid-row-start"),
-        "-ms-grid-column" => Some("grid-column-start"),
-        "-ms-grid-row-align" => Some("align-self"),
-        "-ms-grid-row-span" => Some("grid-row-end"),
-        "-ms-grid-column-span" => Some("grid-column-end"),
-        "-ms-grid-column-align" => Some("justify-self"),
-        ":-ms-input-placeholder" => Some("::placeholder"),
-        "::-ms-input-placeholder" => Some("::placeholder"),
-        ":-moz-any()" => Some(":is"),
-        "-moz-user-modify" => Some("user-modify"),
-        "-webkit-match-parent" => Some("match-parent"),
-        "-moz-background-clip" => Some("background-clip"),
-        "-moz-background-origin" => Some("background-origin"),
-        "-ms-input-placeholder" => Some("placeholder"),
-        ":-webkit-autofill" => Some(":autofill"),
-        ":-webkit-any()" => Some(":is"),
-        "::-webkit-input-placeholder" => Some("::placeholder"),
-        "::-webkit-file-upload-button" => Some("::file-selector-button"),
-        "::-moz-placeholder" => Some("::placeholder"),
-        ":-webkit-any-link" => Some(":any-link"),
-        "-webkit-border-after" => Some("border-block-end"),
-        "-webkit-border-after-color" => Some("border-block-end-color"),
-        "-webkit-border-after-style" => Some("border-block-end-style"),
-        "-webkit-border-after-width" => Some("border-block-end-width"),
-        "-webkit-border-before" => Some("border-block-start"),
-        "-webkit-border-before-color" => Some("border-block-start-color"),
-        "-webkit-border-before-style" => Some("border-block-start-style"),
-        "-webkit-border-before-width" => Some("border-block-start-width"),
-        "-webkit-border-end" => Some("border-inline-end"),
-        "-webkit-border-end-color" => Some("border-inline-end-color"),
-        "-webkit-border-end-style" => Some("border-inline-end-style"),
-        "-webkit-border-end-width" => Some("border-inline-end-width"),
-        "-webkit-border-start" => Some("border-inline-start"),
-        "-webkit-border-start-color" => Some("border-inline-start-color"),
-        "-webkit-border-start-style" => Some("border-inline-start-style"),
-        "-webkit-border-start-width" => Some("border-inline-start-width"),
-        "-webkit-box-align" => Some("align-items"),
-        "-webkit-box-direction" => Some("flex-direction"),
-        "-webkit-box-flex" => Some("flex-grow"),
-        "-webkit-box-lines" => Some("flex-flow"),
-        "-webkit-box-ordinal-group" => Some("order"),
-        "-webkit-box-orient" => Some("flex-direction"),
-        "-webkit-box-pack" => Some("justify-content"),
-        "-webkit-column-break-after" => Some("break-after"),
-        "-webkit-column-break-before" => Some("break-before"),
-        "-webkit-column-break-inside" => Some("break-inside"),
-        "-webkit-font-feature-settings" => Some("font-feature-settings"),
-        "-webkit-hyphenate-character" => Some("hyphenate-character"),
-        "-webkit-initial-letter" => Some("initial-letter"),
-        "-webkit-margin-end" => Some("margin-inline-end"),
-        "-webkit-margin-start" => Some("margin-inline-start"),
-        "-webkit-padding-after" => Some("padding-block-end"),
-        "-webkit-padding-before" => Some("padding-block-start"),
-        "-webkit-padding-end" => Some("padding-inline-end"),
-        "-webkit-padding-start" => Some("padding-inline-start"),
-        "-webkit-min-device-pixel-ratio" => Some("min-resolution"),
-        "-webkit-max-device-pixel-ratio" => Some("max-resolution"),
-        "-webkit-font-smoothing" => Some("font-smooth"),
-        "-webkit-line-clamp" => Some("line-clamp"),
-        ":-webkit-autofill-strong-password" => Some(":autofill"),
-        ":-webkit-full-page-media" => Some(":fullscreen"),
-        ":-webkit-full-screen" => Some(":fullscreen"),
-        ":-webkit-full-screen-ancestor" => Some(":fullscreen"),
-        ":-webkit-full-screen-document" => Some(":fullscreen"),
-        ":-webkit-full-screen-controls-hidden" => Some(":fullscreen"),
-        "-moz-background-inline-policy" => Some("box-decoration-break"),
-        "-moz-background-size" => Some("background-size"),
-        "-moz-border-end" => Some("border-inline-end"),
-        "-moz-border-end-color" => Some("border-inline-end-color"),
-        "-moz-border-end-style" => Some("border-inline-end-style"),
-        "-moz-border-end-width" => Some("border-inline-end-width"),
-        "-moz-border-image" => Some("border-image"),
-        "-moz-border-start" => Some("border-inline-start"),
-        "-moz-border-start-color" => Some("border-inline-start-color"),
-        "-moz-border-start-style" => Some("border-inline-start-style"),
-        "-moz-border-start-width" => Some("border-inline-start-width"),
-        "-moz-column-count" => Some("column-count"),
-        "-moz-column-fill" => Some("column-fill"),
-        "-moz-column-gap" => Some("column-gap"),
-        "-moz-column-width" => Some("column-width"),
-        "-moz-column-rule" => Some("column-rule"),
-        "-moz-column-rule-width" => Some("column-rule-width"),
-        "-moz-column-rule-style" => Some("column-rule-style"),
-        "-moz-column-rule-color" => Some("column-rule-color"),
-        "-moz-margin-end" => Some("margin-inline-end"),
-        "-moz-margin-start" => Some("margin-inline-start"),
-        "-moz-opacity" => Some("opacity"),
-        "-moz-outline" => Some("outline"),
-        "-moz-outline-color" => Some("outline-color"),
-        "-moz-outline-offset" => Some("outline-offset"),
-        "-moz-outline-style" => Some("outline-style"),
-        "-moz-outline-width" => Some("outline-width"),
-        "-moz-padding-end" => Some("padding-inline-end"),
-        "-moz-padding-start" => Some("padding-inline-start"),
-        "-moz-tab-size" => Some("tab-size"),
-        "-moz-text-align-last" => Some("text-align-last"),
-        "-moz-text-decoration-color" => Some("text-decoration-color"),
-        "-moz-text-decoration-line" => Some("text-decoration-line"),
-        "-moz-text-decoration-style" => Some("text-decoration-style"),
-        "-moz-transition" => Some("transition"),
-        "-moz-transition-delay" => Some("transition-delay"),
-        "-moz-transition-duration" => Some("transition-duration"),
-        "-moz-transition-property" => Some("transition-property"),
-        "-moz-transition-timing-function" => Some("transition-timing-function"),
-        "-moz-user-select" => Some("user-select"),
-        "-moz-initial" => Some("initial"),
-        "-moz-linear-gradient()" => Some("linear-gradient"),
-        "-moz-radial-gradient()" => Some("radial-gradient"),
-        "-moz-element()" => Some("element"),
-        "-moz-crisp-edges" => Some("crisp-edges"),
-        "-moz-calc()" => Some("calc"),
-        "-moz-min-content" => Some("min-content"),
-        "-moz-fit-content" => Some("fit-content"),
-        "-moz-max-content" => Some("max-content"),
-        "-moz-available" => Some("stretch"),
-        ":-moz-any-link" => Some(":any-link"),
-        ":-moz-full-screen" => Some(":fullscreen"),
-        ":-moz-full-screen-ancestor" => Some(":fullscreen"),
-        ":-moz-placeholder" => Some(":placeholder-shown"),
-        ":-moz-read-only" => Some(":read-only"),
-        ":-moz-read-write" => Some(":read-write"),
-        ":-moz-submit-invalid" => Some(":invalid"),
-        ":-moz-ui-invalid" => Some(":user-invalid"),
-        ":-moz-ui-valid" => Some(":user-valid"),
-        "::-moz-selection" => Some("::selection"),
-        _ => None,
-    }
+    crate::syntax::constants::constants().pseudo_aliases.get(name).copied()
 }
 
 /// `renamedStandardProperties`
@@ -179,6 +52,76 @@ pub fn renamed_standard_properties(name: &str) -> Option<&'static str> {
         "word-wrap" => Some("overflow-wrap"),
         _ => None,
     }
+}
+
+/// true if a unit is known, ignoring the case: `px`, `PX`, `dB`, `cqw`: the units of the syntax definitions
+/// (`validation_units`) and the units of the dimension tokens (lengths, angles, times, frequencies, resolutions, flex).
+/// a declaration whose value contains a dimension with an unknown unit is unknown (`width: 10foo`): it is preserved in
+/// lenient mode, it is rejected otherwise
+pub fn is_known_unit(unit: &str) -> bool {
+    thread_local! {
+        static KNOWN_UNITS: crate::utils::fx::HashSet<String> = validation_units()
+            .iter()
+            .map(|u| u.as_str())
+            .chain(DIMENSION_UNITS)
+            .chain(ANGLE_UNITS)
+            .chain(TIME_UNITS)
+            .chain(FREQUENCY_UNITS)
+            .chain(RESOLUTION_UNITS)
+            .chain(FLEX_UNITS)
+            .map(|u| u.to_lowercase())
+            .collect();
+    }
+    KNOWN_UNITS.with(|units| units.contains(&*lowercase(unit)))
+}
+
+/// the first dimension whose unit is not known (see [`is_known_unit`]) in the tokens and in the tokens they contain, 0
+/// if there is none. the user defined units (`10--a`) are not unknown. the result is computed once per unit
+pub fn find_unknown_unit(arena: &AstArena, tokens: &[u32]) -> u32 {
+    for &token in tokens {
+        let found = find_unknown_unit_token(arena, token);
+        if found != 0 {
+            return found;
+        }
+    }
+    0
+}
+
+/// see [`find_unknown_unit`]
+fn find_unknown_unit_token(arena: &AstArena, token: u32) -> u32 {
+    if arena.data_types.get(token) == EnumToken::DimensionTokenType && arena.unit.get(token) != 0 {
+        let known = arena.string_derived(arena.unit.get(token), crate::ast::strings::StringDerived::KnownUnit, |id| {
+            is_known_unit(&arena.resolve_string(id))
+        });
+        if !known {
+            return token;
+        }
+    }
+    let mut child = arena.first_token.get(token);
+    while child != 0 {
+        let found = find_unknown_unit_token(arena, child);
+        if found != 0 {
+            return found;
+        }
+        child = arena.next_sibling.get(child);
+    }
+    // the tokens of the structured fields (`l`, `r` of an expression, a media feature) and the child tokens, see
+    // AstArena::sub_tokens(). the children of an ast node are nodes
+    if arena.flags.get(token) & EnumAstNodeStatus::HasChildren == 0 {
+        let mut child = arena.first_child.get(token);
+        while child != 0 {
+            let found = if arena.data_types.get(child) == EnumToken::ListTokenType {
+                find_unknown_unit(arena, &arena.tokens(child))
+            } else {
+                find_unknown_unit_token(arena, child)
+            };
+            if found != 0 {
+                return found;
+            }
+            child = arena.next_sibling.get(child);
+        }
+    }
+    0
 }
 
 fn unit_in(units: &[&str], unit: &str) -> bool {
@@ -365,8 +308,9 @@ pub fn reduce_conic_color_stops(arena: &AstArena, stops: &mut Vec<u32>) {
 
 /// is rectangular orthogonal colorspace
 pub fn is_rectangular_orthogonal_colorspace(arena: &AstArena, token: u32) -> bool {
+    // `<rectangular-color-space>`: the rec2100 color spaces of `color()` are not interpolation color spaces
     arena.data_types.get(token) == EnumToken::IdenTokenType
-        && arena.with_string(arena.string_value.get(token), |v| COLOR_FUNC_COLOR_SPACE.iter().any(|t| equals_ignore_case(t, v)))
+        && arena.with_string(arena.string_value.get(token), |v| rectangular_color_spaces().iter().any(|t| equals_ignore_case(t, v)))
 }
 
 /// is polar colorspace
@@ -423,9 +367,9 @@ fn color_type_of(name: &str) -> u8 {
 fn unexpected_constant(val: &str, color_space: &str) -> bool {
     !is_math_constant(val)
         && !COLOR_KEYWORDS.contains(&val)
-        && !COLORS_FUNC.contains(&val)
+        && !COLORS_FUNC().contains(&val)
         && !(val.chars().count() == 1 && color_space.contains(val))
-        && !COLOR_FUNC_COLOR_SPACE.contains(&val)
+        && !COLOR_FUNC_COLOR_SPACE().contains(&val)
 }
 
 fn push_error(errors: &mut Option<&mut Vec<ErrorDescription>>, message: String, node: u32) {
@@ -556,7 +500,14 @@ fn is_convertible(arena: &AstArena, token: u32) -> bool {
     if typ == EnumToken::IdenTokenType || (typ == EnumToken::ColorTokenType && arena.first_token.get(token) == 0) {
         return true;
     }
-    if typ != EnumToken::ColorTokenType || arena.color_type.get(token) == ColorType::CUSTOM_COLOR || has_wild_card(arena, token) {
+    // a color function that the library does not convert (its color type is not known): `color-hdr()`, the color
+    // functions added by the syntax update script. the hdr colors (`ictcp()`, `jzazbz()`, `jzczhz()`) are validated
+    // like the other colors, their conversion is opt-in: see convert_color() and Features::HDR_COLORS
+    if typ != EnumToken::ColorTokenType
+        || arena.color_type.get(token) == ColorType::NONE
+        || arena.color_type.get(token) == ColorType::CUSTOM_COLOR
+        || has_wild_card(arena, token)
+    {
         return false;
     }
     let children = significant_children(arena, token);
@@ -566,24 +517,41 @@ fn is_convertible(arena: &AstArena, token: u32) -> bool {
     if name == "color" && children.iter().any(|&child| arena.data_types.get(child) == EnumToken::DashedIdenTokenType) {
         return false;
     }
+    // a color space that the library does not convert: `color(rec2100-pq 1 0 0)`, `color(from red rec2100-hlg r g b)`
+    if name == "color" {
+        let relative = !children.is_empty() && is_ident_named(arena, children[0], "from");
+        let convertible = children.get(if relative { 2 } else { 0 }).is_some_and(|&color_space| {
+            arena.data_types.get(color_space) == EnumToken::IdenTokenType
+                && CONVERTIBLE_COLOR_SPACES.contains(&&*arena.resolve_string(arena.lower_string_id(arena.string_value.get(color_space))))
+        });
+        if !convertible {
+            return false;
+        }
+    }
+    // the conversion of the hdr colors is opt-in
     if name == "light-dark" {
-        return children
-            .iter()
-            .all(|&child| arena.data_types.get(child) == EnumToken::CommaTokenType || is_color(arena, child, None));
+        return children.iter().all(|&child| {
+            arena.data_types.get(child) == EnumToken::CommaTokenType || (is_color(arena, child, None) && !is_hdr_color(arena, child))
+        });
     }
     // rgb(from <color> r g b): the origin is a color that can be converted
     if children.len() > 1 && is_ident_named(arena, children[0], "from") {
-        return is_convertible_color_argument(arena, children[1]);
+        return is_convertible_color_argument(arena, children[1], false);
     }
     // the items of color-mix() are a color and an optional percentage that follows it (see color_mix()):
-    // `color-mix(in srgb, 10% red, blue)` cannot be converted
+    // `color-mix(in srgb, 10% red, blue)` cannot be converted. the hdr colors are mixed in the xyz color spaces only:
+    // the colors are converted to them without losing information, see convert_color()
     if name == "color-mix" {
+        let hdr = children.len() > 1
+            && is_ident_named(arena, children[0], "in")
+            && arena.data_types.get(children[1]) == EnumToken::IdenTokenType
+            && XYZ_COLOR_SPACES.contains(&&*arena.resolve_string(arena.lower_string_id(arena.string_value.get(children[1]))));
         for item in children.split(|&t| arena.data_types.get(t) == EnumToken::CommaTokenType) {
             // the interpolation method
             if !(!item.is_empty() && is_ident_named(arena, item[0], "in"))
                 && !(!item.is_empty()
                     && item.len() <= 2
-                    && is_convertible_color_argument(arena, item[0])
+                    && is_convertible_color_argument(arena, item[0], hdr)
                     && (item.len() == 1
                         || arena.data_types.get(item[1]) == EnumToken::PercentageTokenType
                         || (arena.data_types.get(item[1]) == EnumToken::NumberTokenType && arena.numeric_value.get(item[1]) == 0.0)))
@@ -595,10 +563,16 @@ fn is_convertible(arena: &AstArena, token: u32) -> bool {
     true
 }
 
+/// the color spaces of `color-mix()` that mix the hdr colors, see [`is_convertible`]
+const XYZ_COLOR_SPACES: [&str; 3] = ["xyz", "xyz-d65", "xyz-d50"];
+
 /// true if a color that is the argument of another color can be converted: the origin of a relative color, a color of
-/// `color-mix()`. `currentcolor` and the system colors cannot be converted
-fn is_convertible_color_argument(arena: &AstArena, token: u32) -> bool {
+/// `color-mix()`. `currentcolor` and the system colors cannot be converted. `hdr`: the color may be an hdr color, it is
+/// mixed in an xyz color space
+fn is_convertible_color_argument(arena: &AstArena, token: u32, hdr: bool) -> bool {
     arena.data_types.get(token) == EnumToken::ColorTokenType
+        // the hdr colors would lose information: the color that contains them is not converted
+        && (hdr || !is_hdr_color(arena, token))
         && !matches!(
             arena.color_type.get(token),
             ColorType::SYS | ColorType::DPSYS | ColorType::NON_STD | ColorType::CUSTOM_COLOR
@@ -618,6 +592,10 @@ fn is_color_syntax(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<Err
     }
     if (typ == EnumToken::FunctionTokenType || typ == EnumToken::ColorTokenType) && arena.first_token.get(token) != 0 {
         let name = arena.resolve_string(arena.string_value.get(token));
+        // a function is a color only when it is a color function: `color: foo(1)` does not match `<color>`
+        if typ == EnumToken::FunctionTokenType && !is_color_function_name(&lowercase(&name)) {
+            return false;
+        }
         if &*name == "light-dark" {
             let children = filter_children(
                 arena,
@@ -794,6 +772,12 @@ fn is_color_syntax(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<Err
                 k += 1;
                 if k < first.len() && arena.data_types.get(first[k]) == EnumToken::IdenTokenType {
                     if !is_rectangular_orthogonal_colorspace(arena, first[k]) {
+                        // the interpolation color space is a rectangular, a polar or a custom color space:
+                        // `color-mix(in rec2100-pq, red, blue)` is not valid
+                        if !is_polar_colorspace(arena, first[k]) {
+                            push_error(&mut errors, "invalid interpolation color space in color-mix()".into(), first[k]);
+                            return false;
+                        }
                         let polar = is_polar_colorspace(arena, first[k]);
                         k += 1;
                         if polar {
@@ -1092,7 +1076,18 @@ pub fn minify_number_str(val: &str) -> String {
 
 /// minify a number
 fn minify_number_value(val: f64) -> String {
-    let val = js_number_to_string(to_precision_value(val, colorPrecision));
+    strip_leading_zero(js_number_to_string(to_precision_value(val, colorPrecision)))
+}
+
+/// minify a channel of a color converted from an hdr color space: the number is rounded to `hdrColorPrecision`
+/// decimals and the values close to 0 are kept, see `EnumAstNodeStatus::HdrPrecision`
+pub fn minify_hdr_number(val: f64) -> String {
+    let factor = 10f64.powi(hdrColorPrecision);
+    strip_leading_zero(js_number_to_string(js_round(val * factor) / factor))
+}
+
+/// remove the leading zero of a number: `0.5` is `.5`, `-0.5` is `-.5`
+fn strip_leading_zero(val: String) -> String {
     if val == "0" {
         return "0".into();
     }

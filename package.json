@@ -52,6 +52,7 @@
     "syntax-update": "cargo run --release --manifest-path scripts/Cargo.toml --bin webref && npm run syntax-compile",
     "syntax-compile": "cargo run --release --manifest-path scripts/Cargo.toml --bin compile_syntax",
     "config-update": "cargo run --release --manifest-path scripts/Cargo.toml --bin shorthand",
+    "constants-update": "cargo run --release --manifest-path scripts/Cargo.toml --bin update_constants",
     "types-update": "node scripts/gen-types.js ../css",
     "doc": "node scripts/docs.js"
   },

@@ -134,7 +134,32 @@ let creating = null;
 function register(arena, handle, runtime) {
     states.set(arena, { handle, runtime, views: new Array(arenaColumns.length).fill(null), gen: null, genValue: -1, exported: null });
     runtime.arenas.set(handle, new WeakRef(arena));
-    registry.register(arena, { runtime, handle });
+    registry.register(arena, { runtime, handle }, arena);
+}
+
+/**
+ * the arenas released by {@link Arena#dispose}
+ */
+const disposed = new WeakSet();
+
+/**
+ * release the rust arena now instead of when the wrapper is collected: its memory is recycled by the next arena. the
+ * wrapper, its nodes and its views can no longer be used
+ */
+function dispose(arena) {
+    const st = states.get(arena);
+
+    if (st === undefined) {
+        return;
+    }
+
+    states.delete(arena);
+    disposed.add(arena);
+    registry.unregister(arena);
+    st.runtime.arenas.delete(st.handle);
+    st.views.fill(null);
+    st.gen = null;
+    st.runtime.call("freeArena", st.handle);
 }
 
 function wrapArena(handle, runtime) {
@@ -162,7 +187,7 @@ function state(arena) {
     const st = states.get(arena);
 
     if (st === undefined) {
-        throw new TypeError("not an arena");
+        throw new TypeError(disposed.has(arena) ? "the arena was disposed" : "not an arena");
     }
 
     return st;
@@ -283,7 +308,7 @@ Object.assign(classes, {
     runtimeOf: (value) => states.get(value instanceof AstArenaNode ? value[ARENA] : value)?.runtime,
     wrapArena,
     handleOf,
-    isArena: (value) => states.has(value),
+    isArena: (value) => states.has(value) || disposed.has(value),
     isExported,
     beforeCall,
     afterCall,
@@ -324,6 +349,15 @@ class Walker {
         return { done: true, value };
     }
 
+    /**
+     * an error thrown into the walker ends the walk
+     */
+    throw(error) {
+        this.return();
+
+        throw error;
+    }
+
     [Symbol.iterator]() {
         return this;
     }
@@ -355,6 +389,13 @@ export class Arena {
 
     get current() {
         return call(this, "current");
+    }
+
+    /**
+     * release the memory of the arena now, see {@link dispose}
+     */
+    dispose() {
+        dispose(this);
     }
 
     get transferred() {
@@ -668,6 +709,11 @@ for (const method of [
     Arena.prototype[method] = function (...args) {
         return call(this, method, ...args);
     };
+}
+
+if (typeof Symbol.dispose === "symbol") {
+    // `using arena = new AstArena()`
+    Arena.prototype[Symbol.dispose] = Arena.prototype.dispose;
 }
 
 export class AstArena extends Arena {

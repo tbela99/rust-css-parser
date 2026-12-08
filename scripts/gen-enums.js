@@ -3,6 +3,11 @@ const out = (file, mods) => {
   const names = [];
   for (const [name, obj] of mods) {
     names.push(name);
+    // a constant that is not an enum: SYNTAX_LOWERED_SHIFT
+    if (typeof obj !== "object") {
+      s += `export const ${name} = ${JSON.stringify(obj)};\n\n`;
+      continue;
+    }
     const entries = Object.entries(obj).filter(([k]) => isNaN(Number(k)));
     const numeric = entries.every(([, v]) => typeof v === "number");
     s += `export const ${name} = Object.freeze({\n`;

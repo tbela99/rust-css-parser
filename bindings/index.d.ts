@@ -80,7 +80,28 @@ declare enum EnumAstNodeStatus {
      * after the variables are inlined. a color whose arguments are a single variable (`rgb(var(--a))`) has neither
      * flag
      */
-    ModernColorSyntax = 4194304
+    ModernColorSyntax = 4194304,
+    /**
+     * a channel of a color converted from an hdr color space: it is rendered with {@link hdrColorPrecision} decimals
+     * and the values close to 0 are kept (the dark hdr colors need more precision than the sdr colors)
+     */
+    HdrPrecision = 8388608,
+    /**
+     * a declaration whose value contains an hdr color, see {@link hdrColorTypes}: a converted copy is inserted before
+     * it when the hdr colors are converted (`Features.HDR_COLORS`)
+     */
+    HdrColor = 16777216,
+    /**
+     * a color converted by the syntax lowering (`Features.HDR_COLORS`): it is not converted again when it is
+     * rendered (`convertColor`)
+     */
+    ColorFallback = 33554432,
+    /**
+     * a declaration that is preserved: it is not removed as a duplicate or an overridden declaration. the declarations
+     * inserted by the syntax lowering are preserved (the converted copy of a declaration that contains an hdr color,
+     * `Features.HDR_COLORS`)
+     */
+    Preserve = 67108864
 }
 /**
  * Enum of all token types
@@ -664,6 +685,11 @@ declare enum EnumToken {
      */
     AttrFunctionTokenType = 143,
     /**
+     * line names token type: the identifiers of `[a b]` in the value of a grid property (`'[' <custom-ident>* ']'`).
+     * the brackets are not tokens of the list: they are added when the token is rendered
+     */
+    LineNamesTokenType = 144,
+    /**
      * alias for time token type
      */
     Time = 26,
@@ -743,6 +769,10 @@ declare enum EnumToken {
      * alias for identifier list token type
      */
     IdenList = 72,
+    /**
+     * alias for line names token type
+     */
+    LineNames = 144,
     /**
      * alias for dashed identifier token type
      */
@@ -897,6 +927,30 @@ declare enum ColorType {
      */
     COLOR_LAYERS = 29,
     /**
+     * color using rec2100-pq (hdr, `color(rec2100-pq r g b)`), see {@link hdrColorTypes}
+     */
+    REC2100_PQ = 30,
+    /**
+     * color using rec2100-hlg (hdr, `color(rec2100-hlg r g b)`), see {@link hdrColorTypes}
+     */
+    REC2100_HLG = 31,
+    /**
+     * color using rec2100-linear (hdr, `color(rec2100-linear r g b)`), see {@link hdrColorTypes}
+     */
+    REC2100_LINEAR = 32,
+    /**
+     * jzazbz() color function (hdr), see {@link hdrColorTypes}
+     */
+    JZAZBZ = 33,
+    /**
+     * jzczhz() color function (hdr), see {@link hdrColorTypes}
+     */
+    JZCZHZ = 34,
+    /**
+     * ictcp() color function (hdr), see {@link hdrColorTypes}
+     */
+    ICTCP = 35,
+    /**
      * alias for rgba
      */
     RGB = 5,
@@ -1031,6 +1085,75 @@ declare enum MergeRulesEnum {
      * the rules that share declarations are merged when the output is smaller
      */
     All = 2
+}
+/**
+ * the features of the parser, see {@link ParserOptions.features}: the syntax lowering features convert the modern
+ * css syntax into a syntax that the older browsers support, the minification features compute the values. the flags are
+ * combined: {@link Features.DEFAULT} is the default value, a flag is added with `|` and removed with `& ~`
+ *
+ * ```ts
+ * import {transform, Features} from '@tbela99/css-parser';
+ *
+ * // the default features and the hdr colors
+ * await transform(css, {features: Features.DEFAULT | Features.HDR_COLORS});
+ * // every feature but the nested rules, they are kept
+ * await transform(css, {features: Features.ALL & ~Features.EXPAND_NESTING_RULES});
+ * ```
+ */
+declare enum Features {
+    /**
+     * no feature
+     */
+    NONE = 0,
+    /**
+     * expand the nested rules (`.a { .b { color: red } }` is `.a .b { color: red }`). replaces the deprecated option
+     * `expandNestingRules`
+     */
+    EXPAND_NESTING_RULES = 1,
+    /**
+     * convert the `if()` function into legacy syntax. replaces the deprecated option `expandIfSyntax`
+     */
+    IF_SYNTAX = 2,
+    /**
+     * evaluate the mixins and the custom functions. replaces the deprecated option `evaluateMixins`
+     */
+    MIXINS = 4,
+    /**
+     * remove the vendor prefixes. replaces the deprecated option `removePrefix`
+     */
+    REMOVE_PREFIXES = 8,
+    /**
+     * convert the hdr colors (see {@link hdrColorTypes}) to {@link ParserOptions.hdrColorType}: a converted copy of each
+     * declaration that contains an hdr color is inserted before it, for the browsers that do not support the hdr colors
+     */
+    HDR_COLORS = 16,
+    /**
+     * compute the math functions (`calc()`, `min()`, `clamp()`, ...). set by default. replaces the deprecated option
+     * `computeCalcExpression`
+     */
+    COMPUTE_CALC_EXPRESSION = 32,
+    /**
+     * compute the shorthand properties (`margin-top`, `margin-right`, ... are `margin`). set by default. replaces the
+     * deprecated option `computeShorthand`
+     */
+    COMPUTE_SHORTHAND = 64,
+    /**
+     * compute the css transform functions. set by default. replaces the deprecated option `computeTransform`
+     */
+    COMPUTE_TRANSFORM = 128,
+    /**
+     * replace the css variables with their value when it can be done safely. replaces the deprecated option
+     * `inlineCssVariables`
+     */
+    INLINE_CSS_VARIABLES = 256,
+    /**
+     * the default features: {@link COMPUTE_CALC_EXPRESSION}, {@link COMPUTE_SHORTHAND}, {@link COMPUTE_TRANSFORM}
+     */
+    DEFAULT = 224,
+    /**
+     * every feature
+     */
+    ALL = 511
 }
 
 /**
@@ -1342,7 +1465,7 @@ type SourceText = string | Utf8Text;
 /**
  * the text of a utf-8 css that is not ascii, read from its bytes: the tokenizer reads the bytes, the offsets of the
  * tokens are byte offsets. the values of the tokens that are interned as ranges of the source are ascii (see
- * `Tokenizer.internValue()`): {@link charCodeAt} and {@link slice} read the bytes like the methods of a string. the
+ * `Tokenizer.internValue()`): they are read from the bytes. the
  * locations of the nodes and the columns of the source maps are utf-16 offsets, see {@link utf16}
  */
 declare class Utf8Text {
@@ -1368,21 +1491,6 @@ declare class Utf8Text {
      * true if the bytes are ascii
      */
     get isAscii(): boolean;
-    /**
-     * the number of bytes
-     */
-    get length(): number;
-    /**
-     * the byte at an offset, NaN after the end
-     * @param offset
-     */
-    charCodeAt(offset: number): number;
-    /**
-     * the string of a range of ascii bytes
-     * @param start
-     * @param end
-     */
-    slice(start: number, end: number): string;
     /**
      * the text of the css
      */
@@ -1467,7 +1575,16 @@ declare const enum StringDerived {
     /**
      * true if the rules are allowed in the block of an at-rule (by name, without `@`), see `parseSelector()`
      */
-    AtRuleAcceptsRules = 3
+    AtRuleAcceptsRules = 3,
+    /**
+     * the pseudo class or pseudo element (`:name`, `::name`) is known, as a pseudo and as a pseudo function (`:name()`),
+     * see `knownPseudo()`
+     */
+    KnownPseudo = 4,
+    /**
+     * the unit of a dimension is known, see `isKnownUnit()`
+     */
+    KnownUnit = 5
 }
 /**
  * structured-cloneable copy of a string table, see {@link StringTable.export}
@@ -2014,6 +2131,12 @@ declare class Arena {
      * error cache
      */
     errors: Map<number, ErrorDescription[]>;
+    /**
+     * 1 for the ids that have an entry in {@link errors}: a recycled id is removed from the errors only when it has
+     * errors, the map is not read for the other ids. a mark may be kept after the errors are removed: the id is then
+     * removed from the map again when it is recycled
+     */
+    private errorMarks;
     /**
      * head of the list of recycled node ids. the list is linked through the `nextSibling` column, see {@link recycle}
      */
@@ -2932,6 +3055,16 @@ declare class Arena {
      */
     trim(errors?: ErrorDescription[] | null): Uint32Array;
     /**
+     * store the errors of an id and mark it, see `errorMarks`
+     * @param id
+     * @param errors
+     */
+    protected setErrorList(id: number, errors: ErrorDescription[]): void;
+    /**
+     * mark every id of {@link errors}: the map is replaced
+     */
+    private markAllErrors;
+    /**
      * Set the validation errors of a node. null or an empty list removes them
      *
      * @param id
@@ -3693,6 +3826,21 @@ export declare interface IdentListToken extends BaseToken {
      * ident list value
      */
     val: string;
+}
+
+/**
+ * Line names token: the identifiers of `[a b]` in the value of a grid property. the brackets are added when the token
+ * is rendered
+ */
+export declare interface LineNamesToken extends BaseToken {
+    /**
+     * token type: {@link EnumToken.LineNamesTokenType}
+     */
+    typ: EnumToken.LineNamesTokenType;
+    /**
+     * the identifiers
+     */
+    chi: Token[];
 }
 
 /**
@@ -5240,6 +5388,7 @@ export declare type PlainToken =
     | UniCodeRangeToken
     | IdentToken
     | IdentListToken
+    | LineNamesToken
     | DashedIdentToken
     | WrappedValuesToken
     | CommaToken
@@ -5956,6 +6105,10 @@ export declare type VisitorSyncTokenMap = {
      */
     AttrFunctionTokenType?: GenericVisitorAstNodeSyncHandlerMap<Token> | GenericVisitorAstNodeSyncHandlerMap<AstNode>;
     /**
+     * visitor of {@link EnumToken.LineNamesTokenType}: line names token type `[a b]`
+     */
+    LineNamesTokenType?: GenericVisitorAstNodeSyncHandlerMap<Token> | GenericVisitorAstNodeSyncHandlerMap<AstNode>;
+    /**
      * visitor of {@link EnumToken.IfConditionTokenType}: if condition token
      */
     IfConditionTokenType?: GenericVisitorAstNodeSyncHandlerMap<Token> | GenericVisitorAstNodeSyncHandlerMap<AstNode>;
@@ -6075,6 +6228,10 @@ export declare type VisitorSyncTokenMap = {
      * visitor of {@link EnumToken.IdenList}: alias for identifier list token type
      */
     IdenList?: GenericVisitorAstNodeSyncHandlerMap<Token> | GenericVisitorAstNodeSyncHandlerMap<AstNode>;
+    /**
+     * visitor of {@link EnumToken.LineNames}: alias for line names token type
+     */
+    LineNames?: GenericVisitorAstNodeSyncHandlerMap<Token> | GenericVisitorAstNodeSyncHandlerMap<AstNode>;
     /**
      * visitor of {@link EnumToken.DashedIden}: alias for dashed identifier token type
      */
@@ -6907,6 +7064,10 @@ export declare type VisitorTokenMap = {
      */
     AttrFunctionTokenType?: GenericVisitorAstNodeHandlerMap<Token> | GenericVisitorAstNodeHandlerMap<AstNode>;
     /**
+     * visitor of {@link EnumToken.LineNamesTokenType}: line names token type `[a b]`
+     */
+    LineNamesTokenType?: GenericVisitorAstNodeHandlerMap<Token> | GenericVisitorAstNodeHandlerMap<AstNode>;
+    /**
      * visitor of {@link EnumToken.IfConditionTokenType}: if condition token
      */
     IfConditionTokenType?: GenericVisitorAstNodeHandlerMap<Token> | GenericVisitorAstNodeHandlerMap<AstNode>;
@@ -7026,6 +7187,10 @@ export declare type VisitorTokenMap = {
      * visitor of {@link EnumToken.IdenList}: alias for identifier list token type
      */
     IdenList?: GenericVisitorAstNodeHandlerMap<Token> | GenericVisitorAstNodeHandlerMap<AstNode>;
+    /**
+     * visitor of {@link EnumToken.LineNames}: alias for line names token type
+     */
+    LineNames?: GenericVisitorAstNodeHandlerMap<Token> | GenericVisitorAstNodeHandlerMap<AstNode>;
     /**
      * visitor of {@link EnumToken.DashedIden}: alias for dashed identifier token type
      */
@@ -7506,11 +7671,6 @@ declare class SourceFile {
      */
     setText(text: SourceText): void;
     /**
-     * Update source content
-     * @param content
-     */
-    append(content: string): void;
-    /**
      * set input source map
      * @param inputSourceMap
      */
@@ -7531,9 +7691,20 @@ export declare interface PropertyListOptions {
      */
     removeDuplicateDeclarations?: boolean | string | string[];
     /**
+     * the features, see {@link Features}: the shorthands are computed with
+     * {@link Features.COMPUTE_SHORTHAND}
+     */
+    features?: Features;
+    /**
      * compute shorthand
+     * @deprecated use {@link Features.COMPUTE_SHORTHAND}
      */
     computeShorthand?: boolean;
+    /**
+     * the declarations are minified: the values that are the equivalent values of another token type are replaced
+     * when they are not longer (`opacity: 50%` is `opacity: .5`)
+     */
+    minify?: boolean;
 }
 
 /**
@@ -7604,6 +7775,16 @@ declare enum FeatureWalkMode {
  * key of the position of a validation token in the syntax, see {@link ValidationToken}
  */
 declare const LOC: unique symbol;
+/**
+ * the hdr color types (css-color-hdr-1). their conversion is opt-in: the colors are kept as they are written, see
+ * {@link hdrConversionColorType}
+ */
+declare const hdrColorTypes: ReadonlySet<ColorType>;
+/**
+ * the color type the hdr colors are converted to when their conversion is enabled, unless another one is given:
+ * xyz-d65 is the conversion hub of the color spaces, it keeps the hdr values (no gamut mapping)
+ */
+declare const hdrConversionColorType: ColorType;
 
 /**
  * type of a validation token: a node of the parsed value definition syntax, see {@link parseSyntax}
@@ -8060,6 +8241,27 @@ declare enum ResponseType {
 }
 
 /**
+ * the values of token types that are the equivalent values of another token type, by token type name (see
+ * {@link EnumToken}): `{"Perc": {"typ": "Number"}}`, `opacity: 50%` is `opacity: .5`
+ */
+type RemapUnitsType = Partial<
+    Record<
+        keyof typeof EnumToken,
+        {
+            /**
+             * the token type of the equivalent value, by name (see {@link EnumToken})
+             */
+            typ: keyof typeof EnumToken;
+            /**
+             * the value is the equivalent value: `50%` is `50`. a percentage is divided by 100 otherwise, `50%` is
+             * `.5`
+             */
+            keepValue?: boolean;
+        }
+    >
+>;
+
+/**
  * shorthand property type
  */
 interface PropertyType {
@@ -8076,7 +8278,7 @@ interface SinglePropertyType {
     /**
      * keyof shorthand property type
      */
-    typ: keyof EnumToken;
+    typ: keyof typeof EnumToken;
     /**
      * value
      */
@@ -8108,6 +8310,17 @@ interface SinglePropertyTypeMapping {
             typ: keyof typeof EnumToken;
         }
     >;
+    /**
+     * the values of a token type that are the equivalent values of another token type, by token type name (see
+     * {@link EnumToken}): `{"Perc": {"typ": "Number"}}`, `opacity: 50%` is `opacity: .5`. generated by scripts/shorthand.ts from
+     * the computed values of the specifications
+     */
+    remapUnits?: RemapUnitsType;
+    /**
+     * the token types whose zero keeps its unit, by token type name (see {@link EnumToken}): `["Perc"]`,
+     * `flex-basis: 0%` is not `flex-basis: 0`
+     */
+    keepZeroUnit?: (keyof typeof EnumToken)[];
 }
 /**
  * shorthand configuration
@@ -8140,7 +8353,7 @@ interface ShorthandPropertyType {
         /**
          * token type
          */
-        typ: keyof EnumToken;
+        typ: keyof typeof EnumToken;
         /**
          * token value
          */
@@ -8153,12 +8366,23 @@ interface ShorthandPropertyType {
         /**
          * token type
          */
-        typ: keyof EnumToken;
+        typ: keyof typeof EnumToken;
         /**
          * token value
          */
         val: string;
     };
+    /**
+     * the values of a token type that are the equivalent values of another token type, by token type name (see
+     * {@link EnumToken}): `{"Perc": {"typ": "Number"}}`. generated by scripts/shorthand.ts, applied when the declarations are
+     * minified
+     */
+    remapUnits?: RemapUnitsType;
+    /**
+     * the token types whose zero keeps its unit, by token type name (see {@link EnumToken}): `["Perc"]`,
+     * `flex-basis: 0%` is not `flex-basis: 0`
+     */
+    keepZeroUnit?: (keyof typeof EnumToken)[];
     /**
      * keywords
      */
@@ -8245,6 +8469,21 @@ interface PropertyMapType {
      */
     flag?: string;
     /**
+     * the values are written after the values of another longhand, one after each value: the size of a row follows its
+     * string (`grid-template: 'a' 10px 'b' 20px`). the line names are written where they are, the values of the other
+     * longhand without a value follow. the other longhand is omitted when it is its initial value
+     */
+    interleave?: {
+        /**
+         * the other longhand
+         */
+        with: string;
+        /**
+         * the functions that are not values of an interleaved value: `repeat`
+         */
+        exclude?: string[];
+    };
+    /**
      * the value precedes the value of this longhand: it is not matched once the value of this longhand is matched
      * (`offset-position` precedes `offset-path`, `font-weight` precedes `font-size`)
      */
@@ -8274,7 +8513,7 @@ interface PropertyMapType {
         /**
          * token type
          */
-        typ: keyof EnumToken;
+        typ: keyof typeof EnumToken;
         /**
          * token value
          */
@@ -8291,7 +8530,7 @@ interface PropertyMapType {
         /**
          * token type
          */
-        typ: keyof EnumToken;
+        typ: keyof typeof EnumToken;
     };
     /**
      * property constraints
@@ -8311,6 +8550,17 @@ interface PropertyMapType {
      * values mapping
      */
     mapping?: Record<string, string>;
+    /**
+     * the values of a token type that are the equivalent values of another token type, by token type name (see
+     * {@link EnumToken}): `{"Perc": {"typ": "Number"}}`. generated by scripts/shorthand.ts, applied when the declarations are
+     * minified
+     */
+    remapUnits?: RemapUnitsType;
+    /**
+     * the token types whose zero keeps its unit, by token type name (see {@link EnumToken}): `["Perc"]`,
+     * `flex-basis: 0%` is not `flex-basis: 0`
+     */
+    keepZeroUnit?: (keyof typeof EnumToken)[];
 }
 
 /**
@@ -8348,7 +8598,7 @@ interface ShorthandMapType {
         /**
          * token type
          */
-        typ: keyof EnumToken;
+        typ: keyof typeof EnumToken;
         /**
          * token value
          */
@@ -8448,6 +8698,21 @@ interface ShorthandProperties {
      * font-synthesis-style: none`)
      */
     flag?: string;
+    /**
+     * the values are written after the values of another longhand, one after each value: the size of a row follows its
+     * string (`grid-template: 'a' 10px 'b' 20px`). the line names are written where they are, the values of the other
+     * longhand without a value follow. the other longhand is omitted when it is its initial value
+     */
+    interleave?: {
+        /**
+         * the other longhand
+         */
+        with: string;
+        /**
+         * the functions that are not values of an interleaved value: `repeat`
+         */
+        exclude?: string[];
+    };
     /**
      * the value precedes the value of this longhand: it is not matched once the value of this longhand is matched
      * (`offset-position` precedes `offset-path`, `font-weight` precedes `font-size`)
@@ -8800,23 +9065,41 @@ interface ValidationOptions {
     nestedRule?: boolean;
 
     /**
-     * the handling of the declarations that fail the syntax validation. the declarations used to compute a shorthand
-     * are always validated
+     * the handling of the declarations that fail the syntax validation. the declarations used to compute a shorthand,
+     * or to remove a duplicate, are always validated
      *
      * - `true`: every declaration is validated. a declaration that fails the validation is marked
      *   `EnumAstNodeStatus.Invalid` and dropped, an error is reported
      * - `false` (default): the other declarations are not validated. a declaration that fails the validation is marked
      *   `EnumAstNodeStatus.ValidationFailed` and preserved
+     *
+     * a declaration that fails the validation never replaces a valid declaration: `color: #321; color: foo(1)` is
+     * `color: #321; color: foo(1)` with `validation: false`, `color: #321` with `validation: true`. a valid declaration
+     * replaces the declarations of the same property that precede it, valid or not: they are removed from the last to
+     * the first without being validated. `width: 2px; width: foo(1); width: 1vh; width: bar` is
+     * `width: 1vh; width: bar` with `validation: false`.
+     *
+     * the custom properties are never dropped by the validation, whatever the values of `validation` and {@link lenient}.
+     * a malformed node is always dropped, a custom property included: `--a: calc(1px +)`.
+     *
+     * enabling the validation has a performance impact: every declaration is matched against the syntax of its
+     * property when it is parsed.
      */
     validation?: boolean;
 
     /**
-     * the handling of the unknown declarations and at-rules: the properties, the descriptors and the at-rules that have
-     * no syntax definition, whatever the value of `validation`
+     * the handling of the unknown nodes, whatever the value of `validation`: the declarations and the at-rules that have
+     * no syntax definition, the rules whose selector contains an unknown pseudo class or pseudo element, and the
+     * declarations and the at-rules whose value or prelude contains a dimension with an unknown unit (`10foo`)
      *
-     * - `true` (default): the unknown nodes are preserved (`foo: #333`, `@unknown {}`), marked
-     *   `EnumAstNodeStatus.Unknown`
-     * - `false`: the unknown nodes are rejected, an error is reported
+     * - `true` (default): the unknown nodes are preserved (`foo: #333`, `@unknown {}`, `b:foo {}`, `width: 10foo`,
+     *   `@media (width > 10foo) {}`), marked `EnumAstNodeStatus.Unknown`
+     * - `false`: the unknown nodes are rejected, an error is reported. a rule is dropped when its selector contains an
+     *   unknown pseudo: `.a, b:foo {}`
+     *
+     * the known pseudo classes and pseudo elements are listed in the selectors of the syntax definitions. the malformed
+     * nodes are always dropped (a malformed `calc()` expression: `calc(1px +)`), the custom properties that are not
+     * malformed are never dropped.
      */
     lenient?: boolean;
 
@@ -8959,18 +9242,26 @@ interface MinifyOptions {
     removeDuplicateDeclarations?: boolean | string | string[];
     /**
      * Compute shorthand properties
+     *
+     * @deprecated use {@link ParserSyncOptions.features} with {@link Features.COMPUTE_SHORTHAND}
      */
     computeShorthand?: boolean;
     /**
      * Compute css transform functions
+     *
+     * @deprecated use {@link ParserSyncOptions.features} with {@link Features.COMPUTE_TRANSFORM}
      */
     computeTransform?: boolean;
     /**
      * Compute css math functions
+     *
+     * @deprecated use {@link ParserSyncOptions.features} with {@link Features.COMPUTE_CALC_EXPRESSION}
      */
     computeCalcExpression?: boolean;
     /**
      * Inline css variables
+     *
+     * @deprecated use {@link ParserSyncOptions.features} with {@link Features.INLINE_CSS_VARIABLES}
      */
     inlineCssVariables?: boolean;
     /**
@@ -8998,6 +9289,8 @@ interface MinifyOptions {
      * console.log(result.code);
      * // .foo,.foo *{color:green}
      * ```
+     *
+     * @deprecated use {@link ParserSyncOptions.features} with {@link Features.MIXINS}
      */
     evaluateMixins?: boolean;
     /**
@@ -9012,6 +9305,8 @@ interface MinifyOptions {
     removeEmpty?: boolean;
     /**
      * Remove css prefix
+     *
+     * @deprecated use {@link ParserSyncOptions.features} with {@link Features.REMOVE_PREFIXES}
      */
     removePrefix?: boolean;
     /**
@@ -9335,13 +9630,59 @@ export declare interface ParserSyncOptions
     cwd?: string;
     /**
      * Expand nested rules
+     *
+     * @deprecated use {@link features} with {@link Features.EXPAND_NESTING_RULES}
      */
     expandNestingRules?: boolean;
 
     /**
      * Experimental, convert css if() function into legacy syntax.
+     *
+     * @deprecated use {@link features} with {@link Features.IF_SYNTAX}
      */
     expandIfSyntax?: boolean;
+
+    /**
+     * The features of the parser, see {@link Features}: the syntax lowering features (nested rules, `if()`, mixins,
+     * vendor prefixes, hdr colors) and the minification features (math functions, shorthands, transform functions,
+     * css variables). the default is {@link Features.DEFAULT}: the math functions, the shorthands and the transform
+     * functions are computed, the other features are opt-in. a flag is added with `|`, removed with `& ~`. the
+     * deprecated options `expandNestingRules`, `expandIfSyntax`, `evaluateMixins`, `removePrefix`,
+     * `computeCalcExpression`, `computeShorthand`, `computeTransform` and `inlineCssVariables` set or clear their flag.
+     *
+     * {@link Features.HDR_COLORS} converts the hdr colors (`jzazbz()`, `jzczhz()`, `ictcp()`,
+     * `color(rec2100-pq …)`, `color(rec2100-hlg …)`, `color(rec2100-linear …)`): a copy of each declaration that contains
+     * an hdr color is inserted before it, its hdr colors converted to {@link hdrColorType}. the browsers that do not
+     * support the hdr colors use the copy. the copy is not removed as a duplicate declaration and its colors are not
+     * converted by {@link RenderOptions.convertColor}. a `color-mix()` that mixes hdr colors is converted when it is
+     * interpolated in an xyz color space: `color-mix(in xyz-d65, jzazbz(.2 .01 -.02), red)`
+     *
+     * ```ts
+     * import {transform, Features} from '@tbela99/css-parser';
+     *
+     * // every feature but the nested rules: the output keeps the css nesting
+     * const result = await transform(`
+     * :root { --accent: color(rec2100-pq .58 .58 .58) }
+     * .card {
+     *     margin: 0 calc(2 * 4px) 0 0;
+     *     border-color: var(--accent);
+     *     & .title { margin-top: 1px; margin-left: 1px; margin-right: 1px; margin-bottom: 1px }
+     * }`, {
+     *     features: Features.ALL & ~Features.EXPAND_NESTING_RULES
+     * });
+     *
+     * console.log(result.code);
+     * // .card{margin:0 8px 0 0;border-color:color(xyz .9442113 .99342986 1.08190249);border-color:color(rec2100-pq .58 .58 .58);& .title{margin:1px}}
+     * ```
+     */
+    features?: Features;
+
+    /**
+     * The color space of the hdr colors converted by {@link Features.HDR_COLORS}. the default is `xyz-d65`
+     * ({@link hdrConversionColorType}): the values are not clamped, the colors brighter than the hdr reference white and
+     * out of the srgb gamut are kept. the colors converted to srgb (hex, `rgb()`, `hsl()`, `hwb()`) are clamped
+     */
+    hdrColorType?: ColorType;
 
     /**
      * Get directory name
@@ -9459,11 +9800,11 @@ export declare interface ParserOptions extends Omit<ParserSyncOptions, "visitor"
  */
 export declare interface MinifyFeatureOptions {
     /**
-     * Minify features
+     * the registered minify features
      *
      * @private
      */
-    features?: MinifyFeature[];
+    featureList?: MinifyFeature[];
 }
 
 /**
@@ -9570,8 +9911,15 @@ export declare interface RenderOptions {
     removeEmpty?: boolean;
     /**
      * Expand nesting rules
+     *
+     * @deprecated use {@link features} with {@link Features.EXPAND_NESTING_RULES}
      */
     expandNestingRules?: boolean;
+    /**
+     * The features applied when the ast is rendered, see {@link Features}: the nested rules are expanded with
+     * {@link Features.EXPAND_NESTING_RULES}. the other features are applied by the parser
+     */
+    features?: Features;
     /**
      * Preserve license comments. License comments are comments that start with '/*!'
      */
@@ -9593,7 +9941,9 @@ export declare interface RenderOptions {
      */
     removeComments?: boolean;
     /**
-     * Convert color to the specified color space. 'true' will convert to HEX
+     * Convert color to the specified color space. 'true' will convert to HEX. the hdr colors (`jzazbz()`, `jzczhz()`,
+     * `ictcp()`, `color(rec2100-pq …)`, …) are converted to {@link ColorType.XYZ_D65} and to the hdr color spaces only:
+     * the other color spaces would clamp the values, see {@link ParserSyncOptions.features}
      */
     convertColor?: boolean | ColorType;
     /**
@@ -9920,12 +10270,6 @@ interface ValidationContext {
      * @param counter
      */
     peekRange(close?: EnumToken, counter?: number): Token[];
-
-    /**
-     *
-     * @param split
-     */
-    split(split?: EnumToken): Token[][];
 
     /**
      * return the current token that is not consumed yet
@@ -10565,5 +10909,51 @@ declare function transform(options: ParseInputStreamOptions & TransformOptions):
  */
 declare function transform(options: ParseInputFileOptions & TransformOptions): Promise<TransformResult>;
 
-export { ARENA, ARENAID, Arena, AstArena, AstArenaNode, ColorType, EnumAstNodeStatus, EnumToken, FeatureWalkMode, LOC, MediaFeatureType, MergeRulesEnum, ModuleCaseTransformEnum, ModuleScopeEnumOptions, RenderResult, ResponseType, SourceMap, TokenField, TransformResult, ValidationSyntaxGroupEnum, ValidationTokenEnum, WalkerEvent, WalkerOptionEnum, arenaColumns, convertColor, dirname, isOkLabClose, load, minify, okLabDistance, parse, parseDeclarations, parseString, parseSync, parseSyntax, render, renderValue, resolve, transform, transformSync, version };
-export type { ArenaProperties, ArenaTransferables, AstNodeMatcher, AstValueMatcher, CheckVisitorSyncTokenMap, CheckVisitorTokenMap, CodeUnits, CssInput, ExactKeys, MinifyOptions, ParsedVisitorHandlers, Position, PropertyMapType, PropertySetType, PropertyType, ShorthandDef, ShorthandMapType, ShorthandProperties, ShorthandPropertyType, ShorthandType, SinglePropertyType, SinglePropertyTypeMapping, StringTableData, ValidationDimensionRangeMatch, ValidationDimensionToken, ValidationNumberToken, ValidationOptions, ValidationResult, ValidationSelectorOptions, ValidationSyntaxResult, ValidationToken, ValidationValueRangeMatch };
+export { ARENA, ARENAID, Arena, AstArena, AstArenaNode, ColorType, EnumAstNodeStatus, EnumToken, FeatureWalkMode, Features, LOC, MediaFeatureType, MergeRulesEnum, ModuleCaseTransformEnum, ModuleScopeEnumOptions, RenderResult, ResponseType, SourceMap, TokenField, TransformResult, ValidationSyntaxGroupEnum, ValidationTokenEnum, WalkerEvent, WalkerOptionEnum, arenaColumns, convertColor, dirname, hdrColorTypes, hdrConversionColorType, isOkLabClose, load, minify, okLabDistance, parse, parseDeclarations, parseString, parseSync, parseSyntax, render, renderValue, resolve, transform, transformSync, version };
+export type { ArenaProperties, ArenaTransferables, AstNodeMatcher, AstValueMatcher, CheckVisitorSyncTokenMap, CheckVisitorTokenMap, CodeUnits, CssInput, ExactKeys, MinifyOptions, ParsedVisitorHandlers, Position, PropertyMapType, PropertySetType, PropertyType, RemapUnitsType, ShorthandDef, ShorthandMapType, ShorthandProperties, ShorthandPropertyType, ShorthandType, SinglePropertyType, SinglePropertyTypeMapping, StringTableData, ValidationDimensionRangeMatch, ValidationDimensionToken, ValidationNumberToken, ValidationOptions, ValidationResult, ValidationSelectorOptions, ValidationSyntaxResult, ValidationToken, ValidationValueRangeMatch };
+
+// ---- declarations of the bindings: appended by scripts/gen-types.js (merged with the declarations above) ------------
+
+interface Arena {
+    /**
+     * Release the memory of the arena now instead of when the arena is garbage collected: the next arenas reuse it.
+     * The arena, its nodes and its column views can no longer be used: a call throws `the arena was disposed`.
+     * Disposing an arena twice does nothing. See [Disposing an arena](../files/arena.md#disposing-an-arena)
+     *
+     * ```ts
+     * const result = await transform(css);
+     *
+     * // ... read result.code, walk result.arena
+     * result.arena.dispose();
+     * ```
+     */
+    dispose(): void;
+    /**
+     * same as {@link Arena.dispose}: `using arena = new AstArena()` disposes the arena at the end of the block
+     */
+    [Symbol.dispose](): void;
+}
+
+export declare interface ParseResult {
+    /**
+     * dispose {@link ParseResult.arena}: `using result = parseSync(css)` disposes the arena at the end of the block,
+     * see {@link Arena.dispose}
+     */
+    [Symbol.dispose](): void;
+}
+
+interface TransformResult {
+    /**
+     * dispose {@link TransformResult.arena}: `using result = transformSync(css)` disposes the arena at the end of the
+     * block, see {@link Arena.dispose}
+     *
+     * ```ts
+     * {
+     *     using result = transformSync(css);
+     *
+     *     console.log(result.code);
+     * } // result.arena is disposed here
+     * ```
+     */
+    [Symbol.dispose](): void;
+}

@@ -2,6 +2,29 @@
 
 const decoder = new TextDecoder();
 
+/**
+ * the durations of the statistics are sent by rust as numbers of milliseconds: they are formatted like the typescript
+ * library (`${ms.toFixed(2)}ms`), in place. the statistics of the imported files too
+ * @param stats
+ */
+export function formatStats(stats) {
+    if (stats != null) {
+        for (const key of ["parse", "minify", "module", "total", "render"]) {
+            if (typeof stats[key] === "number") {
+                stats[key] = `${stats[key].toFixed(2)}ms`;
+            }
+        }
+
+        if (Array.isArray(stats.imports)) {
+            for (const imported of stats.imports) {
+                formatStats(imported);
+            }
+        }
+    }
+
+    return stats;
+}
+
 export class RenderResult {
     write;
     errors;
@@ -65,3 +88,10 @@ export class TransformResult extends RenderResult {
 }
 
 RenderResult.shape = new RenderResult(new Uint8Array(0), [], { total: "0ms" });
+
+if (typeof Symbol.dispose === "symbol") {
+    // `using result = transformSync(css)`: the arena is released at the end of the block, see Arena.dispose()
+    TransformResult.prototype[Symbol.dispose] = function () {
+        this.arena?.dispose();
+    };
+}

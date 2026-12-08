@@ -12,6 +12,12 @@ use crate::ast::types::ColorType;
 use crate::parser::utils::text::lowercase;
 use crate::printer::render::{render_value, RenderOptions};
 use serde_json::Value;
+use super::remap::remap_units;
+
+/// `value != null`
+fn non_null_value(value: Option<&'static Value>) -> Option<&'static Value> {
+    value.filter(|v| !v.is_null())
+}
 
 /// the alpha of a color
 fn alpha(arena: &AstArena, color: u32) -> f64 {
@@ -119,19 +125,48 @@ fn significant(arena: &AstArena, tokens: Vec<u32>) -> Vec<u32> {
 pub struct PropertySet {
     config: &'static Value,
     pub declarations: JsMap<u32>,
+    /// a declaration that precedes the set sets a property that the shorthand resets without setting it, see
+    /// [`PropertySet::close`]
+    closed: bool,
+    /// the declarations are minified: the values of the shorthand and its longhands are replaced by their equivalent
+    /// values of another token type when they are not longer, see [`remap_units`]
+    pub minify: bool,
 }
 
 impl PropertySet {
     pub fn new(config: &'static Value) -> Self {
-        Self { config, declarations: JsMap::new() }
+        Self { config, declarations: JsMap::new(), closed: false, minify: false }
+    }
+
+    /// close the shorthand: a declaration that precedes the set sets a property that the shorthand resets without
+    /// setting it. the shorthand is not constructed from the longhands, it would reset the declaration. a shorthand
+    /// that is written is kept, see the `resets` of the configuration (scripts/shorthand) and `PropertyList::add`
+    pub fn close(&mut self) -> &mut Self {
+        self.closed = true;
+        self
+    }
+
+    /// true if the shorthand is not constructed from the longhands, see [`PropertySet::close`]
+    pub fn is_closed(&self) -> bool {
+        self.closed
     }
 
     fn shorthand(&self) -> &'static str {
         self.config["shorthand"].as_str().unwrap_or("")
     }
 
+    /// the values of the shorthand are a comma separated list: the items are expanded and merged separately
+    fn is_list(&self) -> bool {
+        self.config.get("multiple").and_then(|v| v.as_bool()) == Some(true)
+            && self.config.get("separator").and_then(|s| s.get("typ")).and_then(|v| v.as_str()) == Some("Comma")
+    }
+
     pub fn add(&mut self, arena: &AstArena, declaration: u32) -> &mut Self {
         let nam = arena.resolve_string(arena.name.get(declaration));
+        // the longhands of a set have the same syntax: the values of the shorthand are remapped like their values
+        if self.minify {
+            remap_units(arena, arena.tokens(declaration), non_null_value(self.config.get("remapUnits")));
+        }
         let shorthand = self.shorthand();
         if nam == shorthand {
             self.declarations = JsMap::new();
@@ -174,7 +209,9 @@ impl PropertySet {
                         // the keyword is a value: `margin-inline: auto` is expanded
                         continue;
                     }
-                    if typ == EnumToken::LiteralTokenType && separator.is_some_and(|s| arena.string_equals(arena.string_value.get(token), s)) {
+                    if (typ == EnumToken::LiteralTokenType && separator.is_some_and(|s| arena.string_equals(arena.string_value.get(token), s)))
+                        || (typ == EnumToken::CommaTokenType && self.is_list())
+                    {
                         tokens.push(Vec::new());
                         continue;
                     }
@@ -194,7 +231,10 @@ impl PropertySet {
                         let index = side_index(index, values.len());
                         let node = *self.declarations.get(property).unwrap();
                         if arena.first_token.get(node) != 0 {
-                            arena.append_token(node, arena.create_token(EnumToken::WhitespaceTokenType, TokenValue::None, None));
+                            // the items of a list are separated by commas: `view-timeline-inset: 1px 2px, 3px`
+                            // is `view-timeline-inset-start: 1px, 3px; view-timeline-inset-end: 2px, 3px`
+                            let typ = if self.is_list() { EnumToken::CommaTokenType } else { EnumToken::WhitespaceTokenType };
+                            arena.append_token(node, arena.create_token(typ, TokenValue::None, None));
                         }
                         // typescript: `values[index]` may be undefined
                         if let Some(&value) = values.get(index) {
@@ -291,6 +331,10 @@ impl PropertySet {
     pub fn iterate(&mut self, arena: &AstArena) -> Vec<u32> {
         let values: Vec<u32> = self.declarations.values().copied().collect();
         let properties = str_list(&self.config["properties"]);
+        // the shorthand is not constructed from the longhands: it would reset a declaration that precedes them
+        if self.closed && !self.declarations.has(self.shorthand()) {
+            return values;
+        }
         // the !important declarations are not merged
         if !self.declarations.has(self.shorthand()) && values.iter().any(|&d| arena.flags.get(d) & EnumAstNodeStatus::ImportantDeclaration != 0) {
             return values;
@@ -315,8 +359,24 @@ impl PropertySet {
                         dedup_components(arena, &mut components);
                         val = components.concat();
                     }
-                } else if self.config.get("separator").is_none_or(|v| v.is_null()) {
-                    dedup(arena, std::slice::from_mut(&mut val));
+                } else if self.config.get("separator").is_none_or(|v| v.is_null()) || self.is_list() {
+                    // each item of a list is minified: `view-timeline-inset: 10px 10px, auto auto` is `10px, auto`
+                    let mut items: Vec<Vec<u32>> = vec![Vec::new()];
+                    for &token in &val {
+                        if arena.data_types.get(token) == EnumToken::CommaTokenType {
+                            items.push(Vec::new());
+                        } else {
+                            items.last_mut().unwrap().push(token);
+                        }
+                    }
+                    dedup(arena, &mut items);
+                    val.clear();
+                    for item in items {
+                        if !val.is_empty() {
+                            val.push(arena.create_token(EnumToken::CommaTokenType, TokenValue::None, None));
+                        }
+                        val.extend(item);
+                    }
                 }
                 let mut list: Vec<u32> = Vec::new();
                 for curr in val {
@@ -370,7 +430,10 @@ impl PropertySet {
             let mut index = 0;
             let tokens = self.declarations.get(property).map_or_else(Vec::new, |&id| arena.tokens(id));
             for token in tokens {
-                if arena.data_types.get(token) == EnumToken::WhitespaceTokenType {
+                // the items of a list are separated by commas
+                if arena.data_types.get(token) == EnumToken::WhitespaceTokenType
+                    || (arena.data_types.get(token) == EnumToken::CommaTokenType && self.is_list())
+                {
                     continue;
                 }
                 if groups.len() == index {
@@ -395,7 +458,11 @@ impl PropertySet {
                 }
             }
             if !acc.is_empty() {
-                acc.push(arena.create_token(EnumToken::LiteralTokenType, separator.map_or(TokenValue::None, TokenValue::Str), None));
+                acc.push(if self.is_list() {
+                    arena.create_token(EnumToken::CommaTokenType, TokenValue::None, None)
+                } else {
+                    arena.create_token(EnumToken::LiteralTokenType, separator.map_or(TokenValue::None, TokenValue::Str), None)
+                });
             }
             for token in curr {
                 // tokens are shared with the original declarations

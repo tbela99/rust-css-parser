@@ -8,7 +8,13 @@
 //! The keys do not reference arena ids, the interned string ids are part of the keys: a memo must not outlive the
 //! string table of the arena.
 
-use crate::ast::arena::Arena;
+use crate::ast::arena::{Arena, AstArena};
+use crate::ast::features::transform::TransformMemo;
+use crate::parser::declaration::list::DeclarationMemo;
+use crate::printer::render::{RenderMemo, RenderSignature};
+use crate::validation::match_::ValidationCache;
+use std::cell::{RefCell, RefMut};
+use std::rc::Rc;
 
 const NAME: i32 = 1 << 16;
 const STRING: i32 = 1 << 17;
@@ -58,10 +64,11 @@ impl<T> StructuralMemo<T> {
             values: Vec::new(),
             size: 0,
             hits: 0,
-            table: vec![0; 256],
+            // allocated by the first lookup: a memo that is never read allocates nothing
+            table: Vec::new(),
             pool: Vec::new(),
             keys: Vec::new(),
-            scratch: Vec::with_capacity(64),
+            scratch: Vec::new(),
             numeric_equality,
         }
     }
@@ -175,6 +182,9 @@ impl<T> StructuralMemo<T> {
     /// find or insert the serialized key: the key is hashed once, a new key is appended to the pool
     fn lookup(&mut self) -> usize {
         let hash = hash_key(&self.scratch);
+        if self.table.is_empty() {
+            self.table.resize(256, 0);
+        }
         let mask = self.table.len() - 1;
         let mut index = hash as usize & mask;
         loop {
@@ -224,4 +234,47 @@ fn hash_key(key: &[i32]) -> u64 {
         hash = (hash.rotate_left(5) ^ value as u32 as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
     }
     hash ^ (hash >> 32)
+}
+
+/// The memos of an arena (`ArenaMemos`), shared by everything that uses the arena (the parser, the minifier, the
+/// shorthands, the validation and the renderer) and by the calls that use the same arena: no memo is passed with the
+/// options or the contexts. The typescript registry is a static weak map keyed by arena: the memos are held by the
+/// arena here, they are dropped with it.
+///
+/// The memo keys contain interned string ids: every memo is dropped when the strings of the arena are renumbered
+/// ([`Arena::string_epoch`]). The memos that hold node ids (detached template tokens) are dropped when the nodes are
+/// renumbered too ([`Arena::node_epoch`]).
+#[derive(Default)]
+pub struct ArenaMemos {
+    /// the string ids the memos are valid for (0: none, the epochs start at 1)
+    strings: u64,
+    /// the node ids the memos are valid for
+    nodes: u64,
+    /// rendered values, by signature of the options that change them (see `render_memo()` in the printer)
+    pub(crate) render: Vec<(RenderSignature, Rc<RefCell<RenderMemo>>)>,
+    /// declaration validations, see [`ValidationCache`]
+    pub(crate) validation: Option<Rc<RefCell<ValidationCache>>>,
+    /// keys, templates and computed shorthands of the declarations: holds node ids, see [`DeclarationMemo`]
+    pub(crate) declarations: Option<Rc<RefCell<DeclarationMemo>>>,
+    /// minified transform values: holds node ids, see [`TransformMemo`]
+    pub(crate) transforms: Option<TransformMemo>,
+}
+
+impl ArenaMemos {
+    /// the memos of an arena. the borrow is released before the memos are used: they may be looked up again while
+    /// they are used
+    pub fn of(arena: &AstArena) -> RefMut<'_, ArenaMemos> {
+        let mut memos = arena.memos.borrow_mut();
+        let strings = arena.string_epoch();
+        let nodes = arena.node_epoch();
+        if memos.strings != strings {
+            *memos = ArenaMemos { strings, nodes, ..Default::default() };
+        } else if memos.nodes != nodes {
+            // the node ids are no longer valid
+            memos.declarations = None;
+            memos.transforms = None;
+            memos.nodes = nodes;
+        }
+        memos
+    }
 }

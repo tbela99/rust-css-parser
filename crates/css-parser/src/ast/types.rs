@@ -20,6 +20,10 @@ pub mod EnumAstNodeStatus {
     pub const Matched: u32 = 1048576;
     pub const LegacyColorSyntax: u32 = 2097152;
     pub const ModernColorSyntax: u32 = 4194304;
+    pub const HdrPrecision: u32 = 8388608;
+    pub const HdrColor: u32 = 16777216;
+    pub const ColorFallback: u32 = 33554432;
+    pub const Preserve: u32 = 67108864;
 
     /// member name of a value (first declared member), like `EnumAstNodeStatus[value]` in TypeScript
     pub fn name(value: u32) -> Option<&'static str> {
@@ -42,6 +46,10 @@ pub mod EnumAstNodeStatus {
             1048576 => Some("Matched"),
             2097152 => Some("LegacyColorSyntax"),
             4194304 => Some("ModernColorSyntax"),
+            8388608 => Some("HdrPrecision"),
+            16777216 => Some("HdrColor"),
+            33554432 => Some("ColorFallback"),
+            67108864 => Some("Preserve"),
             _ => Option::None,
         }
     }
@@ -67,6 +75,10 @@ pub mod EnumAstNodeStatus {
             "Matched" => Some(1048576),
             "LegacyColorSyntax" => Some(2097152),
             "ModernColorSyntax" => Some(4194304),
+            "HdrPrecision" => Some(8388608),
+            "HdrColor" => Some(16777216),
+            "ColorFallback" => Some(33554432),
+            "Preserve" => Some(67108864),
             _ => Option::None,
         }
     }
@@ -216,6 +228,7 @@ pub mod EnumToken {
     pub const UniCodeRange: u8 = 141;
     pub const AttrFunctionTokenDefType: u8 = 142;
     pub const AttrFunctionTokenType: u8 = 143;
+    pub const LineNamesTokenType: u8 = 144;
     pub const Time: u8 = 26;
     pub const Iden: u8 = 8;
     pub const EOF: u8 = 49;
@@ -236,6 +249,7 @@ pub mod EnumToken {
     pub const Resolution: u8 = 28;
     pub const Whitespace: u8 = 37;
     pub const IdenList: u8 = 72;
+    pub const LineNames: u8 = 144;
     pub const DashedIden: u8 = 9;
     pub const GridTemplateFunc: u8 = 73;
     pub const ImageFunc: u8 = 20;
@@ -383,6 +397,7 @@ pub mod EnumToken {
             28 => Some("Resolution"),
             37 => Some("Whitespace"),
             72 => Some("IdenList"),
+            144 => Some("LineNames"),
             9 => Some("DashedIden"),
             73 => Some("GridTemplateFunc"),
             20 => Some("ImageFunc"),
@@ -540,6 +555,7 @@ pub mod EnumToken {
             "UniCodeRange" => Some(141),
             "AttrFunctionTokenDefType" => Some(142),
             "AttrFunctionTokenType" => Some(143),
+            "LineNamesTokenType" => Some(144),
             "Time" => Some(26),
             "Iden" => Some(8),
             "EOF" => Some(49),
@@ -560,6 +576,7 @@ pub mod EnumToken {
             "Resolution" => Some(28),
             "Whitespace" => Some(37),
             "IdenList" => Some(72),
+            "LineNames" => Some(144),
             "DashedIden" => Some(9),
             "GridTemplateFunc" => Some(73),
             "ImageFunc" => Some(20),
@@ -603,6 +620,12 @@ pub mod ColorType {
     pub const DISPLAY_P3_LINEAR: u8 = 27;
     pub const CONTRAST_COLOR: u8 = 28;
     pub const COLOR_LAYERS: u8 = 29;
+    pub const REC2100_PQ: u8 = 30;
+    pub const REC2100_HLG: u8 = 31;
+    pub const REC2100_LINEAR: u8 = 32;
+    pub const JZAZBZ: u8 = 33;
+    pub const JZCZHZ: u8 = 34;
+    pub const ICTCP: u8 = 35;
     pub const RGB: u8 = 5;
     pub const HSL: u8 = 6;
     pub const XYZ: u8 = 21;
@@ -637,6 +660,12 @@ pub mod ColorType {
             27 => Some("DISPLAY_P3_LINEAR"),
             28 => Some("CONTRAST_COLOR"),
             29 => Some("COLOR_LAYERS"),
+            30 => Some("REC2100_PQ"),
+            31 => Some("REC2100_HLG"),
+            32 => Some("REC2100_LINEAR"),
+            33 => Some("JZAZBZ"),
+            34 => Some("JZCZHZ"),
+            35 => Some("ICTCP"),
             5 => Some("RGB"),
             6 => Some("HSL"),
             21 => Some("XYZ"),
@@ -678,6 +707,12 @@ pub mod ColorType {
             "DISPLAY_P3_LINEAR" => Some(27),
             "CONTRAST_COLOR" => Some(28),
             "COLOR_LAYERS" => Some(29),
+            "REC2100_PQ" => Some(30),
+            "REC2100_HLG" => Some(31),
+            "REC2100_LINEAR" => Some(32),
+            "JZAZBZ" => Some(33),
+            "JZCZHZ" => Some(34),
+            "ICTCP" => Some(35),
             "RGB" => Some(5),
             "HSL" => Some(6),
             "XYZ" => Some(21),
@@ -824,6 +859,91 @@ pub mod MergeRulesEnum {
             "None" => Some(0),
             "Identical" => Some(1),
             "All" => Some(2),
+            _ => Option::None,
+        }
+    }
+}
+
+pub mod Features {
+    pub const NONE: u32 = 0;
+    pub const EXPAND_NESTING_RULES: u32 = 1;
+    pub const IF_SYNTAX: u32 = 2;
+    pub const MIXINS: u32 = 4;
+    pub const REMOVE_PREFIXES: u32 = 8;
+    pub const HDR_COLORS: u32 = 16;
+    pub const COMPUTE_CALC_EXPRESSION: u32 = 32;
+    pub const COMPUTE_SHORTHAND: u32 = 64;
+    pub const COMPUTE_TRANSFORM: u32 = 128;
+    pub const INLINE_CSS_VARIABLES: u32 = 256;
+    pub const DEFAULT: u32 = 224;
+    pub const ALL: u32 = 511;
+
+    /// member name of a value (first declared member), like `Features[value]` in TypeScript
+    pub fn name(value: u32) -> Option<&'static str> {
+        match value {
+            0 => Some("NONE"),
+            1 => Some("EXPAND_NESTING_RULES"),
+            2 => Some("IF_SYNTAX"),
+            4 => Some("MIXINS"),
+            8 => Some("REMOVE_PREFIXES"),
+            16 => Some("HDR_COLORS"),
+            32 => Some("COMPUTE_CALC_EXPRESSION"),
+            64 => Some("COMPUTE_SHORTHAND"),
+            128 => Some("COMPUTE_TRANSFORM"),
+            256 => Some("INLINE_CSS_VARIABLES"),
+            224 => Some("DEFAULT"),
+            511 => Some("ALL"),
+            _ => Option::None,
+        }
+    }
+
+    /// value of a member name, like `Features[name]` in TypeScript
+    pub fn value(name: &str) -> Option<u32> {
+        match name {
+            "NONE" => Some(0),
+            "EXPAND_NESTING_RULES" => Some(1),
+            "IF_SYNTAX" => Some(2),
+            "MIXINS" => Some(4),
+            "REMOVE_PREFIXES" => Some(8),
+            "HDR_COLORS" => Some(16),
+            "COMPUTE_CALC_EXPRESSION" => Some(32),
+            "COMPUTE_SHORTHAND" => Some(64),
+            "COMPUTE_TRANSFORM" => Some(128),
+            "INLINE_CSS_VARIABLES" => Some(256),
+            "DEFAULT" => Some(224),
+            "ALL" => Some(511),
+            _ => Option::None,
+        }
+    }
+}
+
+pub mod SyntaxLoweredEnum {
+    pub const ExpandNestingRulesLowered: u32 = 134217728;
+    pub const IfSyntaxLowered: u32 = 268435456;
+    pub const MixinsLowered: u32 = 536870912;
+    pub const PrefixesLowered: u32 = 1073741824;
+    pub const HdrColorLowered: u32 = 2147483648;
+
+    /// member name of a value (first declared member), like `SyntaxLoweredEnum[value]` in TypeScript
+    pub fn name(value: u32) -> Option<&'static str> {
+        match value {
+            134217728 => Some("ExpandNestingRulesLowered"),
+            268435456 => Some("IfSyntaxLowered"),
+            536870912 => Some("MixinsLowered"),
+            1073741824 => Some("PrefixesLowered"),
+            2147483648 => Some("HdrColorLowered"),
+            _ => Option::None,
+        }
+    }
+
+    /// value of a member name, like `SyntaxLoweredEnum[name]` in TypeScript
+    pub fn value(name: &str) -> Option<u32> {
+        match name {
+            "ExpandNestingRulesLowered" => Some(134217728),
+            "IfSyntaxLowered" => Some(268435456),
+            "MixinsLowered" => Some(536870912),
+            "PrefixesLowered" => Some(1073741824),
+            "HdrColorLowered" => Some(2147483648),
             _ => Option::None,
         }
     }

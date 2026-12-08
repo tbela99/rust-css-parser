@@ -7,16 +7,18 @@
 
 use crate::ast::arena::{AstArena, TokenField};
 use crate::ast::features::mixin::evaluate_mixins;
+use crate::parser::feature_options::resolve_features;
+use crate::parser::lowering::lower_hdr_colors;
 use crate::ast::minify::{merge_rules, minify};
 use crate::ast::types::{EnumAstNodeStatus, EnumToken, ModuleCaseTransformEnum as Case, ModuleScopeEnumOptions as Scope, WalkerEvent};
 use crate::ast::walk::{NodeWalker, ValueWalker, WalkerValueOptions, WalkerValueResult};
 use crate::fs::resolve::{dirname, resolve};
 use crate::host::{resolve as await_host, Host, HostDef, HostError, HostValue};
-use crate::ast::types::MergeRulesEnum;
+use crate::ast::types::{Features, MergeRulesEnum};
 use crate::options::{ModuleOption, ModuleScoped, ParserOptions, RemoveDuplicateDeclarations, SourceMapOption};
 use crate::parser::input::CssInput;
 use crate::parser::parse::{
-    allocate_token, allocate_whitespace, arena_capacity, drop_invalid_nodes, get_key_name, is_bad_token, is_definition_block, is_statement_end, parse_node, parse_string,
+    allocate_token, allocate_whitespace, arena_capacity, drop_invalid_nodes, get_key_name, is_bad_token, is_custom_property_statement, is_definition_block, is_statement_end, parse_node, parse_string,
     recycle_statement_tokens, render_tokens, ParseResultStats,
 };
 use crate::parser::source::SourceFile;
@@ -29,7 +31,7 @@ use crate::printer::render::render_value_default;
 use crate::syntax::constants::is_function_def_type;
 use crate::syntax::syntax::is_ident_color;
 use crate::types::{ErrorDescription, ResponseType};
-use crate::utils::time::{format_ms, now};
+use crate::utils::time::{now, Millis};
 use crate::validation::match_::{drop_error, match_selector_syntax, trim_array};
 use std::cell::RefCell;
 use crate::utils::fx::HashMap;
@@ -115,7 +117,7 @@ fn with_defaults(options: ParserOptions) -> ParserOptions {
     o.sourcemap.get_or_insert(SourceMapOption::Off);
     o.minify.get_or_insert(true);
     o.pass.get_or_insert(1);
-    o.expand_if_syntax.get_or_insert(false);
+    o.features.get_or_insert(Features::DEFAULT);
     o.parse_color.get_or_insert(true);
     o.nesting_rules.get_or_insert(true);
     o.resolve_import.get_or_insert(false);
@@ -123,14 +125,8 @@ fn with_defaults(options: ParserOptions) -> ParserOptions {
     o.remove_charset.get_or_insert(true);
     o.remove_empty.get_or_insert(true);
     o.remove_duplicate_declarations.get_or_insert(RemoveDuplicateDeclarations::Bool(true));
-    o.compute_transform.get_or_insert(true);
-    o.compute_shorthand.get_or_insert(true);
-    o.compute_calc_expression.get_or_insert(true);
-    o.inline_css_variables.get_or_insert(false);
-    o.evaluate_mixins.get_or_insert(false);
     o.keep_mixins.get_or_insert(false);
     o.set_parent.get_or_insert(true);
-    o.remove_prefix.get_or_insert(false);
     o.validation.get_or_insert(false);
     o.lenient.get_or_insert(true);
     o
@@ -169,10 +165,12 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
     if !is_sync {
         options.minify_ast = options.minify_ast.or(options.minify);
     }
+    // the deprecated syntax lowering options set the flags of features, a warning is reported for each of them
+    let deprecations = resolve_features(&mut options);
     if module_is_set(&options.module) {
-        options.expand_nesting_rules = Some(true);
+        options.features = Some(options.features.unwrap_or(Features::DEFAULT) | Features::EXPAND_NESTING_RULES);
     }
-    if options.expand_nesting_rules == Some(true) {
+    if options.has_feature(Features::EXPAND_NESTING_RULES) {
         options.nesting_rules = Some(false);
     }
     if is_sync {
@@ -181,7 +179,7 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
         options.resolve_urls = Some(true);
     }
     let start_time = now();
-    let mut errors: Vec<ErrorDescription> = Vec::new();
+    let mut errors: Vec<ErrorDescription> = deprecations;
     let mut stack: Vec<u32> = Vec::new();
     let mut stats = ParseResultStats::new(options.src.as_deref().unwrap_or(""));
     let mut invalid_nodes: Vec<u32> = Vec::new();
@@ -198,6 +196,9 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
     let mut parens_match = 0i32;
     let mut curly_bracket_match = 0i32;
     let mut parens_block_match = 0i32;
+    // '{' opened in the value of a custom property and not closed yet: `--a: {b: c}`. their '{', ';' and '}' do not end
+    // the statement
+    let mut value_block_match = 0i32;
     arena.set_location(ast, Some(tokenizer.source_id()), Some(0), Some(0));
     let source_index = arena.source_index(tokenizer.source_id());
     arena.set_source_text(source_index as usize, tokenizer.codes().clone(), tokenizer.parse_info.utf8.clone());
@@ -253,6 +254,13 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
         } else if parens_match > 0 && parens_block_match > 0 && item_type == EnumToken::BlockEndTokenType {
             parens_block_match -= 1;
             parens_block = true;
+        } else if item_type == EnumToken::BlockStartTokenType && (value_block_match > 0 || is_custom_property_statement(a, &tokens, context)) {
+            // the value of a custom property may contain blocks: `--a: {b: c}` is a declaration, not a rule
+            value_block_match += 1;
+            parens_block = true;
+        } else if value_block_match > 0 && item_type == EnumToken::BlockEndTokenType {
+            value_block_match -= 1;
+            parens_block = true;
         } else if item_type == EnumToken::BlockStartTokenType {
             curly_bracket_match += 1;
         } else if item_type == EnumToken::BlockEndTokenType && curly_bracket_match > 0 {
@@ -261,6 +269,8 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
         tokens.push(item);
         statement.push(item);
         if parens_match == 0
+            && value_block_match == 0
+            && !parens_block
             && matches!(item_type, EnumToken::SemiColonTokenType | EnumToken::BlockStartTokenType | EnumToken::EOFTokenType)
         {
             let node = parse_node(a, &mut tokens, context, &options, &mut errors, &mut stats, &mut invalid_nodes, parens_match);
@@ -324,6 +334,7 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
             invalid_start = invalid_nodes.len();
             parens_match = 0;
             parens_block_match = 0;
+            value_block_match = 0;
             curly_bracket_match = 0;
         }
     }
@@ -342,16 +353,16 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
         resolve_imports(&arena, &imports, &options, &host, &mut stats, &mut errors).await;
     }
     let end_parse_time = now();
-    let minify_options = if options.evaluate_mixins == Some(true) {
-        ParserOptions { evaluate_mixins: Some(false), ..options.clone() }
+    let minify_options = if options.has_feature(Features::MIXINS) {
+        ParserOptions { features: Some(options.features.unwrap_or(Features::DEFAULT) & !Features::MIXINS), ..options.clone() }
     } else {
         options.clone()
     };
-    if options.evaluate_mixins == Some(true) {
+    if options.has_feature(Features::MIXINS) {
         drop_invalid_nodes(a, &invalid_nodes, &options);
         evaluate_mixins(a, ast, &options);
     }
-    if options.expand_nesting_rules == Some(true) {
+    if options.has_feature(Features::EXPAND_NESTING_RULES) {
         ast = a.expand(ast);
     }
     if let Some(visitor) = options.visitor.clone() {
@@ -368,15 +379,19 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
         // the ast is not minified: the adjacent rules are merged
         merge_rules(a, ast, &minify_options);
     }
+    // the converted copies of the declarations that contain an hdr color, after the minification: they are not merged
+    if options.has_feature(Features::HDR_COLORS) {
+        lower_hdr_colors(a, ast, options.hdr_color_type);
+    }
     // the render buffer is allocated from the input length, in bytes
     a.input_lengths.borrow_mut().insert(ast, (stats.bytes_in + stats.imported_bytes_in) as u32);
     // utf-8 css: the offsets are byte offsets, the length of the css is reported in utf-16 code units
     stats.bytes_in = a.utf16_offset(source_index as usize, stats.bytes_in as usize) as u64 + stats.imported_bytes_in;
     a.release_source_codes(source_index as usize);
     let mut end_time = now();
-    stats.parse = format_ms(end_parse_time - start_time);
-    stats.minify = format_ms(end_time - end_parse_time);
-    stats.total = format_ms(end_time - start_time);
+    stats.parse = Millis(end_parse_time - start_time);
+    stats.minify = Millis(end_time - end_parse_time);
+    stats.total = Millis(end_time - start_time);
     let mut result = ParseResult {
         ast,
         arena: arena.clone(),
@@ -391,8 +406,8 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
         let parse_module_time = now();
         process_module(&mut result, &options, &host, is_sync).await?;
         end_time = now();
-        result.stats.module = Some(format_ms(end_time - parse_module_time));
-        result.stats.total = format_ms(end_time - start_time);
+        result.stats.module = Some(Millis(end_time - parse_module_time));
+        result.stats.total = Millis(end_time - start_time);
     }
     Ok(result)
 }
@@ -449,7 +464,7 @@ async fn resolve_imports(arena: &Rc<AstArena>, imports: &[u32], options: &Parser
                 let child_options = ParserOptions {
                     minify: Some(false),
                     set_parent: Some(false),
-                    evaluate_mixins: Some(false),
+                    features: Some(options.features.unwrap_or(Features::DEFAULT) & !Features::MIXINS),
                     src: Some(child_src),
                     source: None,
                     ..options.clone()
@@ -1163,7 +1178,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                 source: Some(source),
                 minify: Some(false),
                 set_parent: Some(false),
-                evaluate_mixins: Some(false),
+                features: Some(options.features.unwrap_or(Features::DEFAULT) & !Features::MIXINS),
                 src: Some(resolved.relative.clone()),
                 ..options.clone()
             };
@@ -1274,7 +1289,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                         let child_options = ParserOptions {
                             minify: Some(false),
                             set_parent: Some(false),
-                            evaluate_mixins: Some(false),
+                            features: Some(options.features.unwrap_or(Features::DEFAULT) & !Features::MIXINS),
                             src: Some(resolved.relative.clone()),
                             ..options.clone()
                         };

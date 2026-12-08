@@ -8,6 +8,8 @@ use crate::ast::arena::{AstArena, TokenField, TokenValue};
 use crate::ast::types::{ColorType, EnumAstNodeStatus, EnumToken};
 use crate::fs::resolve::{dirname, resolve};
 use crate::options::{ConvertColor, ParserOptions, SourceMapOption};
+use crate::parser::feature_options::resolve_features;
+use crate::ast::types::Features;
 use crate::parser::linesmap::LineMap;
 use crate::parser::source::SourceFile;
 use crate::parser::utils::angle::to_degrees;
@@ -20,13 +22,13 @@ use crate::syntax::color::hex::reduce_hex_value;
 use crate::syntax::color::utils::validate::{has_wild_card, is_invalid_color};
 use crate::syntax::constants::{anglePrecision, is_function_type, is_wild_card_type, url_token_matcher, PSEUDO_ELEMENTS};
 use crate::syntax::syntax::{
-    is_color, is_white_space, minify_number, minify_number_str, parse_color, reduce_color_stops, reduce_conic_color_stops,
+    is_color, is_white_space, minify_hdr_number, minify_number, minify_number_str, parse_color, reduce_color_stops, reduce_conic_color_stops,
     reducegradient_background_position, to_precision_angle, to_precision_value,
 };
 use crate::types::{ErrorDescription, SourceLocation};
 use crate::utils::number::{js_number_to_string, js_parse_number, to_fixed};
-use crate::utils::time::{format_ms, now};
-use crate::ast::cache::StructuralMemo;
+use crate::utils::time::{now, Millis};
+use crate::ast::cache::{ArenaMemos, StructuralMemo};
 use std::cell::RefCell;
 use crate::utils::fx::HashMap;
 use std::rc::Rc;
@@ -41,9 +43,10 @@ pub struct RenderMapping {
     pub import_mapping: Option<Vec<(String, Vec<(String, String)>)>>,
 }
 
-/// rendered strings shared by the renderer (`RenderMemo`): identical declarations and identical constructs (colors,
-/// functions, parentheses, binary expressions, ...) are rendered once. a memo is only shared by renders that use the
-/// same options. the source map locations are not memoized: they are computed from the rendered string
+/// rendered strings shared by everything that renders the tokens of an arena (`RenderMemo`, see [`render_memo`]):
+/// identical declarations and identical constructs (colors, functions, parentheses, binary expressions, ...) are
+/// rendered once. a memo is only shared by renders whose options render the same values. the source map locations are
+/// not memoized: they are computed from the rendered string
 #[derive(Default)]
 pub struct RenderMemo {
     /// rendered declarations (`name:value`), by name and value tokens
@@ -56,31 +59,7 @@ pub struct RenderMemo {
     values: Vec<Option<Rc<str>>>,
 }
 
-thread_local! {
-    /// cleared memos reused by the next renders
-    static FREE_MEMOS: RefCell<Vec<RenderMemo>> = const { RefCell::new(Vec::new()) };
-}
-
 impl RenderMemo {
-    /// a cleared memo
-    pub fn acquire() -> Self {
-        FREE_MEMOS.with(|f| f.borrow_mut().pop()).unwrap_or_default()
-    }
-
-    /// clear a memo that is no longer used and keep it for the next renders (4 memos at most)
-    pub fn release(mut memo: RenderMemo) {
-        FREE_MEMOS.with(|f| {
-            let mut free = f.borrow_mut();
-            if free.len() < 4 {
-                memo.declarations.clear();
-                memo.constructs.clear();
-                memo.values.clear();
-                // the writer ids are never reused: the locations are kept
-                free.push(memo);
-            }
-        });
-    }
-
     /// record the location of a declaration in a render buffer
     fn locate(&mut self, slot: usize, writer: &Writer, start: usize, extra: i64) {
         if self.locations.len() <= slot {
@@ -94,20 +73,72 @@ impl RenderMemo {
 /// and the resolved source file names of the source map
 pub struct RenderCache {
     paths: RefCell<HashMap<String, String>>,
-    pub memo: RefCell<RenderMemo>,
+    pub memo: Rc<RefCell<RenderMemo>>,
     /// the options the memo is valid for (identity, like `cache.options === options`)
     options: *const RenderOptions,
 }
 
 impl RenderCache {
-    pub fn new(memo: RenderMemo, options: &RenderOptions) -> Self {
-        Self { paths: RefCell::new(HashMap::default()), memo: RefCell::new(memo), options }
+    pub fn new(memo: Rc<RefCell<RenderMemo>>, options: &RenderOptions) -> Self {
+        Self { paths: RefCell::new(HashMap::default()), memo, options }
     }
 }
 
-/// the memo of the cache when the tokens are rendered with the options it was created for (`getRenderMemo()`)
-fn get_render_memo<'c>(cache: Option<&'c RenderCache>, options: &RenderOptions) -> Option<&'c RefCell<RenderMemo>> {
-    cache.filter(|c| std::ptr::eq(c.options, options)).map(|c| &c.memo)
+/// the options that change the rendered value of a token (`renderSignature()`): the values rendered with options that
+/// have the same signature are identical. the other options (indentation of the nodes, source maps, ...) only change
+/// the rendering of the nodes. `minify_values` defaults to `minify`, `convert_color` to `true`
+#[derive(PartialEq)]
+pub struct RenderSignature {
+    /// minify values, minify, remove comments, preserve license
+    flags: u8,
+    convert_color: ConvertColor,
+    indent: Box<str>,
+}
+
+impl RenderSignature {
+    fn flags(options: &RenderOptions) -> u8 {
+        (options.minify_values.or(options.minify) == Some(true)) as u8
+            | ((options.minify == Some(true)) as u8) << 1
+            | ((options.remove_comments == Some(true)) as u8) << 2
+            | ((options.preserve_license == Some(true)) as u8) << 3
+    }
+
+    fn convert_color(options: &RenderOptions) -> ConvertColor {
+        options.convert_color.unwrap_or(ConvertColor::Bool(true))
+    }
+
+    fn new(options: &RenderOptions) -> Self {
+        Self { flags: Self::flags(options), convert_color: Self::convert_color(options), indent: options.indent.as_deref().unwrap_or("").into() }
+    }
+
+    /// the signature of the options: no string is created
+    fn matches(&self, options: &RenderOptions) -> bool {
+        self.flags == Self::flags(options) && self.convert_color == Self::convert_color(options) && *self.indent == *options.indent.as_deref().unwrap_or("")
+    }
+}
+
+/// the memo of the values of an arena rendered with options (`renderMemo()`), shared by everything that renders the
+/// tokens of the arena (the parser, the minifier, the shorthands and the renderer), see [`ArenaMemos`]. one memo per
+/// signature of the options that change the rendered values (see [`RenderSignature`]): the options are not altered.
+/// the typescript lookup remembers the last options object: an address can be reused by other options here, the
+/// signature is compared instead
+pub fn render_memo(arena: &AstArena, options: &RenderOptions) -> Rc<RefCell<RenderMemo>> {
+    let mut memos = ArenaMemos::of(arena);
+    if let Some((_, memo)) = memos.render.iter().find(|(signature, _)| signature.matches(options)) {
+        return memo.clone();
+    }
+    let memo: Rc<RefCell<RenderMemo>> = Rc::default();
+    memos.render.push((RenderSignature::new(options), memo.clone()));
+    memo
+}
+
+/// render memo of the tokens (`getRenderMemo()`): the memo of the cache if the tokens are rendered with the options of
+/// the cache, the memo of the arena otherwise (see [`render_memo`])
+fn get_render_memo(arena: &AstArena, cache: Option<&RenderCache>, options: &RenderOptions) -> Rc<RefCell<RenderMemo>> {
+    match cache {
+        Some(c) if std::ptr::eq(c.options, options) => c.memo.clone(),
+        _ => render_memo(arena, options),
+    }
 }
 
 /// a rendered string: a memoized string is shared, not copied
@@ -154,8 +185,9 @@ fn add_source(sourcemaps: &mut SourceMapRecords, src_id: u32) {
     }
 }
 
-/// copy of the options with the defaults of the missing options
-pub fn resolve_render_options(options: &RenderOptions) -> RenderOptions {
+/// copy of the options with the defaults of the missing options. the warnings of the deprecated options are added to
+/// `warnings`
+pub fn resolve_render_options(options: &RenderOptions, warnings: Option<&mut Vec<ErrorDescription>>) -> RenderOptions {
     let minify = options.minify.unwrap_or(true);
     let beautify = options.beautify.unwrap_or(!minify);
     let mut o = options.clone();
@@ -169,7 +201,11 @@ pub fn resolve_render_options(options: &RenderOptions) -> RenderOptions {
     o.minify_values.get_or_insert(true);
     o.sourcemap.get_or_insert(SourceMapOption::Off);
     o.convert_color.get_or_insert(ConvertColor::Bool(true));
-    o.expand_nesting_rules.get_or_insert(false);
+    // the deprecated option `expandNestingRules` sets the flag Features::EXPAND_NESTING_RULES, a warning is reported
+    let deprecations = resolve_features(&mut o);
+    if let Some(warnings) = warnings {
+        warnings.extend(deprecations);
+    }
     o.preserve_license.get_or_insert(false);
     o
 }
@@ -239,10 +275,13 @@ pub struct NodeRenderer {
     options: RenderOptions,
     /// resolved options: boxed, the cache refers to them
     resolved: Box<RenderOptions>,
-    /// render state: the memo keys contain interned string ids, the memo is valid for one arena
+    /// render state: the memo of the arena (see [`ArenaMemos`])
     cache: RenderCache,
     /// arena the cache is valid for
     arena: *const AstArena,
+    /// the string ids the cache is valid for, see [`Arena::string_epoch`](crate::ast::arena::Arena::string_epoch). the
+    /// epochs are never reused: an arena allocated at the address of a dropped one has another epoch
+    epoch: u64,
     direct: bool,
     /// output buffer, reused by the renders: only the size of the output is read
     writer: Writer,
@@ -251,26 +290,26 @@ pub struct NodeRenderer {
 
 impl NodeRenderer {
     pub fn new(options: &RenderOptions) -> Self {
-        let resolved = Box::new(resolve_render_options(options));
-        let direct = resolved.expand_nesting_rules != Some(true)
+        let resolved = Box::new(resolve_render_options(options, None));
+        let direct = !resolved.has_feature(Features::EXPAND_NESTING_RULES)
             && resolved.with_parents != Some(true)
             && matches!(resolved.sourcemap, None | Some(SourceMapOption::Off))
             && resolved.output.is_none();
-        let cache = RenderCache::new(RenderMemo::default(), &resolved);
-        Self { options: options.clone(), resolved, cache, arena: std::ptr::null(), direct, writer: Writer::new(DEFAULT_CAPACITY), indents: Vec::new() }
+        // replaced by the memo of the arena on first use, see size()
+        let cache = RenderCache::new(Rc::default(), &resolved);
+        Self { options: options.clone(), resolved, cache, arena: std::ptr::null(), epoch: 0, direct, writer: Writer::new(DEFAULT_CAPACITY), indents: Vec::new() }
     }
 
     /// rendered size of a node, in utf-16 code units
     pub fn size(&mut self, arena: &AstArena, node: u32) -> usize {
-        if !std::ptr::eq(self.arena, arena) {
-            if !self.arena.is_null() {
-                self.cache = RenderCache::new(RenderMemo::default(), &self.resolved);
-            }
+        if !std::ptr::eq(self.arena, arena) || self.epoch != arena.string_epoch() {
+            // the memo of the arena (see ArenaMemos): replaced when the strings of the arena are renumbered
+            self.cache = RenderCache::new(render_memo(arena, &self.resolved), &self.resolved);
             self.arena = arena;
+            self.epoch = arena.string_epoch();
         }
         if !self.direct {
-            let mut memo = self.cache.memo.borrow_mut();
-            return do_render_with(arena, node, &self.options, None, Some(&mut memo)).code_length;
+            return do_render_with(arena, node, &self.options, None, Some(self.cache.memo.clone())).code_length;
         }
         let reducer = Reducer::new(&self.resolved, Some(&self.cache));
         // the size is computed from the sizes of the parts: the node is not rendered
@@ -315,13 +354,15 @@ pub fn do_render(arena: &AstArena, data: u32, options: &RenderOptions, mapping: 
     do_render_with(arena, data, options, mapping, None)
 }
 
-/// render an ast with the rendered values of a memo shared with other renders that use the same options (see
-/// [`NodeRenderer`]). without a memo, a memo is acquired and released
-pub fn do_render_with(arena: &AstArena, data: u32, options: &RenderOptions, mapping: Option<&RenderMapping>, memo: Option<&mut RenderMemo>) -> RenderResult {
-    let mut options = resolve_render_options(options);
+/// render an ast with the rendered values of a memo (see [`NodeRenderer`]). without a memo, the memo of the arena is
+/// used (see [`render_memo`])
+pub fn do_render_with(arena: &AstArena, data: u32, options: &RenderOptions, mapping: Option<&RenderMapping>, memo: Option<Rc<RefCell<RenderMemo>>>) -> RenderResult {
+    // the warnings of the deprecated options, reported in the errors of the result
+    let mut deprecations: Vec<ErrorDescription> = Vec::new();
+    let mut options = resolve_render_options(options, Some(&mut deprecations));
     let capacity = output_capacity(arena, data);
     let mut data = data;
-    let expand_nesting = options.expand_nesting_rules == Some(true)
+    let expand_nesting = options.has_feature(Features::EXPAND_NESTING_RULES)
         && matches!(arena.data_types.get(data), EnumToken::StyleSheetNodeType | EnumToken::AtRuleNodeType | EnumToken::RuleNodeType)
         && arena.flags.get(data) & EnumAstNodeStatus::HasChildren != 0;
     let mut sheet = 0u32;
@@ -378,14 +419,9 @@ pub fn do_render_with(arena: &AstArena, data: u32, options: &RenderOptions, mapp
     if let Some(output) = &options.output {
         options.output = Some(resolve(output, &cwd, None).absolute);
     }
-    // identical values are rendered once. the memo is valid for these options only
-    let own_memo = memo.is_none();
-    let mut memo = memo;
-    let initial = match memo.as_deref_mut() {
-        Some(m) => std::mem::take(m),
-        None => RenderMemo::acquire(),
-    };
-    let cache = RenderCache::new(initial, &options);
+    // identical values are rendered once. the memo is valid for these options only: by default, the memo of the arena
+    // shared by the parser, the minifier and the renderer (see ArenaMemos)
+    let cache = RenderCache::new(memo.unwrap_or_else(|| render_memo(arena, &options)), &options);
     let reducer = Reducer::new(&options, Some(&cache));
     let mut indents: Vec<String> = Vec::new();
     render_ast_node(
@@ -401,13 +437,7 @@ pub fn do_render_with(arena: &AstArena, data: u32, options: &RenderOptions, mapp
         0,
         &mut indents,
     );
-    let total = format_ms(now() - start_time);
-    let used = cache.memo.replace(RenderMemo::default());
-    if own_memo {
-        RenderMemo::release(used);
-    } else if let Some(m) = memo {
-        *m = used;
-    }
+    let total = Millis(now() - start_time);
     if sheet != 0 {
         arena.detach(data);
     }
@@ -429,7 +459,7 @@ pub fn do_render_with(arena: &AstArena, data: u32, options: &RenderOptions, mapp
         map = Some(sourcemap);
     }
     let code_length = writer.code_length();
-    RenderResult { bytes: writer.into_bytes(), errors: Vec::<ErrorDescription>::new(), total, map, code_length }
+    RenderResult { bytes: writer.into_bytes(), errors: deprecations, total, map, code_length }
 }
 
 /// update the source map with the location of a node
@@ -879,9 +909,7 @@ fn render_declaration_string(arena: &AstArena, node: u32, options: &RenderOption
 /// render a declaration of a block: `name:value`, without the semicolon. identical declarations (same name, same
 /// value tokens) are rendered once per render
 fn render_declaration(arena: &AstArena, node: u32, options: &RenderOptions, cache: &RenderCache, reducer: &Reducer) -> Rendered {
-    let Some(memo) = get_render_memo(Some(cache), options) else {
-        return Rendered::Owned(render_declaration_string(arena, node, options, cache, reducer));
-    };
+    let memo = get_render_memo(arena, Some(cache), options);
     // the name is part of the key
     let slot = memo.borrow_mut().declarations.list(arena, arena.first_token.get(node), arena.name.get(node) as i32);
     if let Some(rendered) = memo.borrow().declarations.get(slot) {
@@ -903,16 +931,14 @@ fn declaration_value(arena: &AstArena, node: u32, options: &RenderOptions, cache
 /// see [`declaration_value`]: `slot` is the memo slot of the declaration when it has been looked up (one lookup per
 /// declaration)
 fn declaration_value_at(arena: &AstArena, node: u32, options: &RenderOptions, cache: &RenderCache, reducer: &Reducer, slot: Option<usize>) -> (usize, Rc<str>) {
-    let memo = get_render_memo(Some(cache), options);
-    let mut slot = slot.unwrap_or(usize::MAX);
-    if let Some(memo) = memo {
-        // the name is part of the key
-        if slot == usize::MAX {
-            slot = memo.borrow_mut().declarations.list(arena, arena.first_token.get(node), arena.name.get(node) as i32);
-        }
-        if let Some(value) = memo.borrow().values.get(slot).cloned().flatten() {
-            return (slot, value);
-        }
+    let memo = get_render_memo(arena, Some(cache), options);
+    // the name is part of the key
+    let slot = match slot {
+        Some(slot) => slot,
+        None => memo.borrow_mut().declarations.list(arena, arena.first_token.get(node), arena.name.get(node) as i32),
+    };
+    if let Some(value) = memo.borrow().values.get(slot).cloned().flatten() {
+        return (slot, value);
     }
     let value = if options.minify_values == Some(true) && is_unminified_declaration(arena, node) {
         let unminified = RenderOptions { minify_values: Some(false), ..options.clone() };
@@ -922,34 +948,29 @@ fn declaration_value_at(arena: &AstArena, node: u32, options: &RenderOptions, ca
         render_declaration_value(arena, node, options.minify_values == Some(true), reducer)
     };
     let value: Rc<str> = Rc::from(value.trim_end());
-    if let Some(memo) = memo {
-        let mut m = memo.borrow_mut();
-        if m.values.len() <= slot {
-            m.values.resize(slot + 1, None);
-        }
-        m.values[slot] = Some(value.clone());
+    let mut m = memo.borrow_mut();
+    if m.values.len() <= slot {
+        m.values.resize(slot + 1, None);
     }
+    m.values[slot] = Some(value.clone());
     (slot, value)
 }
 
 fn write_declaration(arena: &AstArena, node: u32, options: &RenderOptions, cache: &RenderCache, reducer: &Reducer, writer: &mut Writer) {
-    let memo = get_render_memo(Some(cache), options);
-    let mut looked_up = None;
-    if let Some(memo) = memo {
-        // an identical declaration is already written to the buffer: its bytes are copied
-        let slot = memo.borrow_mut().declarations.list(arena, arena.first_token.get(node), arena.name.get(node) as i32);
-        let location = memo.borrow().locations.get(slot).copied();
-        if let Some((id, start, end, extra)) = location {
-            if id == writer.id {
-                writer.copy(start, end, extra);
-                return;
-            }
+    let memo = get_render_memo(arena, Some(cache), options);
+    // the name is part of the key
+    let slot = memo.borrow_mut().declarations.list(arena, arena.first_token.get(node), arena.name.get(node) as i32);
+    // an identical declaration is already written to the buffer: its bytes are copied
+    let location = memo.borrow().locations.get(slot).copied();
+    if let Some((id, start, end, extra)) = location {
+        if id == writer.id {
+            writer.copy(start, end, extra);
+            return;
         }
-        looked_up = Some(slot);
     }
     let start = writer.length();
     let extra = writer.extra;
-    let (slot, value) = declaration_value_at(arena, node, options, cache, reducer, looked_up);
+    let (slot, value) = declaration_value_at(arena, node, options, cache, reducer, Some(slot));
     // the parts are written directly: the name is copied from the string table
     write_string(arena, arena.name.get(node), writer);
     writer.write_byte(0x3a);
@@ -957,9 +978,7 @@ fn write_declaration(arena: &AstArena, node: u32, options: &RenderOptions, cache
         writer.write(indent);
     }
     writer.write(&value);
-    if let Some(memo) = memo {
-        memo.borrow_mut().locate(slot, writer, start, extra);
-    }
+    memo.borrow_mut().locate(slot, writer, start, extra);
 }
 
 /// length of a string in utf-16 code units (`string.length`)
@@ -1342,18 +1361,8 @@ fn has_trailing_separator(s: &str) -> bool {
 /// the color type a color is converted to
 fn convert_target(options: &RenderOptions) -> u8 {
     match options.convert_color {
-        None | Some(ConvertColor::Bool(_)) => {
-            if matches!(options.convert_color, Some(ConvertColor::Bool(_))) {
-                ColorType::HEX
-            } else {
-                // `ColorType[options.convertColor ?? "HEX"]` -> the name "HEX" is not a number: `ColorType["HEX"]` = 3
-                ColorType::value(ColorType::name(ColorType::HEX).unwrap_or("HEX")).unwrap_or(ColorType::HEX)
-            }
-        }
-        Some(ConvertColor::Type(t)) => ColorType::name(t)
-            .map(|n| n.to_uppercase().replace('-', "_"))
-            .and_then(|n| ColorType::value(&n))
-            .unwrap_or(ColorType::HEX),
+        Some(ConvertColor::Type(t)) if ColorType::name(t).is_some() => t,
+        _ => ColorType::HEX,
     }
 }
 
@@ -1384,7 +1393,8 @@ fn has_known_arguments(arena: &AstArena, token: u32) -> bool {
 /// render a color token
 fn render_color(arena: &AstArena, token: u32, options: &RenderOptions, cache: Option<&RenderCache>, reducer: Option<&Reducer>) -> String {
     let mut token = token;
-    if options.convert_color != Some(ConvertColor::Bool(false)) {
+    // the colors converted from the hdr colors are not converted again, see Features::HDR_COLORS
+    if options.convert_color != Some(ConvertColor::Bool(false)) && arena.flags.get(token) & EnumAstNodeStatus::ColorFallback == 0 {
         if let Some(value) = convert_color(arena, token, convert_target(options)) {
             token = value;
         }
@@ -1509,6 +1519,16 @@ fn is_unitless_zero_angle(arena: &AstArena, token: u32) -> bool {
 /// true if a zero length or percentage is the basis of `flex` and keeps its unit: a unitless zero that is not preceded
 /// by two flex factors is a flex factor (`flex: 1 0%` is not `flex: 1 0`, which sets `flex-shrink: 0`), a percentage
 /// is not a length (`flex: 1 1 0%` is not `flex: 1 1 0`)
+/// true if the zero of a token keeps its unit in the value of its declaration, see `keeps_zero_unit`
+fn keeps_zero_unit_of(arena: &AstArena, token: u32) -> bool {
+    let parent = arena.get_parent(token);
+    arena.data_types.get(parent) == EnumToken::DeclarationNodeType
+        && crate::parser::declaration::remap::keeps_zero_unit(
+            &arena.resolve_string(arena.lower_string_id(arena.name.get(parent))),
+            arena.data_types.get(token),
+        )
+}
+
 fn is_flex_basis(arena: &AstArena, token: u32, percentage: bool) -> bool {
     let parent = arena.get_parent(token);
     if arena.data_types.get(parent) != EnumToken::DeclarationNodeType || !arena.with_string(arena.name.get(parent), |name| name.eq_ignore_ascii_case("flex")) {
@@ -1552,15 +1572,14 @@ pub fn render_value_default(arena: &AstArena, token: u32) -> String {
 /// expressions, ...) are rendered once per render, see [`RenderMemo`]
 pub fn render_value_with(arena: &AstArena, token: u32, options: &RenderOptions, cache: Option<&RenderCache>, reducer: Option<&Reducer>) -> Rendered {
     if arena.data_types.get(token) == EnumToken::ColorTokenType || arena.first_token.get(token) != 0 || arena.first_child.get(token) != 0 {
-        if let Some(memo) = get_render_memo(cache, options) {
-            let slot = memo.borrow_mut().constructs.token(arena, token);
-            if let Some(rendered) = memo.borrow().constructs.get(slot) {
-                return Rendered::Shared(rendered.clone());
-            }
-            let rendered: Rc<str> = Rc::from(render_token(arena, token, options, cache, reducer));
-            memo.borrow_mut().constructs.set(slot, rendered.clone());
-            return Rendered::Shared(rendered);
+        let memo = get_render_memo(arena, cache, options);
+        let slot = memo.borrow_mut().constructs.token(arena, token);
+        if let Some(rendered) = memo.borrow().constructs.get(slot) {
+            return Rendered::Shared(rendered.clone());
         }
+        let rendered: Rc<str> = Rc::from(render_token(arena, token, options, cache, reducer));
+        memo.borrow_mut().constructs.set(slot, rendered.clone());
+        return Rendered::Shared(rendered);
     }
     Rendered::Owned(render_token(arena, token, options, cache, reducer))
 }
@@ -2152,7 +2171,8 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
         EnumToken::CommaTokenType => ",".into(),
         EnumToken::ImportantTokenType => "!important".into(),
         EnumToken::PipeTokenType => "|".into(),
-        EnumToken::AttrTokenType | EnumToken::IdenListTokenType => format!("[{}]", render_reduced(arena, arena.first_token.get(token), options, cache, reducer)),
+        // the brackets of the line names are not tokens: `[a b]`
+        EnumToken::AttrTokenType | EnumToken::IdenListTokenType | EnumToken::LineNamesTokenType => format!("[{}]", render_reduced(arena, arena.first_token.get(token), options, cache, reducer)),
         EnumToken::TimeTokenType
         | EnumToken::AngleTokenType
         | EnumToken::LengthTokenType
@@ -2172,7 +2192,7 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
             };
             if perc == "0" && calculation_context(arena, token) != CalculationContext::None {
                 format!("{}{}", signed_zero(arena, token), uni)
-            } else if minify_values && perc == "0" && !is_flex_basis(arena, token, true) {
+            } else if minify_values && perc == "0" && !keeps_zero_unit_of(arena, token) {
                 "0".into()
             } else if perc.contains('/') {
                 perc.replacen('/', &format!("{}/", uni), 1)
@@ -2187,6 +2207,8 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
                 if calculation_context(arena, token) == CalculationContext::None { "0" } else { "-0" }.into()
             } else if arena.has_fraction(token) {
                 String::from(render_value_with(arena, arena.get_fraction(token), options, cache, None))
+            } else if arena.flags.get(token) & EnumAstNodeStatus::HdrPrecision != 0 {
+                minify_hdr_number(arena.numeric_value.get(token))
             } else {
                 minify_number(arena.numeric_value.get(token))
             }

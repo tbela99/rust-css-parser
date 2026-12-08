@@ -8,6 +8,12 @@
 #![allow(non_camel_case_types)]
 
 use rust_css_parser::bindings::{self, EXCHANGE};
+
+/// the allocator of the addon: thread caches make the many small allocations of a call cheap (the system allocator of
+/// macos is slow for them)
+#[cfg(not(target_os = "windows"))]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::os::raw::c_char;

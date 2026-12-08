@@ -112,7 +112,9 @@ pub fn parse_at_rule_support_syntax(arena: &AstArena, stream: &mut Vec<u32>, con
                     let index = index_of(&tokens, if stack.len() >= 2 { Some(stack[stack.len() - 2]) } else { None });
                     let count = tokens.len() as isize - index - 2;
                     let mut slice = splice_trimmed(arena, &mut tokens, index + 1, count);
-                    let declaration_options = ParserOptions { validation: Some(false), ..options.clone() };
+                    // a supports condition tests the support of a declaration: it is not validated, an unknown
+                    // declaration or an unknown unit (`@supports (width: 10foo)`) is not reported
+                    let declaration_options = ParserOptions { validation: Some(false), lenient: Some(true), ..options.clone() };
                     let declaration = parse_declaration(arena, &mut slice, Some(context), &declaration_options, &mut errors);
                     let at = ((index + 1).max(0) as usize).min(tokens.len());
                     tokens.insert(at, declaration);
@@ -145,6 +147,11 @@ pub fn parse_at_rule_support_syntax(arena: &AstArena, stream: &mut Vec<u32>, con
                         let result = match_all_syntaxes(arena, chi, &create_validation_context(arena, &arena.tokens(tokens[index as usize])), options);
                         if !result.success {
                             return (false, result.errors);
+                        }
+                        // the an+b expression: the sign of the offset is kept, `2n+1` was written `2n1`
+                        let name = arena.resolve_string(arena.string_value.get(tokens[index as usize]));
+                        if matches!(&*name, ":nth-child" | ":nth-last-child" | ":nth-of-type" | ":nth-last-of-type") {
+                            crate::parser::utils::selector::minify_nth_expression(arena, tokens[index as usize]);
                         }
                         stack.pop();
                         tokens.pop();

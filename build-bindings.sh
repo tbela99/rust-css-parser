@@ -48,6 +48,8 @@ assemble() {
     sed -e "s#from '@tbela99/css-parser'#from '@tbela99/rust-css-parser-$1'#g" \
         -e "s#from \"@tbela99/css-parser\"#from \"@tbela99/rust-css-parser-$1\"#g" \
         bindings/index.d.ts > "$dist/index.d.ts"
+    # appended to bindings/index.d.ts by scripts/gen-types.js
+    rm -f "$dist/index.extra.d.ts"
     # npm and jsr publish the license of the package directory
     cp LICENSE.md "extensions/css-parser-$1/LICENSE.md"
 }

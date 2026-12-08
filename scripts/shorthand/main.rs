@@ -15,8 +15,8 @@ use std::path::PathBuf;
 /// properties they reset and the logical property groups. `CSS_WEBREF` is a local file or an url that replaces it
 const WEBREF_URL: &str = "https://cdn.jsdelivr.net/npm/@webref/css@8.8.2/css.json";
 
-/// the source of the vendor prefixed aliases of the library (`pseudo_alias_map()`)
-const SYNTAX_SOURCE: &str = include_str!("../../crates/css-parser/src/syntax/syntax.rs");
+/// the constants of the library: the vendor prefixed aliases (`pseudoAliases`, see `pseudo_alias_map()`)
+const CONSTANTS_JSON: &str = include_str!("../../crates/css-parser/src/data/constants.json");
 
 /// `Object.assign(target, source)`
 fn assign(target: &mut Map<String, Value>, source: Map<String, Value>) {
@@ -138,13 +138,63 @@ fn main() {
         assign(&mut properties, create_properties(data));
     }
 
-    let (overrides, longhands, zero) = overrides(&properties, &map);
+    let mut property = property;
+    let Computed { overrides, resets, longhands, zero, remapped } = overrides(&properties, &map);
+
+    // a percentage is the equivalent number, see `Computed::remapped`. the information belongs to the configuration
+    // that handles the property: the definition of the longhand in its mapped shorthand (PropertyMap), the property set
+    // (PropertySet), `property` for the properties that are not a part of a shorthand (PropertyList)
+    for name in &remapped {
+        let mapped = map.get(name).filter(|v| !v.is_null()).and_then(|m| m["shorthand"].as_str()).map(str::to_string);
+        let set = properties.get(name).filter(|v| !v.is_null()).and_then(|p| p["shorthand"].as_str()).map(str::to_string);
+        let target: &mut Value = if let Some(shorthand) = mapped {
+            if shorthand == *name {
+                continue;
+            }
+            map.get_mut(&shorthand)
+                .and_then(|m| m.get_mut("properties"))
+                .and_then(|p| p.get_mut(name.as_str()))
+                .unwrap_or_else(|| panic!("map[{}].properties[{}] is not defined", shorthand, name))
+        } else if let Some(shorthand) = set {
+            if shorthand == *name {
+                continue;
+            }
+            // the longhands of a set have the same syntax
+            properties.get_mut(&shorthand).unwrap_or_else(|| panic!("properties[{}] is not defined", shorthand))
+        } else {
+            let object = property.as_object_mut().expect("property");
+            if object.get(name).is_none_or(|v| v.is_null()) {
+                object.insert(name.clone(), Value::Object(Map::new()));
+            }
+            object.get_mut(name).unwrap()
+        };
+        // the equivalent number of a percentage: `100%` is `1`, the default conversion. `{ ...target.remapUnits, Perc }`
+        let mut remap_units = target.get("remapUnits").and_then(|r| r.as_object()).cloned().unwrap_or_default();
+        let mut perc = Map::new();
+        perc.insert("typ".into(), Value::String("Number".into()));
+        remap_units.insert("Perc".into(), Value::Object(perc));
+        if let Value::Object(target) = target {
+            target.insert("remapUnits".into(), Value::Object(remap_units));
+        }
+        println!(">> a percentage is the equivalent number >> {}", name);
+    }
+
+    // PropertyList.add() looks up the shorthands closed by a property only when the property overrides a group
+    for (name, groups) in &resets {
+        for group in groups.as_array().into_iter().flatten().filter_map(|g| g.as_str()) {
+            let overridden = overrides.get(group).and_then(|o| o.as_array()).is_some_and(|o| o.iter().any(|v| v.as_str() == Some(name.as_str())));
+            if !overridden {
+                eprintln!(">> a property that closes a shorthand does not override its group >> {} >> {}", name, group);
+            }
+        }
+    }
 
     let mut result = Map::new();
     result.insert("properties".into(), Value::Object(properties));
     result.insert("map".into(), Value::Object(map));
     result.insert("property".into(), property);
     result.insert("overrides".into(), Value::Object(overrides));
+    result.insert("resets".into(), Value::Object(resets));
     result.insert("longhands".into(), Value::Object(longhands));
     result.insert("zero".into(), Value::Object(zero));
     let result = serde_json::to_string(&Value::Object(result)).expect("json");
@@ -171,19 +221,37 @@ fn webref() -> Value {
     serde_json::from_str(&text).expect("webref css definitions")
 }
 
-/// the vendor prefixed aliases of the library, `alias => name`: the arms of `pseudo_alias_map()`
+/// the vendor prefixed aliases of the library, `alias => name`: `pseudoAliases` of the constants, in their order
+/// (`Object.entries(pseudoAliasMap)`)
 fn pseudo_aliases() -> Vec<(String, String)> {
-    let start = SYNTAX_SOURCE.find("pub fn pseudo_alias_map").expect("pseudo_alias_map()");
-    let body = &SYNTAX_SOURCE[start..];
-    let body = &body[..body.find("\n}").expect("end of pseudo_alias_map()")];
-    let arm = regex::Regex::new(r#""([^"]+)"\s*=>\s*Some\("([^"]+)"\)"#).unwrap();
-    arm.captures_iter(body).map(|c| (c[1].to_string(), c[2].to_string())).collect()
+    let constants: Value = serde_json::from_str(CONSTANTS_JSON).expect("constants.json");
+    constants["pseudoAliases"]
+        .as_object()
+        .expect("pseudoAliases")
+        .iter()
+        .filter_map(|(alias, name)| name.as_str().map(|name| (alias.clone(), name.to_string())))
+        .collect()
+}
+
+/// the configuration computed from the webref definitions
+struct Computed {
+    /// the properties that set or reset a longhand of a group of declarations and that are not in the group, by group
+    overrides: Map<String, Value>,
+    /// the shorthands closed by a property, by property
+    resets: Map<String, Value>,
+    /// the longhands set by a standard shorthand, expanded recursively
+    longhands: Map<String, Value>,
+    /// the shorthands of a width, a style and a color, with the properties that set their style
+    zero: Map<String, Value>,
+    /// the properties whose percentage is the equivalent number, in the order of the names
+    remapped: Vec<String>,
 }
 
 /// the properties that set or reset a longhand of a group of declarations and that are not in the group, by group: the
 /// longhands of the group that follow such a property are not merged with the longhands that precede it. `all`
-/// overrides every group. also returns `longhands` and `zero`
-fn overrides(properties: &Map<String, Value>, map: &Map<String, Value>) -> (Map<String, Value>, Map<String, Value>, Map<String, Value>) {
+/// overrides every group. also computes `resets`, `longhands`, `zero` and the properties whose percentage is the
+/// equivalent number
+fn overrides(properties: &Map<String, Value>, map: &Map<String, Value>) -> Computed {
     let webref = webref();
     let list: Vec<&Value> = webref["properties"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
     // `new Map(entries)`: the last definition of a name is kept
@@ -329,6 +397,149 @@ fn overrides(properties: &Map<String, Value>, map: &Map<String, Value>) -> (Map<
         longhands.insert(shorthand.to_string(), Value::Array(values.into_iter().map(Value::String).collect()));
     }
 
+    // the shorthands closed by a property, by property: the shorthand resets the property without setting it. the reset
+    // properties are the longhands that the shorthand, or a property of its group, resets (`resetLonghands`: `border`
+    // resets `border-image`, `font` resets `font-kerning`), and the properties that set the same values (the vendor
+    // prefixed aliases). a closed shorthand is not constructed from the longhands that follow the property, it would
+    // reset it: `border-image: url(a.png); border-width: 1px; border-style: solid; border-color: red` is not
+    // `border-image: url(a.png); border: 1px solid red`, see PropertyList::add(), PropertyMap::close() and
+    // PropertySet::close(). a property that closes a shorthand overrides its group (`overrides`): PropertyList::add()
+    // looks it up only for the declarations that close groups
+    let mut resets = Map::new();
+    for (group, group_members) in &members {
+        let Some(definition) = map.get(group).filter(|v| !v.is_null()).or_else(|| properties.get(group).filter(|v| !v.is_null())) else {
+            continue;
+        };
+        // the properties of the group and the properties of the shorthand: `grid-template` is a property of `grid`
+        let mut own: Vec<String> = group_members.clone();
+        let definition_properties: Vec<String> = match definition.get("properties") {
+            Some(Value::Array(items)) => items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+            Some(Value::Object(object)) => object.keys().cloned().collect(),
+            _ => Vec::new(),
+        };
+        for property in definition_properties {
+            if !own.contains(&property) {
+                own.push(property);
+            }
+        }
+        let mut set: HashSet<String> = HashSet::new();
+        let mut reset: Vec<String> = Vec::new();
+        for property in &own {
+            let values = set_longhands(aliases.get(property).map(String::as_str).unwrap_or(property));
+            // the values of the shorthand are the values of the other properties of the group: the shorthand resets the
+            // values that they do not set (`-webkit-mask-box-image` resets `-webkit-mask-box-image-width`)
+            if property != group {
+                set.extend(values.iter().cloned());
+            }
+            for value in affected(property) {
+                if (property == group || !values.contains(&value)) && !reset.contains(&value) {
+                    reset.push(value);
+                }
+            }
+        }
+        // the values that a property of the group sets are not reset: `font` sets `font-variant-caps`, a property of its
+        // group
+        let values: Vec<&String> = reset.iter().filter(|value| !set.contains(*value)).collect();
+        if values.is_empty() {
+            continue;
+        }
+        for name in &names {
+            if name != "all"
+                && !own.contains(name)
+                && affected_names[name.as_str()].iter().any(|value| values.iter().any(|longhand| overlap(value, longhand)))
+            {
+                match resets.get_mut(name) {
+                    Some(Value::Array(groups)) => groups.push(Value::String(group.clone())),
+                    _ => {
+                        resets.insert(name.clone(), Value::Array(vec![Value::String(group.clone())]));
+                    }
+                }
+            }
+        }
+    }
+
+    // the syntaxes of the webref types, by name
+    let mut webref_types: HashMap<String, String> = HashMap::new();
+    for typ in webref["types"].as_array().into_iter().flatten() {
+        if let (Some(name), Some(syntax)) = (typ["name"].as_str(), typ.get("syntax").and_then(|s| s.as_str())) {
+            webref_types.insert(name.to_string(), syntax.to_string());
+        }
+    }
+    let syntax_of = |name: &str| -> Option<String> {
+        definitions.get(aliases.get(name).map(String::as_str).unwrap_or(name)).and_then(|p| p.get("syntax")).and_then(|s| s.as_str()).map(str::to_string)
+    };
+    // the types and the properties referenced by a syntax, expanded recursively: `<opacity-value>` is `number`,
+    // `percentage`. the ranges are ignored: `<number [0,∞]>` is `number`
+    let reference_pattern = regex::Regex::new(r"<(?:'([a-z-]+)'|([a-z-]+(?:\(\))?))(?:\s+\[[^\]]*\])?>").unwrap();
+    fn referenced_types(
+        syntax: &str,
+        visited: &mut HashSet<String>,
+        pattern: &regex::Regex,
+        types: &HashMap<String, String>,
+        syntax_of: &dyn Fn(&str) -> Option<String>,
+    ) -> HashSet<String> {
+        let mut result = HashSet::new();
+        for captures in pattern.captures_iter(syntax) {
+            let quoted = captures.get(1).map(|m| m.as_str());
+            let key = match quoted {
+                None => captures[2].to_string(),
+                Some(quoted) => format!("'{}'", quoted),
+            };
+            if visited.contains(&key) {
+                continue;
+            }
+            visited.insert(key.clone());
+            result.insert(key);
+            let referenced = match quoted {
+                None => types.get(&captures[2]).cloned(),
+                Some(quoted) => syntax_of(quoted),
+            };
+            if let Some(referenced) = referenced {
+                result.extend(referenced_types(&referenced, visited, pattern, types, syntax_of));
+            }
+        }
+        result
+    }
+    // the computed value of a property: the computed value of the property its syntax is when it has none
+    // (`stop-opacity: <'opacity'>`)
+    let reference_syntax = regex::Regex::new(r"^<'([a-z-]+)'>$").unwrap();
+    fn computed_value_of(
+        name: &str,
+        definitions: &HashMap<&str, &Value>,
+        aliases: &HashMap<String, String>,
+        reference_syntax: &regex::Regex,
+    ) -> Option<String> {
+        let definition = definitions.get(aliases.get(name).map(String::as_str).unwrap_or(name))?;
+        if let Some(computed) = definition.get("computedValue").and_then(|c| c.as_str()) {
+            return Some(computed.to_string());
+        }
+        let reference = definition.get("syntax").and_then(|s| s.as_str()).and_then(|s| reference_syntax.captures(s)).map(|c| c[1].to_string())?;
+        computed_value_of(&reference, definitions, aliases, reference_syntax)
+    }
+    // a percentage is the equivalent number for the properties whose syntax accepts a number and a percentage and whose
+    // computed value is a number, as their specifications define it (webref `computedValue`): `opacity: 50%` is
+    // `opacity: .5`, `zoom: 150%` is `zoom: 1.5`. `line-height: 150%` is not `line-height: 1.5`: the computed value of a
+    // percentage is a length, which is inherited, a number is inherited as a factor. the lengths of the computed value
+    // exclude the property
+    let number_pattern = regex::Regex::new(r"\bnumbers?\b|<number>").unwrap();
+    let length_pattern = regex::Regex::new(r"length|percentage").unwrap();
+    let converted_pattern = regex::Regex::new(r"<percentage>s? converted to [^,.;]*<number>").unwrap();
+    let mut remapped: Vec<String> = Vec::new();
+    for name in &names {
+        let (Some(syntax), Some(computed)) = (syntax_of(name), computed_value_of(name, &definitions, &aliases, &reference_syntax)) else {
+            continue;
+        };
+        let types = referenced_types(&syntax, &mut HashSet::new(), &reference_pattern, &webref_types, &syntax_of);
+        if types.contains("number")
+            && types.contains("percentage")
+            && number_pattern.is_match(&computed)
+            // the percentage is converted to a number: `<percentage> converted to the equivalent <number>`
+            && !length_pattern.is_match(&converted_pattern.replace_all(&computed, ""))
+        {
+            remapped.push(name.clone());
+        }
+    }
+
     // the shorthands of a width, a style and a color (`border`, `border-top`, `outline`, `column-rule`), with the
     // properties that set their style: `none` is minified into `0`, see PropertyList::minify_none()
     let mut zero = Map::new();
@@ -349,7 +560,7 @@ fn overrides(properties: &Map<String, Value>, map: &Map<String, Value>) -> (Map<
         }
     }
 
-    (result, longhands, zero)
+    Computed { overrides: result, resets, longhands, zero, remapped }
 }
 
 /// the root of the repository (the parent of `scripts/`)

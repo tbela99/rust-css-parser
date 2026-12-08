@@ -2,7 +2,7 @@ import { okLabDistance } from "#dist/syntax/color/utils/distance.js";
 import { parseString } from "#dist/parser/parse.js";
 import { AstArena } from "#dist/ast/arena.js";
 import { convertColor } from "#dist/syntax/color/color.js";
-import { EnumAstNodeStatus } from "#dist/ast/types.js";
+import { EnumAstNodeStatus, Features } from "#dist/ast/types.js";
 import { isColor, isValidColor } from "#dist/syntax/syntax.js";
 
 // arena used by the color distance tests
@@ -315,7 +315,7 @@ color: hsl(from green calc(h * 2) s l / calc(alpha / 2))
 
 `,
                 {
-                    inlineCssVariables: true,
+features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES,
                 },
             ).then((result) =>
                 expect(render(result.arena, result.ast, { minify: false }).code).equals(`:root {
@@ -340,7 +340,7 @@ color: hsl(from green calc(h * 2) s l / calc(alpha / 2))
 
 `,
                 {
-                    inlineCssVariables: true,
+features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES,
                 },
             ).then((result) =>
                 expect(render(result.arena, result.ast, { minify: false }).code).equals(`:root {
@@ -778,7 +778,7 @@ color: lab(from lch(50% 130 20) l a b)  ;
 color: lab(from hwb(346 0 0) l a b)  ;
 `).then((result) =>
             expect(render(result.arena, result.ast, { beautify: true }).code).equals(`.selector {
- color: #ff003b
+ color: #ff003c
 }`),
         );
     });
@@ -800,7 +800,7 @@ color: lab(from oklab(100% 0.4 0.4)   l a b);
 color: lab(from hwb(346 0 0) l a b)  ;
 `).then((result) =>
             expect(render(result.arena, result.ast, { beautify: true }).code).equals(`.selector {
- color: #ff003b
+ color: #ff003c
 }`),
         );
     });
@@ -855,7 +855,7 @@ color: lch(from hsl(346.1 100% 50%) l c h)  ;
 color: lch(from hwb(346 0 0) l c h)  ;
 `).then((result) =>
             expect(render(result.arena, result.ast, { beautify: true }).code).equals(`.selector {
- color: #ff003b
+ color: #ff003c
 }`),
         );
     });
@@ -932,7 +932,7 @@ color: oklab(from hsl(346.1 100% 50%) l a b)  ;
 color: oklab(from hwb(346 0 0) l a b)  ;
 `).then((result) =>
             expect(render(result.arena, result.ast, { beautify: true }).code).equals(`.selector {
- color: #ff003b
+ color: #ff003c
 }`),
         );
     });
@@ -1009,7 +1009,7 @@ color: oklch(from hsl(346.1 100% 50%) l c h)  ;
 color: oklch(from hwb(346 0 0) l c h)  ;
 `).then((result) =>
             expect(render(result.arena, result.ast, { beautify: true }).code).equals(`.selector {
- color: #ff003b
+ color: #ff003c
 }`),
         );
     });
@@ -1374,7 +1374,7 @@ html { --color: green; }
   --darker-accent: lch(from var(--color) calc(l / 2) c h);
 }
 `,
-            { inlineCssVariables: true },
+            { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES },
         ).then((result) =>
             expect(
                 render(result.arena, result.ast, {
@@ -1399,7 +1399,7 @@ html { --base:  oklch(52.6% 0.115 44.6deg) }
   background:  oklch(from var(--base) l c  calc(h + 90));
 }
 `,
-            { inlineCssVariables: true },
+            { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES },
         ).then((result) =>
             expect(render(result.arena, result.ast, { minify: false }).code).equals(`html {
  /* --base: oklch(52.6% .115 44.6deg) */
@@ -1421,7 +1421,7 @@ html {
 background: var(--darker-accent);
 }
 `,
-            { inlineCssVariables: true, removeComments: false, beautify: true },
+            { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES, removeComments: false, beautify: true },
         ).then((result) =>
             expect(result.code).equals(`html {
  /* --color: green */
@@ -1440,7 +1440,7 @@ background: var(--darker-accent);
 background: color(from color(srgb 0 0 0 / 60%) srgb alpha 0.6 0.6 / 0.9);
 }
 `,
-            { inlineCssVariables: true },
+            { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES },
         ).then((result) =>
             expect(render(result.arena, result.ast, { minify: false }).code).equals(`.foo {
  background: #999999e6
@@ -1455,7 +1455,7 @@ background: color(from color(srgb 0 0 0 / 60%) srgb alpha 0.6 0.6 / 0.9);
 background: rgb(from rgb(0 0 0 / 60%) alpha 153 153 / 0.9);
 }
 `,
-            { inlineCssVariables: true },
+            { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES },
         ).then((result) =>
             expect(render(result.arena, result.ast, { minify: false }).code).equals(`.foo {
  background: #019999e6
@@ -1471,7 +1471,7 @@ html { --bluegreen:  oklab(54.3% -22.5% -5%); }
   background:  oklab(from var(--bluegreen) calc(1.0 - l) calc(a * 0.8) b);
 }
 `,
-            { inlineCssVariables: true },
+            { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES },
         ).then((result) =>
             expect(render(result.arena, result.ast, { minify: false }).code).equals(`html {
  /* --bluegreen: oklab(54.3% -22.5% -5%) */
@@ -1489,7 +1489,7 @@ html { --bluegreen:  oklab(54.3% -22.5% -5%); }
   background: color(from color(xyz-d50 0.9642 1.0000 0.8249) srgb r 0 b)
 }
 `,
-            { inlineCssVariables: true },
+            { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES },
         ).then((result) =>
             expect(render(result.arena, result.ast, { minify: false }).code).equals(`.overlay {
  background: #f0f
@@ -1504,7 +1504,7 @@ html { --bluegreen:  oklab(54.3% -22.5% -5%); }
   background: color(from color(xyz-d50 0.9642 1.0000 0.8249) xyz-d65 x 0 z)
 }
 `,
-            { inlineCssVariables: true },
+            { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES },
         ).then((result) =>
             expect(render(result.arena, result.ast, { minify: false }).code).equals(`.overlay {
  background: #f0f
@@ -1541,7 +1541,7 @@ color: light-dark(rgb(0 0 0), rgb(255 255 255));
     line-height:1
     }
 `,
-            { inlineCssVariables: true, beautify: true, removeComments: false },
+            { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES, beautify: true, removeComments: false },
         ).then((result) =>
             expect(result.code).equals(`:root {
  /* --light: #fff */
@@ -1731,7 +1731,7 @@ color: lch(from slateblue calc(l * sin(pi / 4)) c h);
 }}
 `,
             {
-                computeCalcExpression: true,
+                features: Features.DEFAULT,
                 beautify: true,
             },
         ).then((result) =>
@@ -1898,8 +1898,8 @@ color: rgb(from rgb(20% 40%  60% / 80%) r g b / calc(alpha / 2));
 
 `,
                 {
+                    features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES,
                     beautify: true,
-                    inlineCssVariables: true,
                 },
             ).code,
         ).equals(`.s {
@@ -2078,11 +2078,11 @@ color: rgb(from rgb(20% 40%  60% / 80%) r g b / calc(alpha / 2));
             ],
             [
                 "@import url(a.css) supports(color: light-dark(white, white));",
-                "@import a.css supports(color: light-dark(white,white));",
+                "@import \"a.css\" supports(color: light-dark(white,white));",
             ],
             [
                 "@import url(a.css) supports(background-image: light-dark(none, none));",
-                "@import a.css supports(background-image: light-dark(none,none));",
+                "@import \"a.css\" supports(background-image: light-dark(none,none));",
             ],
             [
                 ".a{color: if(supports(color: light-dark(var(--a), var(--a))): light-dark(var(--a), var(--a)); else: blue)}",
@@ -2342,5 +2342,66 @@ color: rgb(from rgb(20% 40%  60% / 80%) r g b / calc(alpha / 2));
                 expect(convertColor(arena, token, ColorType.HEX) != null, color).equals(convertible);
             }
         });
+    });
+
+    // the color functions, the color spaces and the named colors are updated by the syntax update script
+    // (src/data/constants.json, see scripts/constants.ts)
+    describe("color constants", function () {
+        const cases = [
+            // the named colors have the values of CSS Color
+            [".a{color:mediumpurple}", {}, ".a{color:#9370db}", []],
+            [".a{color:palevioletred}", {}, ".a{color:#db7093}", []],
+            [".a{color:#9370db}", {}, ".a{color:#9370db}", []],
+            [".a{color:rgb(102 51 153)}", {}, ".a{color:#639}", []],
+            [".a{color:transparent}", {}, ".a{color:#0000}", []],
+            // the rec2100 color spaces of color() are valid, the colors are not converted
+            [".a{color:color(rec2100-pq 1 0 0)}", { validation: true }, ".a{color:color(rec2100-pq 1 0 0)}", []],
+            [".a{color:color(rec2100-hlg .5 .5 .5/.5)}", { validation: true }, ".a{color:color(rec2100-hlg .5 .5 .5/.5)}", []],
+            [".a{color:color(rec2100-linear 1 0 0)}", { validation: true }, ".a{color:color(rec2100-linear 1 0 0)}", []],
+            [".a{color:color(from red rec2100-pq r g b)}", { validation: true }, ".a{color:color(from red rec2100-pq r g b)}", []],
+            [
+                ".a{color:rgb(from color(rec2100-hlg 1 0 0) r g b)}",
+                { validation: true },
+                ".a{color:rgb(from color(rec2100-hlg 1 0 0) r g b)}",
+                [],
+            ],
+            [
+                ".a{color:color-mix(in srgb,color(rec2100-pq 1 0 0),blue)}",
+                { validation: true },
+                ".a{color:color-mix(in srgb,color(rec2100-pq 1 0 0),blue)}",
+                [],
+            ],
+            // the rec2100 color spaces are not interpolation color spaces
+            [".a{color:color-mix(in rec2100-pq,red,blue)}", { validation: true }, "", ["could not match syntax", "invalid color"]],
+            // the other color spaces are converted
+            [".a{color:color(display-p3-linear 1 0 0)}", {}, ".a{color:red}", []],
+            [".a{color:color(from red display-p3-linear r g b)}", {}, ".a{color:red}", []],
+            [".a{color:color-mix(in display-p3-linear,red,blue)}", {}, ".a{color:#bc00bc}", []],
+            [".a{color:color(xyz-d65 .2 .1 .05)}", {}, ".a{color:#b6003b}", []],
+            // the lab and oklab color spaces of color() are converted like lab() and oklab()
+            [".a{color:color(lab 50 20 30)}", {}, ".a{color:#a16945}", []],
+            [".a{color:color(lab 50% 16% 24% / .5)}", {}, ".a{color:#a1694580}", []],
+            [".a{color:color(oklab .5 .1 .1)}", {}, ".a{color:#a14203}", []],
+            // the hue is not interpolated in a rectangular color space: the b of lab is not a hue
+            [".a{color:color-mix(in lab,red,blue)}", {}, ".a{color:#c10088}", []],
+            [".a{color:color-mix(in lch,red,blue)}", {}, ".a{color:#f50086}", []],
+            // the color functions of <color> are colors, they are not converted
+            [".a{color:ictcp(.5 .1 .2)}", { validation: true }, ".a{color:ictcp(.5 .1 .2)}", []],
+            [".a{color:jzazbz(.5 .1 .2)}", { validation: true }, ".a{color:jzazbz(.5 .1 .2)}", []],
+            [".a{color:jzczhz(.5 .1 20)}", { validation: true }, ".a{color:jzczhz(.5 .1 20)}", []],
+            [".a{color:color-hdr(red,blue 2)}", { validation: true }, ".a{color:color-hdr(red,blue 2)}", []],
+            [".a{color:color-mix(in srgb,ictcp(.5 .1 .2),blue)}", { validation: true }, ".a{color:color-mix(in srgb,ictcp(.5 .1 .2),blue)}", []],
+            // color-layers() is a color function of the local patch
+            [".a{color:color-layers(red,blue)}", { validation: true }, ".a{color:color-layers(red,blue)}", []],
+        ];
+
+        for (const [css, options, expected, errors] of cases) {
+            it(`${css} ${JSON.stringify(options)}`, async function () {
+                const result = await transform(css, { beautify: false, ...options });
+
+                expect(result.code).equals(expected);
+                expect(result.errors.map((error) => error.message)).deep.equals(errors);
+            });
+        }
     });
 }

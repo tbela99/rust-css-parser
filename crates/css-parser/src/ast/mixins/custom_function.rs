@@ -382,5 +382,15 @@ fn evaluate_declaration(arena: &AstArena, declaration: u32, registry: &Rc<Functi
     if nodes.len() == 1 {
         arena.copy_location(nodes[0], declaration);
         arena.replace_child(declaration, &[nodes[0]]);
+        return;
     }
+    // the value is not a declaration of the property (`width: initial --b: 2px`): the declaration is left as is, its
+    // calls are not evaluated. the functions they call are kept
+    for call in find_calls(arena, &tokens) {
+        let name = arena.resolve_string(arena.string_value.get(call));
+        for definition in resolve_definitions(arena, registry.definitions.get(&*name), declaration) {
+            registry.pending.borrow_mut().insert(definition.node);
+        }
+    }
+    registry.failed.set(registry.failed.get() + 1);
 }

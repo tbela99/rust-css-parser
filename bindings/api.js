@@ -6,7 +6,7 @@ import { getStreamSize } from "./runtime.js";
 import "./ast/arena.js";
 import { ModuleScopeEnumOptions } from "./ast/types.js";
 import { ResponseType } from "./enums-extra.js";
-import { RenderResult, TransformResult } from "./printer/result.js";
+import { formatStats, RenderResult, TransformResult } from "./printer/result.js";
 import { renderResult } from "./printer/render.js";
 
 export { readAll };
@@ -41,8 +41,29 @@ function isIcss(options) {
     );
 }
 
+/**
+ * a parse result: the durations of the statistics are formatted, see {@link formatStats}
+ */
+/**
+ * `using result = parseSync(css)`: the arena is released at the end of the block, see Arena.dispose()
+ */
+function disposeResult() {
+    this.arena?.dispose();
+}
+
+function parseResult(result) {
+    formatStats(result.stats);
+
+    if (typeof Symbol.dispose === "symbol") {
+        // not enumerable: the result keeps its keys
+        Object.defineProperty(result, Symbol.dispose, { value: disposeResult, configurable: true, writable: true });
+    }
+
+    return result;
+}
+
 function transformResult(result) {
-    return new TransformResult(result.parse, renderResult(result.render), result.stats);
+    return new TransformResult(result.parse, renderResult(result.render), formatStats(result.stats));
 }
 
 function transformDefaults(options) {
@@ -90,6 +111,13 @@ function streamArguments(input, options) {
             stream: async function stream() {
                 const { done, value } = await reader.read();
 
+                // the signal is checked after the stream chunks are read: the parsing is stopped, the promise is
+                // rejected with the reason of the signal
+                if (options.signal?.aborted) {
+                    reader.releaseLock();
+                    throw options.signal.reason;
+                }
+
                 if (done) {
                     reader.releaseLock();
                     return null;
@@ -122,7 +150,7 @@ export function createApi(host) {
             validateSyncArguments(options);
         }
 
-        return rt.call("parseSync", stream, { ...options, cwd: options?.cwd ?? host.cwd() });
+        return parseResult(rt.call("parseSync", stream, { ...options, cwd: options?.cwd ?? host.cwd() }));
     }
 
     function transformSync(...args) {
@@ -157,9 +185,14 @@ export function createApi(host) {
             return loadFile(file, options).then((stream) => parse(stream, { src: file, ...options }));
         }
 
-        return rt.run(
+        const result = await rt.run(
             rt.call("parse", ...streamArguments(stream, { ...options, load: options.load ?? load, cwd: options.cwd ?? host.cwd() })),
         );
+
+        // the signal is checked before the result is returned
+        options.signal?.throwIfAborted();
+
+        return parseResult(result);
     }
 
     async function transform(...args) {
@@ -176,7 +209,12 @@ export function createApi(host) {
         options.load ??= load;
         options.cwd ??= host.cwd();
 
-        return transformResult(await rt.run(rt.call("transform", ...streamArguments(stream, options))));
+        const result = await rt.run(rt.call("transform", ...streamArguments(stream, options)));
+
+        // the signal is checked before the result is returned
+        options.signal?.throwIfAborted();
+
+        return transformResult(result);
     }
 
     return { render, parse, parseSync, transform, transformSync };

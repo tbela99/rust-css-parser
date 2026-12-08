@@ -28,3 +28,7 @@ path = "shorthand/main.rs"
 [[bin]]
 name = "compile_syntax"
 path = "compile_syntax.rs"
+
+[[bin]]
+name = "update_constants"
+path = "update_constants.rs"

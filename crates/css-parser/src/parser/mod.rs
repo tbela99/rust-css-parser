@@ -6,3 +6,5 @@ pub mod source;
 pub mod tokenize;
 pub mod parse_main;
 pub mod declaration;
+pub mod feature_options;
+pub mod lowering;

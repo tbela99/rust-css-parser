@@ -8,7 +8,8 @@ the WASM builds (`npm run test:node`, `npm run test:web`). The previous reimplem
 
 ## Design rules
 
-1. **Arena** (`src/ast/arena.rs`): Rust-owned `Vec` columns (`Column<T>`, interior mutable through `&self`). JavaScript
+1. **Arena** (`src/ast/arena.rs`): Rust-owned columns (`Column<T>`, interior mutable through `&self`), ranges of a
+   single zeroed allocation (`Block`, see below). JavaScript
    re-enters the arena (visitors, walker filters) while Rust transforms it, exactly like the shared mutable TS object:
    column accessors copy values in/out and never leak references, so this is sound and single threaded.
    `AstArena` wraps `Arena` and derefs to it (TS `extends`).
@@ -63,11 +64,12 @@ Legend: `[x]` ported, `[~]` partial, `[ ]` todo.
 - [x] `ast/walk.ts`
 - [x] `fs/resolve.ts`
 - [x] `parser/declaration/list.ts`
-- [x] `parser/declaration/map.ts`
+- [x] `parser/declaration/map.ts` (every `PropertyMap` is computed with its grammar model: `Grammar`, `ShorthandModel`,
+  `ModelContext`, `model_of`; the former `shorthands/{grammar,index,model}.ts` were merged into it and removed)
+- [x] `parser/declaration/remap.ts` (`remapUnits`, `keepZeroUnit`: applied only when minifying)
 - [x] `parser/declaration/set.ts`
-- [x] `parser/declaration/shorthands/grammar.ts`
-- [x] `parser/declaration/shorthands/index.ts` → `parser/declaration/shorthands/mod.rs`
-- [x] `parser/declaration/shorthands/model.ts` (`ModelMap extends PropertyMap`: a `PropertyMap` with a `model`)
+- [x] `parser/feature-options.ts` → `parser/feature_options.rs` (`Features` flags)
+- [x] `parser/lowering.ts`
 - [x] `parser/input.ts`
 - [x] `parser/linesmap.ts`
 - [x] `parser/parse.ts` → `parser/parse.rs` + `parser/parse_main.rs` (doParse / doParseSync)
@@ -149,7 +151,9 @@ Legend: `[x]` ported, `[~]` partial, `[ ]` todo.
   `src/data/validation.json`, `validation.origins.json`, appends to `SYNTAX-CHANGELOG.md`. `localeCompare()` is the ICU
   root collation for the definition names. Verified byte-identical with the typescript script (outputs, summary, log).
 - [x] `scripts/shorthand.ts` → `scripts/shorthand/main.rs` (`npm run config-update`). The definitions are the source
-  literals transcribed to JSON (`scripts/shorthand/*.json`). Verified byte-identical `src/data/properties.json`.
+  literals transcribed to JSON (`scripts/shorthand/*.json`), the pseudo aliases are read from
+  `src/data/constants.json`. Computes the `overrides`, `resets`, `longhands`, `zero` keys and applies `remapUnits`.
+  Verified byte-identical `src/data/properties.json`.
 - `scripts/local-patch.json` is copied from the typescript repository.
 - The generators are utilities, not part of the library: a separate crate (`scripts/Cargo.toml`, its own workspace and
   dependencies: `ureq`, `regex`).
@@ -222,8 +226,25 @@ exposed to javascript are unchanged.
 - Configuration: `config_index()` indexes the `properties.json` groups in Fx hash maps; the derived settings of the map
   configurations and the token types of the shorthand configurations are computed once per configuration node.
 - The syntax caches are keyed by group then by a borrowed name.
-- Kept as in the typescript because the bindings expose them: the column storage of the arena (one typed array per
-  column, `arenaColumns`) and the linked token lists (`firstToken` / `nextSibling`).
+- Arena columns: the 15 columns are ranges of one zeroed allocation (`Block`, `ast/column.rs`) instead of 15
+  allocations: one allocation and one free per arena, one copy pass when the arena grows (`Arena::resize`). A block
+  replaced while javascript has views of the columns is kept until the arena is dropped (`retired`). The javascript
+  views are unchanged: one typed array per column (`arenaColumns`). Small inputs: the arenas of the results live until
+  javascript collects them, one block per arena keeps the memory of repeated calls down (peak rss of 1000s of small
+  `transformSync()` calls: 1.77 GB -> 1.16 GB).
+- Kept as in the typescript because the bindings expose them: one typed array view per column (`arenaColumns`) and the
+  linked token lists (`firstToken` / `nextSibling`).
+- Arena memos (`ArenaMemos`, `ast/cache.rs`): the typescript registry is a static `WeakMap` keyed by arena; the memos
+  are a field of the arena here (`arena.memos`), dropped with it. Same invalidation: every memo is dropped when the
+  string epoch changes, the memos that hold node ids (`DeclarationMemo`, the transform memo) when the node epoch
+  changes (`Arena::node_epoch`, renewed by `compact()` and `import_properties()`). The render memos are looked up by
+  comparing the fields of their signature (`RenderSignature`) instead of remembering the last options object: a freed
+  options box can be reallocated at the same address with other options.
+- Arena disposal (bindings only): `arena.dispose()`, and `[Symbol.dispose]` on the arenas and on the parse and transform
+  results (`using`), release the rust arena before the garbage collector does. The column block of a dropped arena (up to 8 MB,
+  4 blocks, not transferred) is kept in a thread local pool and reused by the next `Arena::new` without being cleared:
+  `Arena::dirty` marks the slots that may hold the previous values, a slot is cleared when `allocate()` reaches it.
+  The typescript arenas are javascript buffers collected by the garbage collector: they have no `dispose()`.
 
 ## Working notes (keep updated)
 
@@ -249,8 +270,9 @@ exposed to javascript are unchanged.
   `arena.optimized` values are `Rc<RefCell<OptimizedSelector>>` (shared/mutated in place like the TS objects).
 - Compute once (user requirement): identical declaration values are validated once (validation cache in
   `match_.rs`, counter `declaration_validations()`), identical declarations / constructs are rendered once per
-  render (`RenderMemo`, valid for the options identity like `cache.options === options`: `RenderCache.options` is a
-  pointer; counter `declaration_renders()`); a declaration repeated in the same buffer is a byte copy
+  render and across the parser, the minifier and the renderer of an arena (`RenderMemo` of `ArenaMemos`, one per
+  signature of the options that change the rendered values; `RenderCache.options` is a pointer for the fast path
+  `cache.options === options`; counter `declaration_renders()`); a declaration repeated in the same buffer is a byte copy
   (`Writer::copy`); memo hits share `Rc<str>` (`Rendered`), no copy. Source map offsets are computed from the
   rendered string in place (`move_location`). Borrow slices of `options.source.content`, never allocate needlessly.
 - Declarations (`parser/declaration`): `JsMap` = insertion ordered `Map`; `DeclEntry` = node | `Rc<RefCell<PropertySet>>`

@@ -36,7 +36,7 @@ pub struct MinifyContext {
     pub cache: Option<HashMap<u32, usize>>,
     /// renderer of the rule sizes
     pub renderer: Option<NodeRenderer>,
-    /// state of the features (`context.declarations`, `context.lookup`, ...), by key
+    /// state of the features (`context.lookup`, ...), by key
     pub data: HashMap<&'static str, Box<dyn Any>>,
     /// merge only (see `merge_rules()`): the style rules are merged, the other nodes are only visited
     pub merge_only: bool,
@@ -108,9 +108,12 @@ pub fn minify_with(
         Some(features) => features,
         None => {
             options2.remove_duplicate_declarations.get_or_insert(crate::options::RemoveDuplicateDeclarations::Bool(true));
-            options2.compute_shorthand.get_or_insert(true);
-            options2.compute_calc_expression.get_or_insert(true);
-            options2.remove_prefix.get_or_insert(false);
+            options2.features.get_or_insert(crate::ast::types::Features::DEFAULT);
+            // the deprecated options of the features set their flag, see Features
+            let deprecations = crate::parser::feature_options::resolve_features(&mut options2);
+            if let Some(errors) = errors.as_deref_mut() {
+                errors.extend(deprecations);
+            }
             let mut features = Vec::new();
             register_features(&options2, &mut features);
             // stable sort, like the typescript sort
@@ -1234,6 +1237,11 @@ fn wrap_nodes(arena: &AstArena, previous: u32, node: u32, mut m: MatchedSelector
     let p_sel = reduce_join(&mut m.selector1);
     let n_sel = reduce_join(&mut m.selector2);
     let wrapper = arena.clone_node(previous);
+    // the selector of the wrapper is the common part of both selectors: it has no unknown pseudo (see diff()) when one
+    // of the selectors has none
+    if arena.flags.get(node) & EnumAstNodeStatus::Unknown == 0 {
+        arena.flags.set(wrapper, arena.flags.get(wrapper) & !EnumAstNodeStatus::Unknown);
+    }
     let mut match_copy = m.match_.clone();
     set_selector(arena, wrapper, &reduce_join(&mut match_copy));
     // the matched selector is moved: reduce_join() modified its copy
@@ -1470,6 +1478,12 @@ fn clear_matched(arena: &AstArena, node: u32) {
 fn diff(arena: &AstArena, n1: u32, n2: u32, options: &ParserOptions, context: &mut MinifyContext) -> Option<(Option<u32>, u32, u32)> {
     // the declarations of a rule that applies a mixin are not moved
     if has_at_rule_statement(arena, n1) || has_at_rule_statement(arena, n2) {
+        return None;
+    }
+    // a rule whose selector contains an unknown pseudo class or pseudo element (preserved in lenient mode) is not
+    // merged: a browser that does not support the pseudo drops the whole selector list, the merged rule would not
+    // apply to the selectors of the other rule. `.a{color:red} b:foo{color:red}` is not `.a,b:foo{color:red}`
+    if (arena.flags.get(n1) | arena.flags.get(n2)) & EnumAstNodeStatus::Unknown != 0 {
         return None;
     }
     // only the rules that have the same declarations are merged: the rules that have a different number of

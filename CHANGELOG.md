@@ -3,6 +3,12 @@
 The changes of the port. The changes of the parser itself are in the changelog of
 [@tbela99/css-parser](https://github.com/tbela99/css-parser/blob/master/CHANGELOG.md): the port follows its versions.
 
+# v2.5.0
+
+## Performance
+
+- [x] arena layout: the 15 columns of an arena are ranges of a single zeroed allocation, instead of one `ArrayBuffer` per column in the TypeScript library (15 buffers). one allocation and one free per arena, one copy pass when the arena grows. the javascript views are unchanged: one typed array per column (`arenaColumns`), over the shared buffer. the peak memory of repeated small `transformSync()` calls is lower (1000s of calls: 1.77 GB to 1.16 GB rss)
+
 # v2.4.0
 
 ## Packages

@@ -207,6 +207,107 @@
         ]
     },
     {
+        "shorthand": "scroll-margin-block",
+        "properties": [
+            "scroll-margin-block-start",
+            "scroll-margin-block-end"
+        ],
+        "types": [
+            "Length"
+        ],
+        "keywords": []
+    },
+    {
+        "shorthand": "scroll-margin-inline",
+        "properties": [
+            "scroll-margin-inline-start",
+            "scroll-margin-inline-end"
+        ],
+        "types": [
+            "Length"
+        ],
+        "keywords": []
+    },
+    {
+        "shorthand": "scroll-padding-block",
+        "properties": [
+            "scroll-padding-block-start",
+            "scroll-padding-block-end"
+        ],
+        "types": [
+            "Length",
+            "Perc"
+        ],
+        "keywords": [
+            "auto"
+        ]
+    },
+    {
+        "shorthand": "scroll-padding-inline",
+        "properties": [
+            "scroll-padding-inline-start",
+            "scroll-padding-inline-end"
+        ],
+        "types": [
+            "Length",
+            "Perc"
+        ],
+        "keywords": [
+            "auto"
+        ]
+    },
+    {
+        "shorthand": "view-timeline-inset",
+        "map": "view-timeline",
+        "properties": [
+            "view-timeline-inset-start",
+            "view-timeline-inset-end"
+        ],
+        "types": [
+            "Length",
+            "Perc"
+        ],
+        "multiple": true,
+        "separator": {
+            "typ": "Comma"
+        },
+        "default": [
+            "auto",
+            "auto auto"
+        ],
+        "keywords": [
+            "auto"
+        ]
+    },
+    {
+        "shorthand": "inset-block",
+        "properties": [
+            "inset-block-start",
+            "inset-block-end"
+        ],
+        "types": [
+            "Length",
+            "Perc"
+        ],
+        "keywords": [
+            "auto"
+        ]
+    },
+    {
+        "shorthand": "inset-inline",
+        "properties": [
+            "inset-inline-start",
+            "inset-inline-end"
+        ],
+        "types": [
+            "Length",
+            "Perc"
+        ],
+        "keywords": [
+            "auto"
+        ]
+    },
+    {
         "shorthand": "border-radius",
         "properties": [
             "border-top-left-radius",
@@ -407,5 +508,106 @@
             "currentcolor"
         ],
         "keywords": []
+    },
+    {
+        "shorthand": "place-content",
+        "properties": [
+            "align-content",
+            "justify-content"
+        ],
+        "types": [],
+        "multiple": false,
+        "separator": null,
+        "keywords": [
+            "end",
+            "left",
+            "start",
+            "right",
+            "normal",
+            "center",
+            "stretch",
+            "flow-end",
+            "flex-end",
+            "flow-start",
+            "flex-start",
+            "space-around",
+            "space-evenly",
+            "space-between"
+        ],
+        "modifiers": [
+            "last",
+            "safe",
+            "first",
+            "unsafe"
+        ]
+    },
+    {
+        "shorthand": "place-items",
+        "properties": [
+            "align-items",
+            "justify-items"
+        ],
+        "types": [],
+        "multiple": false,
+        "separator": null,
+        "keywords": [
+            "end",
+            "left",
+            "start",
+            "right",
+            "normal",
+            "center",
+            "legacy",
+            "stretch",
+            "baseline",
+            "self-end",
+            "flow-end",
+            "flex-end",
+            "self-start",
+            "flow-start",
+            "flex-start",
+            "anchor-origin"
+        ],
+        "modifiers": [
+            "last",
+            "safe",
+            "first",
+            "unsafe"
+        ]
+    },
+    {
+        "shorthand": "place-self",
+        "properties": [
+            "align-self",
+            "justify-self"
+        ],
+        "types": [],
+        "multiple": false,
+        "separator": null,
+        "keywords": [
+            "end",
+            "auto",
+            "left",
+            "start",
+            "right",
+            "normal",
+            "center",
+            "stretch",
+            "baseline",
+            "self-end",
+            "flow-end",
+            "flex-end",
+            "self-start",
+            "flow-start",
+            "flex-start",
+            "anchor-origin",
+            "anchor-center"
+        ],
+        "modifiers": [
+            "last",
+            "safe",
+            "first",
+            "unsafe"
+        ]
     }
 ]

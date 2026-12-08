@@ -8,7 +8,8 @@ use crate::types::ErrorDescription;
 pub struct RenderResult {
     pub bytes: Vec<u8>,
     pub errors: Vec<ErrorDescription>,
-    pub total: String,
+    /// duration of the render
+    pub total: crate::utils::time::Millis,
     pub map: Option<SourceMap>,
     /// length of the css in utf-16 code units (`code.length`)
     pub code_length: usize,

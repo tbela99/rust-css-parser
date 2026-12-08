@@ -264,6 +264,17 @@ That behavior can be changed by passing the desired color type to the convertCol
 - ColorType.LCH
 - ColorType.OKLAB
 - ColorType.OKLCH
+- ColorType.REC2100_PQ (HDR)
+- ColorType.REC2100_HLG (HDR)
+- ColorType.REC2100_LINEAR (HDR)
+- ColorType.JZAZBZ (HDR)
+- ColorType.JZCZHZ (HDR)
+- ColorType.ICTCP (HDR)
+
+The HDR colors (`jzazbz()`, `jzczhz()`, `ictcp()`, `color(rec2100-pq …)`, …), and the `color-mix()` that mixes them in
+an xyz color space, are converted to `ColorType.XYZ_D65` and to the HDR color spaces only: the other color spaces would
+clamp the values, the HDR colors are kept as they are. See [Syntax Lowering](./syntax-lowering.md#hdr-colors) to insert
+a converted copy instead.
 
 ```ts
 import {transform, ColorType} from '@tbela99/rust-css-parser-napi';
@@ -277,8 +288,7 @@ background-color: lab(from hsl(180 100% 50%) calc(l - 10) a b);
 `;
 const result = await transform(css, {
     beautify: true,
-    convertColor: ColorType.RGB,
-    computeCalcExpression: true
+    convertColor: ColorType.RGB
 });
 
 console.log(result.code);
@@ -325,7 +335,7 @@ console.log(result.code);
 Convert css nesting rules to legacy syntax.
 
 ```typescript
-import {transform} from '@tbela99/rust-css-parser-napi';
+import {transform, Features} from '@tbela99/rust-css-parser-napi';
 
 const css = `
 table.colortable {
@@ -348,12 +358,9 @@ table.colortable {
     }
 }`;
 
-result = await transform(css, {
-
-    beautify: true,
-    expandNestingRules: true
-    }
-
+const result = await transform(css, {
+    features: Features.DEFAULT | Features.EXPAND_NESTING_RULES,
+    beautify: true
 });
 
 console.log(result.code);
@@ -388,7 +395,7 @@ Convert CSS if() to legacy syntax.
 
 ```typescript
 
-import {transform} from '@tbela99/rust-css-parser-napi';
+import {transform, Features} from '@tbela99/rust-css-parser-napi';
 
 const css = `
 button {
@@ -399,11 +406,9 @@ button {
 	);
 }`;
 
-result = await transform(css, {
-
-    beautify: true,
-    expandIfSyntax: true
-    }
+const result = await transform(css, {
+    features: Features.DEFAULT | Features.IF_SYNTAX,
+    beautify: true
 });
 
 console.log(result.code);

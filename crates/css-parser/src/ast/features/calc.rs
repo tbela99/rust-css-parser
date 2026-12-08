@@ -21,7 +21,7 @@ const ACCEPT: [u8; 2] = [EnumToken::RuleNodeType, EnumToken::AtRuleNodeType];
 
 impl ComputeCalcExpressionFeature {
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
-        if options.compute_calc_expression == Some(true) {
+        if options.has_feature(crate::ast::types::Features::COMPUTE_CALC_EXPRESSION) {
             features.push(Rc::new(RefCell::new(ComputeCalcExpressionFeature)));
         }
     }

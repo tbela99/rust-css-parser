@@ -121,7 +121,7 @@ pub struct ComputePrefixFeature;
 
 impl ComputePrefixFeature {
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
-        if options.remove_prefix == Some(true) {
+        if options.has_feature(crate::ast::types::Features::REMOVE_PREFIXES) {
             features.push(Rc::new(RefCell::new(ComputePrefixFeature)));
         }
     }

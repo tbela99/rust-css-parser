@@ -96,6 +96,8 @@ fn replace(arena: &AstArena, node: u32, variable_scope: &VariableScope, mut repl
         if let Some((name, declaration)) = get_replaceable_variable(arena, value, variable_scope) {
             let tokens: Vec<u32> = arena.tokens(declaration).into_iter().map(|t| arena.clone_node_deep(t, true, None)).collect();
             arena.replace_token(value, &tokens);
+            // the value of the variable contains an hdr color: the declaration is lowered, see Features::HDR_COLORS
+            arena.flags.set(node, arena.flags.get(node) | (arena.flags.get(declaration) & crate::ast::types::EnumAstNodeStatus::HdrColor));
             if let Some(replaced_variables) = replaced_variables.as_deref_mut() {
                 if !replaced_variables.iter().any(|(n, d)| *d == declaration && *n == name) {
                     replaced_variables.push((name, declaration));
@@ -143,7 +145,7 @@ const ACCEPT: [u8; 2] = [EnumToken::RuleNodeType, EnumToken::AtRuleNodeType];
 
 impl InlineCssVariablesFeature {
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
-        if options.inline_css_variables == Some(true) {
+        if options.has_feature(crate::ast::types::Features::INLINE_CSS_VARIABLES) {
             features.push(Rc::new(RefCell::new(InlineCssVariablesFeature)));
         }
     }

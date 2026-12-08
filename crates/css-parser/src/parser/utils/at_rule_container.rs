@@ -245,7 +245,7 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
                                 }
                             }
                             // calc() is computed, like in a media query: `(width >= calc(100px * 4))` is `(width>=400px)`
-                            if options.compute_calc_expression == Some(true) {
+                            if options.has_feature(crate::ast::types::Features::COMPUTE_CALC_EXPRESSION) {
                                 for value in values.iter_mut() {
                                     if t(*value) == EnumToken::MathFunctionTokenType && arena.string_equals_ignore_case(arena.string_value.get(*value), "calc") {
                                         let computed = evaluate(arena, &[*value]);

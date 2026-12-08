@@ -68,7 +68,7 @@ fn is_comma_color_function(name: &str) -> bool {
 /// `colorSpaces`: the color spaces of `color()`: the predefined rgb color spaces, the xyz color spaces and the color
 /// spaces the library supports (`lab`, `oklab`, see `COLOR_FUNC_COLOR_SPACE`)
 fn is_color_space(name: &str) -> bool {
-    COLOR_FUNC_COLOR_SPACE.contains(&name) || matches!(name, "rec2100-pq" | "rec2100-hlg" | "rec2100-linear")
+    COLOR_FUNC_COLOR_SPACE().contains(&name)
 }
 
 /// true if the arguments of the color function are checked by [`check_color_arguments`]

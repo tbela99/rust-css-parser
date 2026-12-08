@@ -14,3 +14,6 @@ doctest = false
 
 [dependencies]
 rust-css-parser.workspace = true
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+tikv-jemallocator = "0.6"

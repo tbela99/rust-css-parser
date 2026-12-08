@@ -2,7 +2,6 @@
 
 use super::map::PropertyMap;
 use super::set::PropertySet;
-use super::shorthands::model_for;
 use super::{flatten, has_key, DeclEntry, JsMap};
 use crate::ast::arena::{AstArena, TokenValue};
 use crate::ast::cache::StructuralMemo;
@@ -21,19 +20,36 @@ use std::borrow::Cow;
 use std::rc::Rc;
 use crate::ast::strings::{SharedStr, StringFlag};
 
-/// results shared by the property lists of a minification, valid for the arena they were computed for: the keys of
-/// the declarations that are not merged by name (identical declarations have the same key) and the tokens of the
-/// default values (each value is parsed once, the tokens are cloned)
+/// the declarations computed by a shorthand from declarations with the same structure: None when the declarations are
+/// kept as they are written. otherwise, for each declaration of the result: `-(index + 1)` for a declaration that is
+/// kept (its index in the declarations), the id of a detached template for a new declaration (cloned for each use). the
+/// node ids are positive
+pub type ComputedDeclarations = Option<Vec<i64>>;
+
+/// results shared by the property lists that use the same arena (a memo of the arena, see
+/// [`ArenaMemos`](crate::ast::cache::ArenaMemos)): the keys of the declarations that are not merged by name (identical
+/// declarations have the same key), the tokens of the default values (each value is parsed once, the tokens are
+/// cloned) and the declarations computed by the shorthands
 pub struct DeclarationMemo {
     /// key by structure. same equality as the structural signature
     keys: StructuralMemo<Rc<str>>,
     /// parsed values: detached tokens that are cloned, never attached to the tree
     parsed: HashMap<String, Vec<u32>>,
+    /// exact structural slots (0 and -0 are distinct), see [`DeclarationMemo::shape`]
+    shapes: StructuralMemo<bool>,
+    /// the declarations computed by the shorthands, by shorthand and structure of the declarations, see
+    /// [`DeclarationMemo::computed`]
+    results: HashMap<String, ComputedDeclarations>,
 }
 
 impl Default for DeclarationMemo {
     fn default() -> Self {
-        Self { keys: StructuralMemo::new(true), parsed: HashMap::default() }
+        Self {
+            keys: StructuralMemo::new(true),
+            parsed: HashMap::default(),
+            shapes: StructuralMemo::new(false),
+            results: HashMap::default(),
+        }
     }
 }
 
@@ -47,6 +63,25 @@ impl DeclarationMemo {
     pub fn parse(&mut self, arena: &AstArena, value: &str) -> Vec<u32> {
         let template = self.parsed.entry(value.to_string()).or_insert_with(|| parse_string(arena, value));
         template.iter().map(|&t| arena.clone_node_deep(t, true, None)).collect()
+    }
+
+    /// the exact structural slot of a node (type, name, values, tokens and children): identical nodes have the same
+    /// slot. unlike [`DeclarationMemo::key`], 0 and -0 are distinct
+    pub fn shape(&mut self, arena: &AstArena, node: u32) -> usize {
+        let slot = self.shapes.token(arena, node);
+        self.shapes.set(slot, true);
+        slot
+    }
+
+    /// the declarations computed from declarations with the same structure, see [`PropertyMap`]. `key`: the shorthand,
+    /// its state and the shapes of the declarations
+    pub fn computed(&self, key: &str) -> Option<&ComputedDeclarations> {
+        self.results.get(key)
+    }
+
+    /// store the declarations computed by a shorthand, see [`DeclarationMemo::computed`]
+    pub fn store(&mut self, key: String, result: ComputedDeclarations) {
+        self.results.insert(key, result);
     }
 
     /// unique key of the structure of a node: identical nodes have the same key
@@ -79,9 +114,19 @@ fn is_css_wide_keyword(arena: &AstArena, declaration: u32) -> bool {
     while token != 0 && arena.data_types.get(token) == EnumToken::WhitespaceTokenType {
         token = arena.next_sibling.get(token);
     }
-    token != 0
-        && arena.data_types.get(token) == EnumToken::IdenTokenType
-        && arena.string_flag(arena.string_value.get(token), StringFlag::CssWideKeyword, |value| CSS_WIDE_KEYWORDS.contains(&&*lowercase(value)))
+    if token == 0
+        || arena.data_types.get(token) != EnumToken::IdenTokenType
+        || !arena.string_flag(arena.string_value.get(token), StringFlag::CssWideKeyword, |value| CSS_WIDE_KEYWORDS.contains(&&*lowercase(value)))
+    {
+        return false;
+    }
+    // a well known value of a shorthand with an equivalent value (`mapping`): `flex: initial` is `flex: 0 auto`
+    let name = arena.resolve_string(arena.lower_string_id(arena.name.get(declaration)));
+    let value = arena.resolve_string(arena.lower_string_id(arena.string_value.get(token)));
+    ConfigIndex::get(&config_index().map, &name)
+        .get("mapping")
+        .and_then(|mapping| mapping.get(&*value))
+        .is_none()
 }
 
 /// the properties that are not reset by `all`: the custom properties, `direction` and `unicode-bidi`. `composes` is not
@@ -150,10 +195,9 @@ pub struct PropertyList<'o> {
     generations: HashMap<&'static str, usize>,
     /// a group of `!important` declarations is created
     has_important: bool,
-    /// the groups whose shorthand resets a property set by a declaration, see [`PropertyMap::reset`]
-    resets: Option<HashSet<&'static str>>,
-    /// the groups whose properties are set by an `!important` declaration, see [`PropertyMap::exact`]
-    exact: HashSet<&'static str>,
+    /// the groups whose shorthand is closed by a declaration: the shorthand resets the property of the declaration
+    /// without setting it, the groups that follow it are closed, see [`PropertyMap::close`]
+    closed: Option<HashSet<&'static str>>,
     /// the positions of the closed groups and of the declarations that are not merged, by group key: they are
     /// overridden by the declarations of the group that follow them
     previous: HashMap<&'static str, Vec<SharedStr>>,
@@ -185,21 +229,11 @@ impl<'o> PropertyList<'o> {
             descriptors,
             generations: HashMap::default(),
             has_important: false,
-            resets: None,
-            exact: HashSet::default(),
+            closed: None,
             previous: HashMap::default(),
             style_declarations,
             important_all: false,
             important_longhands: None,
-        }
-    }
-
-    /// an `!important` declaration sets the properties of a group: the group that is not `!important` sets the initial
-    /// values exactly, see [`PropertyMap::exact`]
-    fn set_exact(&mut self, group: &'static str) {
-        self.exact.insert(group);
-        if let Some(DeclEntry::Map(map)) = self.declarations.get(&self.position(group)) {
-            map.borrow_mut().exact = true;
         }
     }
 
@@ -224,11 +258,8 @@ impl<'o> PropertyList<'o> {
     /// before `border`, `border` would override it
     fn close(&mut self, key: &'static str) {
         let position = self.position(key);
-        let Some(group) = self.declarations.get(&position) else {
+        if !self.declarations.has(&position) {
             return;
-        };
-        if let DeclEntry::Map(map) = group {
-            map.borrow_mut().exact = true;
         }
         // the group keeps its position, the declarations that follow are merged into a new group
         *self.generations.entry(key).or_insert(0) += 1;
@@ -311,13 +342,19 @@ impl<'o> PropertyList<'o> {
         // the declarations that precede it. `border-block-end-color: red; border: 0; border-block-end-width: 1px`
         if let Some(groups) = index.closed_by.get(&*lowercase(&name)) {
             for &group in groups {
-                self.resets.get_or_insert_with(HashSet::default).insert(group);
                 self.close(group);
                 if self.has_important {
                     self.close(important_key(group));
                 }
-                if arena.flags.get(declaration) & EnumAstNodeStatus::ImportantDeclaration != 0 {
-                    self.set_exact(group);
+            }
+            // the declaration closes the shorthand of groups: the shorthand is not constructed from the longhands that
+            // follow it, it would reset the declaration. `border-image: url(a.png); border-width: 1px; border-style:
+            // solid; border-color: red` is not `border-image: url(a.png); border: 1px solid red`. the properties that
+            // close a shorthand set or reset a longhand of its group: they are looked up when the declaration closes
+            // groups, the other declarations are not looked up
+            if let Some(closes) = index.resets.get(&*lowercase(&name)) {
+                for &group in closes {
+                    self.closed.get_or_insert_with(HashSet::default).insert(group);
                 }
             }
         }
@@ -345,6 +382,8 @@ impl<'o> PropertyList<'o> {
         };
         if flags & (EnumAstNodeStatus::Invalid | EnumAstNodeStatus::Unknown | EnumAstNodeStatus::ValidationFailed) != 0
             || equals_ignore_case("composes", &name)
+            // a preserved declaration is not removed: the declarations inserted by the syntax lowering
+            || flags & EnumAstNodeStatus::Preserve != 0
             || keep_duplicates
         {
             let key = self.key(arena, declaration);
@@ -353,7 +392,11 @@ impl<'o> PropertyList<'o> {
             self.declarations.set(key, DeclEntry::Node(declaration));
             return self;
         }
-        if self.options.compute_shorthand != Some(true) {
+        // the deprecated option computeShorthand is read when the flags are not set
+        if match self.options.features {
+            None => self.options.compute_shorthand == Some(false),
+            Some(features) => features & crate::ast::types::Features::COMPUTE_SHORTHAND == 0,
+        } {
             self.declarations.delete(&name);
             self.declarations.set(name, DeclEntry::Node(declaration));
             return self;
@@ -435,7 +478,6 @@ impl<'o> PropertyList<'o> {
             }
             if important {
                 self.has_important = true;
-                self.set_exact(group);
                 // merged without !important, see iterate()
                 let mut tokens: Vec<u32> = arena.tokens(declaration).into_iter().filter(|&t| arena.data_types.get(t) != EnumToken::ImportantTokenType).collect();
                 while tokens.last().is_some_and(|&t| arena.data_types.get(t) == EnumToken::WhitespaceTokenType) {
@@ -447,35 +489,28 @@ impl<'o> PropertyList<'o> {
             if short_hand_type == "map" {
                 if !self.declarations.has(&key) {
                     let definition = ConfigIndex::get(&index.map, group);
-                    // the shorthands whose values are lists or positional are computed with their grammar, see ModelMap
-                    let mut map = match model_for(group) {
-                        None => PropertyMap::new(definition, Some(self.memo.clone())),
-                        Some(model) => PropertyMap::with_model(definition, Some(self.memo.clone()), model),
-                    };
-                    // a declaration that precedes the group sets a property that the shorthand resets: `font-kerning:
-                    // none; font-size: 12px; font-family: serif` is not `font-kerning: none; font: 12px serif`
-                    if map.model.is_some() && self.resets.as_ref().is_some_and(|r| r.contains(group)) {
-                        map.reset = true;
+                    // the shorthand is computed with the grammar of its definition, see PropertyMap
+                    let mut map = PropertyMap::new(definition, Some(self.memo.clone()));
+                    map.minify = self.options.minify == Some(true);
+                    // a declaration that precedes the group sets a property that the shorthand resets without setting it:
+                    // `font-kerning: none; font-size: 12px; font-family: serif` is not `font-kerning: none; font: 12px serif`
+                    if self.closed.as_ref().is_some_and(|closed| closed.contains(group)) {
+                        map.close();
                     }
                     self.declarations.set(key.clone(), DeclEntry::Map(Rc::new(RefCell::new(map))));
                 }
                 if let Some(DeclEntry::Map(target)) = self.declarations.get(&key).cloned() {
-                    // an !important declaration sets the properties of the group
-                    if !important && self.exact.contains(group) {
-                        target.borrow_mut().exact = true;
-                    }
-                    // the omitted properties of a shorthand are not set to their initial value: the group is !important,
-                    // or a declaration that precedes the group sets its properties, a closed group or a declaration
-                    // that is not merged (`flex: var(--x); flex-grow: 1; flex-basis: auto` is not `flex: 1 auto`)
-                    if important || self.previous.contains_key(base) {
-                        target.borrow_mut().complete = true;
-                    }
                     // the shorthands merged into the group are added by the group: `grid-row` in `grid-area`
                     target.borrow_mut().add(arena, declaration);
                 }
             } else {
                 if !self.declarations.has(&key) {
-                    let set = PropertySet::new(ConfigIndex::get(&index.properties, shorthand_name));
+                    let mut set = PropertySet::new(ConfigIndex::get(&index.properties, shorthand_name));
+                    set.minify = self.options.minify == Some(true);
+                    // a declaration that precedes the group sets a property that the shorthand resets without setting it
+                    if self.closed.as_ref().is_some_and(|closed| closed.contains(group)) {
+                        set.close();
+                    }
                     self.declarations.set(key.clone(), DeclEntry::Set(Rc::new(RefCell::new(set))));
                 }
                 if let Some(DeclEntry::Set(set)) = self.declarations.get(&key).cloned() {
@@ -712,7 +747,9 @@ impl<'o> PropertyList<'o> {
                 let node = nodes[i];
                 let flags = arena.flags.get(node);
 
-                if arena.data_types.get(node) != EnumToken::DeclarationNodeType || flags & EnumAstNodeStatus::Invalid != 0 {
+                // the converted copy of a declaration that contains an hdr color is not removed, it does not override the
+                // declarations that precede it, see Features::HDR_COLORS
+                if arena.data_types.get(node) != EnumToken::DeclarationNodeType || flags & (EnumAstNodeStatus::Invalid | EnumAstNodeStatus::Preserve) != 0 {
                     continue;
                 }
 

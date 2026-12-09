@@ -377,7 +377,7 @@ fn evaluate_declaration(arena: &AstArena, declaration: u32, registry: &Rc<Functi
         return;
     };
     let css = format!("{}:{}", arena.resolve_string(arena.name.get(declaration)), value);
-    let (_, nodes) = parse_declarations(&css, Some(arena.rc()));
+    let (_, nodes) = parse_declarations(Some(arena.rc()), &css);
     let nodes: Vec<u32> = nodes.into_iter().filter(|&n| arena.data_types.get(n) == EnumToken::DeclarationNodeType).collect();
     if nodes.len() == 1 {
         arena.copy_location(nodes[0], declaration);

@@ -9,7 +9,7 @@ use crate::types::{ErrorAction, ErrorDescription};
 type DeprecatedOption = fn(&mut ParserOptions) -> &mut Option<bool>;
 
 /// the deprecated syntax lowering options and the flag that replaces them, see [`resolve_features`]
-const DEPRECATED_OPTIONS: [(&str, DeprecatedOption, u32, &str); 8] = [
+const DEPRECATED_OPTIONS: [(&str, DeprecatedOption, u32, &str); 9] = [
     ("expandNestingRules", |o| &mut o.expand_nesting_rules, Features::EXPAND_NESTING_RULES, "EXPAND_NESTING_RULES"),
     ("expandIfSyntax", |o| &mut o.expand_if_syntax, Features::IF_SYNTAX, "IF_SYNTAX"),
     ("evaluateMixins", |o| &mut o.evaluate_mixins, Features::MIXINS, "MIXINS"),
@@ -18,11 +18,12 @@ const DEPRECATED_OPTIONS: [(&str, DeprecatedOption, u32, &str); 8] = [
     ("computeShorthand", |o| &mut o.compute_shorthand, Features::COMPUTE_SHORTHAND, "COMPUTE_SHORTHAND"),
     ("computeTransform", |o| &mut o.compute_transform, Features::COMPUTE_TRANSFORM, "COMPUTE_TRANSFORM"),
     ("inlineCssVariables", |o| &mut o.inline_css_variables, Features::INLINE_CSS_VARIABLES, "INLINE_CSS_VARIABLES"),
+    ("optimizeSelectors", |o| &mut o.optimize_selectors, Features::OPTIMIZE_SELECTORS, "OPTIMIZE_SELECTORS"),
 ];
 
 /// the flags of `features`, `Features::DEFAULT` when it is not set: a deprecated option (`expandNestingRules`,
 /// `expandIfSyntax`, `evaluateMixins`, `removePrefix`, `computeCalcExpression`, `computeShorthand`, `computeTransform`,
-/// `inlineCssVariables`) that is set, `true` or `false`, sets or clears its flag and a warning with the fix is returned.
+/// `inlineCssVariables`, `optimizeSelectors`) that is set, `true` or `false`, sets or clears its flag and a warning with the fix is returned.
 /// the deprecated options are then removed: the library reads the flags, the options of a nested parse (an imported
 /// stylesheet) are not reported again. returns the deprecation warnings
 pub fn resolve_features(options: &mut ParserOptions) -> Vec<ErrorDescription> {

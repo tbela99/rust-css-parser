@@ -491,11 +491,12 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             ids(crate::parser::parse::parse_string_with(&arena, &str_arg(a, 1), options.as_ref(), None))
         }
         "parseDeclarations" => {
-            let arena = match arg(a, 1) {
+            // `parseDeclarations(arena, declaration)`: the deprecated order is swapped by the binding
+            let arena = match arg(a, 0) {
                 Val::Arena(h) => Some(arena_of(*h)?),
                 _ => None,
             };
-            let (arena, nodes) = crate::parser::parse::parse_declarations(&str_arg(a, 0), arena);
+            let (arena, nodes) = crate::parser::parse::parse_declarations(arena, &str_arg(a, 1));
             Val::object(vec![("arena", Val::Arena(arena_handle(&arena))), ("nodes", ids(nodes))])
         }
         "minify" => {
@@ -507,7 +508,7 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
         }
         "resolveFeatures" => {
             // the deprecated options that are set are removed by the caller: `delete options[option]`
-            const DEPRECATED: [&str; 8] = [
+            const DEPRECATED: [&str; 9] = [
                 "expandNestingRules",
                 "expandIfSyntax",
                 "evaluateMixins",
@@ -516,6 +517,7 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
                 "computeShorthand",
                 "computeTransform",
                 "inlineCssVariables",
+                "optimizeSelectors",
             ];
             let mut options = ParserOptions::from_host(&arg(a, 0).to_def());
             let warnings = crate::parser::feature_options::resolve_features(&mut options);
@@ -641,22 +643,6 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
         "sourceMapUrl" => {
             let json = Plain::from_json(&serde_json::from_str(&str_arg(a, 0)).unwrap_or(serde_json::Value::Null)).to_json();
             Val::str(&format!("data:application/json;charset=utf-8;base64,{}", crate::parser::utils::base64::to_base64(&json)))
-        }
-        "propertyList" => {
-            // `new PropertyList(arena, options)`, `addDeclaration()` for each declaration, then the iteration
-            let arena = arena_arg(a, 0)?;
-            let options = ParserOptions::from_host(&arg(a, 1).to_def());
-            let mut list = crate::parser::declaration::list::PropertyList::new(
-                &options,
-                // the memo of the arena, like the default of the typescript constructor
-                Some(crate::ast::cache::ArenaMemos::of(&arena).declarations.get_or_insert_with(Default::default).clone()),
-                None,
-                true,
-            );
-            for declaration in arg(a, 2).ids() {
-                list.add_declaration(&arena, declaration);
-            }
-            ids(list.iterate(&arena))
         }
         "getParsedSyntax" => parsed_syntax(&str_arg(a, 0), &str_arg(a, 1)),
         "matchingAlternatives" => {

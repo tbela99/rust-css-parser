@@ -1,12 +1,13 @@
 ---
 title: Rust API
+description: "The Rust API of the CSS parser: its modules, parsing and rendering CSS from Rust, the arena and the data files."
 group: Documents
 category: Guides
 ---
 
 # Rust API
 
-The crate (`rust_css_parser`) is a file by file port of the TypeScript sources: the module tree mirrors `src/` of
+The crate (`rust_css_parser`) is a port of the TypeScript sources: the module tree mirrors `src/` of
 the TypeScript project, and the functions keep their names in snake case. The [API reference](./api/rust_css_parser/index.html)
 is generated from the Rust sources (`npm run doc`).
 

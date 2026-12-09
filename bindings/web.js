@@ -7,7 +7,6 @@ import { ResponseType } from "./enums-extra.js";
 import { responseSize, setStreamSize } from "./runtime.js";
 
 export * from "./exports.js";
-export { PropertyList } from "./parser/declaration/list.js";
 
 export async function load(url, currentDirectory = ".", responseType = false) {
     if (typeof responseType === "boolean") {

@@ -4,9 +4,13 @@
 # The version is the version of package.json (build-bindings.sh keeps the crates and the packages in sync). A version
 # that is already published is skipped: merging a pull request that does not change the version publishes nothing.
 #
-# - @tbela99/rust-css-parser-napi: the javascript modules and the rust sources, without the addon: the addon is built
-#   on the client machine by the install script of the package (extensions/css-parser-napi/install.js)
-# - @tbela99/rust-css-parser-napi-musl: the same, for musl libc (Alpine Linux, extensions/css-parser-napi-musl/install.js)
+# - the GitHub release v<version>: the prebuilt N-API addons, css_parser.<platform>-<arch>[-<libc>].node (glibc linux,
+#   musl linux, macOS and windows, x64 and arm64, built by ci.yml), the WebAssembly module (css_parser.wasm), and their
+#   checksums (SHA256SUMS)
+# - @tbela99/rust-css-parser-napi: the javascript modules, without the addon: the install script of the package
+#   (extensions/css-parser-napi/install.js) downloads the addon of the platform from the GitHub release, and verifies
+#   it with the checksums of the package (dist/addons.json)
+# - @tbela99/rust-css-parser-napi-musl: the same, for musl libc (Alpine Linux)
 # - @tbela99/rust-css-parser-wasm: the javascript modules and the WebAssembly module
 # - rust-css-parser (crates.io): the library (crates/css-parser)
 #
@@ -84,6 +88,8 @@ jobs:
     with:
       ref: ${{ github.event.pull_request.merge_commit_sha }}
 
+  # the WebAssembly package. the N-API packages and the addons are built by ci.yml (artifacts packages-napi and
+  # napi-addons)
   build:
     needs: [ version, ci ]
     runs-on: ubuntu-latest
@@ -106,50 +112,73 @@ jobs:
       - name: Install NPM dependencies
         run: npm install --include=dev
       - name: Build
-        run: npm run build
-      # the packages as they are published: dist/ (without the N-API addon), rust/, the license
-      - name: Upload the packages
-        uses: actions/upload-artifact@v7
-        with:
-          name: packages
-          include-hidden-files: true
-          path: |
-            extensions/css-parser-napi/dist/
-            !extensions/css-parser-napi/dist/*.node
-            extensions/css-parser-napi/rust/
-            extensions/css-parser-napi/LICENSE.md
-            extensions/css-parser-wasm/dist/
-            extensions/css-parser-wasm/LICENSE.md
-
-  # the musl package, built in Alpine Linux (musl libc): the javascript modules and the rust sources, without the addon
-  # (the install script of the package builds it on the client machine, see the napi-musl job of ci.yml)
-  build-musl:
-    needs: [ version, ci ]
-    runs-on: ubuntu-latest
-    container: node:26-alpine
-    steps:
-      # bash: the default shell of the steps of a container that has it
-      - name: Install the system packages
-        run: apk add --no-cache bash git
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
-      - name: Build the musl package
-        run: sh build-bindings.sh napi-musl-package
-      # the root of the artifact is extensions/css-parser-napi-musl/
+        run: npm run build:wasm
+      # the package as it is published: dist/, the license. the root of the artifact is extensions/css-parser-wasm/
       - name: Upload the package
         uses: actions/upload-artifact@v7
         with:
-          name: packages-musl
+          name: packages-wasm
           include-hidden-files: true
           path: |
-            extensions/css-parser-napi-musl/dist/
-            !extensions/css-parser-napi-musl/dist/*.node
-            extensions/css-parser-napi-musl/rust/
-            extensions/css-parser-napi-musl/LICENSE.md
+            extensions/css-parser-wasm/dist/
+            extensions/css-parser-wasm/LICENSE.md
+
+  # the GitHub release of the version, before the packages are published: the prebuilt N-API addons (the install
+  # script of the N-API packages downloads the addon from it), the WebAssembly module (css_parser.wasm) and their
+  # checksums (SHA256SUMS). the release is created as a draft with all its assets, then published: a partial upload
+  # is never public. a draft left by a failed run is replaced. a published release is kept as it is (a rerun, a
+  # version that is partly published): the packages get its checksums (artifact release-sums), the addons that the
+  # published packages verify are not replaced
+  release:
+    needs: [ version, ci, build ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # the release and its assets
+    env:
+      PUBLISH: ${{ needs.version.outputs.npm-napi == 'true' || needs.version.outputs.npm-napi-musl == 'true' || needs.version.outputs.jsr-napi == 'true' || needs.version.outputs.jsr-napi-musl == 'true' || needs.version.outputs.npm-wasm == 'true' || needs.version.outputs.jsr-wasm == 'true' }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.version.outputs.version }}
+      SHA: ${{ github.event.pull_request.merge_commit_sha }}
+    steps:
+      - uses: actions/download-artifact@v8
+        if: env.PUBLISH == 'true'
+        with:
+          name: napi-addons
+          path: assets
+      - uses: actions/download-artifact@v8
+        if: env.PUBLISH == 'true'
+        with:
+          name: packages-wasm
+          path: wasm
+      - name: Create the release
+        if: env.PUBLISH == 'true'
+        run: |
+          cp wasm/dist/css_parser.wasm assets/
+          # the checksums of the addons (ci.yml) and of the WebAssembly module
+          (cd assets && sha256sum css_parser.* > SHA256SUMS)
+          draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft 2> /dev/null || echo missing)
+          if [ "$draft" = false ]; then
+            echo "$TAG is already published: its assets are kept"
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir release --clobber
+            cp release/SHA256SUMS assets/SHA256SUMS
+            exit 0
+          fi
+          if [ "$draft" = true ]; then
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$SHA" --title "$TAG" \
+            --notes "The prebuilt N-API addons of @tbela99/rust-css-parser-napi and @tbela99/rust-css-parser-napi-musl $TAG (downloaded by the install script of the packages), and the WebAssembly module of @tbela99/rust-css-parser-wasm $TAG." \
+            assets/*
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+      - name: Upload the checksums
+        if: env.PUBLISH == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-sums
+          path: assets/SHA256SUMS
 
   npm:
-    needs: [ version, build, build-musl ]
+    needs: [ version, build, release ]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -160,16 +189,19 @@ jobs:
         include:
           - extension: css-parser-napi
             publish: ${{ needs.version.outputs.npm-napi }}
-            artifact: packages
+            artifact: packages-napi
             artifact-path: extensions
+            napi: true
           - extension: css-parser-napi-musl
             publish: ${{ needs.version.outputs.npm-napi-musl }}
-            artifact: packages-musl
-            artifact-path: extensions/css-parser-napi-musl
+            artifact: packages-napi
+            artifact-path: extensions
+            napi: true
           - extension: css-parser-wasm
             publish: ${{ needs.version.outputs.npm-wasm }}
-            artifact: packages
-            artifact-path: extensions
+            artifact: packages-wasm
+            artifact-path: extensions/css-parser-wasm
+            napi: false
     steps:
       - uses: actions/checkout@v7
         if: matrix.publish == 'true'
@@ -186,6 +218,15 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact-path }}
+      - uses: actions/download-artifact@v8
+        if: matrix.publish == 'true' && matrix.napi
+        with:
+          name: release-sums
+          path: release
+      # the checksums of the addons of the GitHub release (dist/addons.json)
+      - name: Checksums of the addons
+        if: matrix.publish == 'true' && matrix.napi
+        run: node scripts/napi-addons.js manifest release/SHA256SUMS
       # the package was built and tested by the previous jobs: its scripts are not run. a version that is already
       # published is skipped
       - name: Publish
@@ -196,7 +237,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   jsr:
-    needs: [ version, build, build-musl ]
+    needs: [ version, build, release ]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -207,16 +248,19 @@ jobs:
         include:
           - extension: css-parser-napi
             publish: ${{ needs.version.outputs.jsr-napi }}
-            artifact: packages
+            artifact: packages-napi
             artifact-path: extensions
+            napi: true
           - extension: css-parser-napi-musl
             publish: ${{ needs.version.outputs.jsr-napi-musl }}
-            artifact: packages-musl
-            artifact-path: extensions/css-parser-napi-musl
+            artifact: packages-napi
+            artifact-path: extensions
+            napi: true
           - extension: css-parser-wasm
             publish: ${{ needs.version.outputs.jsr-wasm }}
-            artifact: packages
-            artifact-path: extensions
+            artifact: packages-wasm
+            artifact-path: extensions/css-parser-wasm
+            napi: false
     steps:
       - uses: actions/checkout@v7
         if: matrix.publish == 'true'
@@ -232,6 +276,15 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact-path }}
+      - uses: actions/download-artifact@v8
+        if: matrix.publish == 'true' && matrix.napi
+        with:
+          name: release-sums
+          path: release
+      # the checksums of the addons of the GitHub release (dist/addons.json)
+      - name: Checksums of the addons
+        if: matrix.publish == 'true' && matrix.napi
+        run: node scripts/napi-addons.js manifest release/SHA256SUMS
       # a version that is already published is skipped
       - name: Publish
         if: matrix.publish == 'true'

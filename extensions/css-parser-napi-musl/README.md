@@ -11,26 +11,27 @@ npm install @tbela99/rust-css-parser-napi-musl
 npx jsr add @tbela99/rust-css-parser-napi-musl
 ```
 
-The addon is built on install from the Rust sources of the package, linked dynamically to the musl libc of the
-system: it requires the Rust toolchain (cargo) and a C linker. On Alpine Linux:
+The prebuilt addon of the platform, linked dynamically to the musl libc of the system, is downloaded on install from
+the [GitHub release](https://github.com/tbela99/rust-css-parser/releases) of the version, and verified with the
+checksums of the package: x64 and arm64.
 
-```shell
-apk add build-base rust cargo
-# or the toolchain of rustup (https://rustup.rs), with build-base
-```
+When the install script did not run (JSR, npm versions that block install scripts), the addon is downloaded the first
+time the package is imported. Environment:
 
-The build takes about a minute. npm versions that block install scripts need an approval first:
+- `CSS_PARSER_NAPI_BINARY_PATH`: the path of an addon to use instead of the download
+- `CSS_PARSER_NAPI_MIRROR`: the URL, or the directory, of the addons (`css_parser.linux-<arch>-musl.node`) instead of
+  the GitHub release
+- `CSS_PARSER_NAPI_SKIP_DOWNLOAD=1`: never download
+- `CSS_PARSER_NAPI_BUILD_FROM_SOURCE=1`: build the addon from the Rust sources of the package instead of downloading it
 
-```shell
-npm install-scripts approve @tbela99/rust-css-parser-napi-musl
-npm rebuild @tbela99/rust-css-parser-napi-musl
-```
+To build the addon from the Rust sources of the package instead (`rust/`), with the
+[Rust toolchain](https://rustup.rs): `node install.js --build` in the package directory, or
+`CSS_PARSER_NAPI_BUILD_FROM_SOURCE=1` when the package is installed. The install script also builds it when the
+platform has no prebuilt addon and cargo is installed.
+On Alpine Linux, the build needs a C linker as well: `apk add build-base`.
 
-JSR does not run install scripts: after `npx jsr add`, build the addon with
-`node node_modules/@tbela99/rust-css-parser-napi-musl/install.js`.
-
-The addon can also be built by hand: `node install.js` in the package directory. Without a Rust toolchain, use
-[@tbela99/rust-css-parser-wasm](https://www.npmjs.com/package/@tbela99/rust-css-parser-wasm).
+The addon can also be downloaded by hand: `node install.js` in the package directory. Without network access to
+GitHub, or a Rust toolchain, use [@tbela99/rust-css-parser-wasm](https://www.npmjs.com/package/@tbela99/rust-css-parser-wasm).
 
 ```js
 import { transform, ColorType } from "@tbela99/rust-css-parser-napi-musl";

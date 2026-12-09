@@ -633,7 +633,7 @@ fn register_property(arena: &AstArena, property: &RegisteredProperty) -> u32 {
         None,
     );
     let css = format!("syntax:{};inherits:true;initial-value:{}", serde_json::to_string(&property.syntax).unwrap(), property.initial_value);
-    let (_, nodes) = parse_declarations(&css, Some(arena.rc()));
+    let (_, nodes) = parse_declarations(Some(arena.rc()), &css);
     arena.append_child_list(node, &nodes);
     node
 }

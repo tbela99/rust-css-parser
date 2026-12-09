@@ -875,8 +875,9 @@ pub mod Features {
     pub const COMPUTE_SHORTHAND: u32 = 64;
     pub const COMPUTE_TRANSFORM: u32 = 128;
     pub const INLINE_CSS_VARIABLES: u32 = 256;
-    pub const DEFAULT: u32 = 224;
-    pub const ALL: u32 = 511;
+    pub const OPTIMIZE_SELECTORS: u32 = 512;
+    pub const DEFAULT: u32 = 736;
+    pub const ALL: u32 = 1023;
 
     /// member name of a value (first declared member), like `Features[value]` in TypeScript
     pub fn name(value: u32) -> Option<&'static str> {
@@ -891,8 +892,9 @@ pub mod Features {
             64 => Some("COMPUTE_SHORTHAND"),
             128 => Some("COMPUTE_TRANSFORM"),
             256 => Some("INLINE_CSS_VARIABLES"),
-            224 => Some("DEFAULT"),
-            511 => Some("ALL"),
+            512 => Some("OPTIMIZE_SELECTORS"),
+            736 => Some("DEFAULT"),
+            1023 => Some("ALL"),
             _ => Option::None,
         }
     }
@@ -910,8 +912,9 @@ pub mod Features {
             "COMPUTE_SHORTHAND" => Some(64),
             "COMPUTE_TRANSFORM" => Some(128),
             "INLINE_CSS_VARIABLES" => Some(256),
-            "DEFAULT" => Some(224),
-            "ALL" => Some(511),
+            "OPTIMIZE_SELECTORS" => Some(512),
+            "DEFAULT" => Some(736),
+            "ALL" => Some(1023),
             _ => Option::None,
         }
     }

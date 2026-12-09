@@ -1,69 +1,95 @@
 ---
 title: Architecture
+description: "How the Rust CSS parser works: the parse, transform and render steps, and the Rust modules that implement each step."
 group: Documents
 category: Guides
 ---
 
 # CSS parser architecture
 
+The library works in two steps: it **parses** the CSS into a tree (the AST), then **renders** the tree back into CSS.
+`transform()` runs both steps, `parse()` and `render()` run each step on its own.
+
 ```mermaid
-flowchart TD
-    %% --- Transform ---
-    Input(["CSS input"])
+flowchart TB
+    Input(["CSS"]) --> Parse["Parse"]
 
+    subgraph Transform["Transform the tree"]
+        direction TB
+        Mixins["Mixins"] --> Nesting["Nesting"]
+        Nesting --> Visitors["Plugins"]
+        Visitors --> Minify["Minify"]
+        Minify --> Hdr["HDR colors"]
+        Hdr --> Modules["CSS modules"]
+    end
 
-    %% The Grouped Container
-    subgraph Group10["Transform step"]
-
-        transform["transform()/transformSync()"]
-
-
-        %% The Grouped Container
-        subgraph Group1 ["Parse step"]
-
-            %% --- Parse step ---
-            parse["parse()/parseSync()"]
-            tokenize(["tokenize()"])
-            parseNode(["parse and validate token stream"])
-            visitors(["visitors"])
-            minify(["minify AST"])
-            cssModules(["generate CSS module"])
-            parseResult["Parse result"]
-        end
-
-        %% The Grouped Container
-        subgraph Group2 ["Render step"]
-
-            %% --- Render step ---
-            renderAst(["Render AST"])
-            sourcemap([Sourcemap generation])
-
-        end
-
-        %% --- Result step ---
-        transformResult["Transform result"]
-    end 
-
-    %% --- Routing step ---
-    Input --> transform
-    transform --> parse
-    parse --> tokenize
-    tokenize --> parseNode
-    parseNode -- "Visitors set?"  --> visitors
-    visitors -- "Minify AST?"  --> minify
-    minify -- "CSS module?"  --> cssModules
-    visitors -- "CSS module?"  --> cssModules
-    cssModules --> parseResult
-    parseNode -- "CSS module?" --> cssModules
-    parseNode -- "Minify AST?"  --> minify
-    parseNode --> parseResult
-    visitors --> parseResult
-    minify --> parseResult
-    parseResult --> renderAst
-    renderAst -- "Sourcemap?" --> sourcemap
-    renderAst --> transformResult
-    sourcemap --> transformResult
+    Parse --> Transform
+    Transform --> Render["Render"]
+    Render --> Output(["CSS"])
+    Render --> SourceMap(["Source map"])
 ```
+
+## Parse
+
+The input can be a string, an `ArrayBuffer` (or a `Uint8Array`) or a `ReadableStream` (see
+[Usage](./usage.md#parsing-from-a-readable-stream)). A stream is parsed while it is read: the parser waits for the next chunk when the
+tokenizer reaches the end of the CSS received so far.
+
+The tokenizer reads the bytes of an ASCII or UTF-8 input, without copy or decoding: the positions of the tokens are
+byte offsets, the locations of the nodes, the columns of the errors and of the source maps, and `stats.bytesIn` are
+converted to UTF-16 offsets (the offsets in a JavaScript string). The input that is not valid UTF-8, that contains
+U+2028, U+2029 or U+212A, or that is mostly not ASCII, and the streams, are decoded to UTF-16 code units.
+
+The parser reads the CSS and builds a tree of rules, at-rules and declarations. It is fault-tolerant, like a browser:
+it always produces a tree. What is invalid is dropped and reported in `errors`, the rest is kept.
+
+With `resolveImport`, the stylesheets of the `@import` rules are loaded and included in the tree.
+
+## Transform the tree
+
+Once the tree is built, these steps run in this order. Most of them are enabled by a flag of the `features` option.
+When `features` is not set, it is `Features.DEFAULT`:
+`COMPUTE_CALC_EXPRESSION | COMPUTE_SHORTHAND | COMPUTE_TRANSFORM | OPTIMIZE_SELECTORS`.
+
+1. **Mixins** (`Features.MIXINS`): `@apply` and the custom functions are replaced by their result (see
+   [Mixins](./mixins.md) and [Custom Functions](./custom-functions.md)). Mixins are one of the seven features of the
+   minifier (see step 4), but they are evaluated once, before the nesting rules are expanded: the body of a mixin is
+   nested in the rule it is applied to.
+2. **Nesting** (`Features.EXPAND_NESTING_RULES`): the nested rules are turned into flat rules. The `module` option
+   turns this flag on.
+3. **Plugins** (`visitor`): your [plugins](./plugins.md) read and change the tree
+4. **Minification** (`minify`, on by default): the rules, the declarations and the values are made shorter, and the
+   selectors are optimized (`Features.OPTIMIZE_SELECTORS`, on by default), see [Minification](./minification.md). The minifier has seven features. Mixins already ran at step 1, so it runs the
+   six others on each node, in this order:
+    - **Prefix removal** (`Features.REMOVE_PREFIXES`): the vendor prefixes are removed (see
+      [Prefix Removal](./prefix-removal.md))
+    - **`if()`** (`Features.IF_SYNTAX`): the `if()` functions are replaced by the value they select
+    - **CSS variables** (`Features.INLINE_CSS_VARIABLES`): the variables are replaced by their value
+    - **`calc()`** (`Features.COMPUTE_CALC_EXPRESSION`, on by default): the math functions are computed
+    - **Transforms** (`Features.COMPUTE_TRANSFORM`, on by default): the transform functions are made shorter
+    - **Shorthands** (`Features.COMPUTE_SHORTHAND`, on by default): the longhand properties are merged into
+      shorthands
+5. **HDR colors** (`Features.HDR_COLORS`): a fallback is added for the declarations that use HDR colors (see
+   [Colors](./colors.md))
+6. **CSS modules** (`module`): the class names are made unique (see [CSS Modules](./css-module.md))
+
+`minify: true` (the default) runs the four default flags. With `minify: false`, the features that run inside the
+minifier are skipped, even when their flag is set. Mixins, nesting and HDR colors run either way. When you call
+the minifier on a tree yourself, it runs each of the seven features whose flag is set, mixins included.
+
+To add a flag to the defaults, use `features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES`. To remove one, use
+`features: Features.DEFAULT & ~Features.COMPUTE_SHORTHAND`. `Features.ALL` turns every flag on.
+
+## Render
+
+The renderer turns the tree back into CSS, minified or readable (`beautify`), with a
+[source map](./sourcemap.md) if you ask for one.
+
+## The tree
+
+The tree is stored in an [arena](./arena.md): a compact structure where each node is a number. This keeps the parser
+fast and the memory usage low. You can still work with the nodes as plain objects when it is more convenient.
+
 ## Rust modules
 
 | Step | Rust |
@@ -71,11 +97,13 @@ flowchart TD
 | `parse()` / `parseSync()` | `parser::parse::do_parse()` / `do_parse_sync()` |
 | `tokenize()` | `parser::tokenize::Tokenizer` |
 | parse and validate the token stream | `parser::parse`, `validation` |
+| mixins | `ast::features::mixin` (`EvaluateMixinFeature`), `ast::mixins` |
+| nesting | `ast::arena::AstArena::expand()` |
 | visitors | `parser::parse_main::apply_visitors()`, called through the `host` |
 | minify AST | `ast::minify::minify()` and `ast::features` |
+| HDR colors | `parser::lowering::lower_hdr_colors()` |
 | CSS module | `parser::parse_main` (`generate_scoped_name()`) |
 | render AST, source map | `printer::render::do_render()`, `printer::sourcemap` |
 
 ------
-[← Usage](./usage.md) | [Validation →](./validation.md) 
-
+[← Usage](./usage.md) | [Validation →](./validation.md)

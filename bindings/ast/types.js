@@ -456,8 +456,9 @@ export const Features = Object.freeze({
     "COMPUTE_SHORTHAND": 64,
     "COMPUTE_TRANSFORM": 128,
     "INLINE_CSS_VARIABLES": 256,
-    "DEFAULT": 224,
-    "ALL": 511,
+    "OPTIMIZE_SELECTORS": 512,
+    "DEFAULT": 736,
+    "ALL": 1023,
     "0": "NONE",
     "1": "EXPAND_NESTING_RULES",
     "2": "IF_SYNTAX",
@@ -468,8 +469,9 @@ export const Features = Object.freeze({
     "64": "COMPUTE_SHORTHAND",
     "128": "COMPUTE_TRANSFORM",
     "256": "INLINE_CSS_VARIABLES",
-    "224": "DEFAULT",
-    "511": "ALL",
+    "512": "OPTIMIZE_SELECTORS",
+    "736": "DEFAULT",
+    "1023": "ALL",
 });
 
 export const MergeRulesEnum = Object.freeze({

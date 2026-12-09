@@ -1,5 +1,6 @@
 ---
 title: Getting started
+description: "Install the CSS parser from NPM, JSR, crates.io or the sources, and use it from Node.js, Bun, Deno or the browser."
 group: Documents
 category: Guides
 ---
@@ -30,8 +31,8 @@ A non-exhaustive list of features is provided below:
 * **Fault-tolerant parsing** that follows the CSS Syntax Module Level 3 specification and always yields a complete parse tree.
 * **Typed tokens and AST** — parsed CSS is exposed as strongly typed tokens and nodes for safer plugin and transform logic.
 * **High-performance minification** with safe optimizations and no unsafe transforms.
-* **Advanced color processing** with support for modern color spaces and functions, including `color()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color-mix()`, `light-dark()`, system colors, and relative colors.
-* **HDR colors** — `jzazbz()`, `jzczhz()`, `ictcp()` and the `rec2100-pq`, `rec2100-hlg`, `rec2100-linear` color spaces of CSS Color HDR 1 are validated and converted to `xyz-d65` without losing information, see [Syntax Lowering](./syntax-lowering.md#hdr-colors).
+* **Advanced color processing** with support for modern color spaces and functions, including `color()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color-mix()`, `light-dark()`, system colors, and relative colors, see [Colors](./colors.md).
+* **HDR colors** — `jzazbz()`, `jzczhz()`, `ictcp()` and the `rec2100-pq`, `rec2100-hlg`, `rec2100-linear` color spaces of CSS Color HDR 1 are validated and converted to `xyz-d65` without losing information, see [Colors](./colors.md#hdr-colors).
 * **Color conversion engine** capable of transforming colors between all supported formats.
 * **Automatic CSS nesting generation** from compatible selectors.
 * **Nested CSS transpilation** to legacy-compatible syntax.
@@ -63,14 +64,15 @@ $ npm install @tbela99/rust-css-parser-napi
 $ npm install @tbela99/rust-css-parser-napi-musl
 ```
 
-`@tbela99/rust-css-parser-napi` and `@tbela99/rust-css-parser-napi-musl` build their addon when they are installed:
-they require the [Rust toolchain](https://rustup.rs) (`cargo`), and a C linker for the musl package
-(`apk add build-base`). npm versions that block install scripts need an approval first:
+`@tbela99/rust-css-parser-napi` and `@tbela99/rust-css-parser-napi-musl` download the prebuilt addon of the platform
+when they are installed, from the [GitHub release](https://github.com/tbela99/rust-css-parser/releases) of the
+version (verified with the checksums of the package): Linux (glibc 2.28 or later, or musl libc), macOS (11 or later)
+and Windows, x64 and arm64. When the install script did not run (JSR, npm versions that block install scripts), the
+addon is downloaded the first time the package is imported.
 
-```shell
-$ npm install-scripts approve @tbela99/rust-css-parser-napi
-$ npm rebuild @tbela99/rust-css-parser-napi
-```
+No Rust toolchain is needed, but the addon can still be built from the Rust sources of the package (`rust/`), with
+the [Rust toolchain](https://rustup.rs): `node install.js --build` in the package directory, or
+`CSS_PARSER_NAPI_BUILD_FROM_SOURCE=1` on install.
 
 ### From JSR
 
@@ -80,8 +82,7 @@ $ npx jsr add @tbela99/rust-css-parser-wasm
 $ npx jsr add @tbela99/rust-css-parser-napi
 ```
 
-JSR does not run install scripts: after installing `@tbela99/rust-css-parser-napi`, build the addon with
-`node node_modules/@tbela99/rust-css-parser-napi/install.js`. With npm 12 or later, `npx jsr add` needs
+With npm 12 or later, `npx jsr add` needs
 `npm_config_allow_remote=all` (npm refuses the JSR tarballs, served from another host, by default).
 
 From Deno, the WebAssembly module is fetched from jsr.io when the package is imported: allow it with

@@ -18,6 +18,7 @@
     "exclude": [
       "!dist",
       "!rust",
+      "!install.js",
       "!LICENSE.md",
       "dist/css_parser.node",
       "rust/target"

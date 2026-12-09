@@ -2027,7 +2027,7 @@ pub struct AstArena {
     /// length of the css parsed into a stylesheet, by stylesheet id
     pub input_lengths: RefCell<HashMap<u32, u32>>,
     /// the shared handle of the arena when it is created by [`AstArena::shared`]: the functions that receive a
-    /// reference can parse into the arena (`parseDeclarations(css, arena)`)
+    /// reference can parse into the arena (`parseDeclarations(arena, css)`)
     this: RefCell<std::rc::Weak<AstArena>>,
 }
 

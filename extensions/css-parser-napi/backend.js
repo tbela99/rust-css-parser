@@ -12,17 +12,25 @@ export const backendName = "napi";
  */
 export async function createBackend() {
     const { createRequire } = await import("node:module");
+    const { existsSync } = await import("node:fs");
+    const addon = new URL("./css_parser.node", import.meta.url);
     let native;
 
     try {
+        // the prebuilt addon of the platform is downloaded by the install script of the package (install.js). JSR
+        // and the npm versions that block install scripts do not run it: it is downloaded on first use
+        if (!existsSync(addon) && !process.env.CSS_PARSER_NAPI_SKIP_DOWNLOAD) {
+            const { installAddon } = await import("../install.js");
+            await installAddon({ lazy: true });
+        }
+
         native = createRequire(import.meta.url)("./css_parser.node");
     } catch (error) {
-        // the addon is built on install (install.js)
         throw new Error(
-            "@tbela99/rust-css-parser-napi: the N-API addon (css_parser.node) could not be loaded. It is built by the " +
-                "install script of the package, which requires the Rust toolchain (https://rustup.rs). If npm blocked " +
-                "the script: `npm install-scripts approve @tbela99/rust-css-parser-napi` then " +
-                "`npm rebuild @tbela99/rust-css-parser-napi`; or run `node install.js` in the package directory",
+            "@tbela99/rust-css-parser-napi: the N-API addon (css_parser.node) could not be loaded: " +
+                error.message +
+                ". It is downloaded from the GitHub release of the version: run `node install.js` in the package directory, " +
+                "build it from the sources (`node install.js --build`), or set CSS_PARSER_NAPI_BINARY_PATH to an addon. Or use @tbela99/rust-css-parser-wasm",
             { cause: error },
         );
     }

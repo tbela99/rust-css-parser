@@ -1,5 +1,6 @@
 ---
 title: Arena Memory
+description: "Arena memory in the CSS parser: what the arena stores, string interning, capacity and growth, compaction, and disposing arenas."
 group: Documents
 category: Guides
 ---
@@ -192,10 +193,10 @@ report the same values:
 
 | step                                         | `getCapacity()` | `getLastId()` | `getStringCount()` | columns |
 |----------------------------------------------|----------------:|--------------:|-------------------:|--------:|
-| after `transformSync()`                      |         596,129 |       291,782 |             35,874 | 35.2 MB |
-| after 10 more `render()`                     |         596,129 |       293,782 |             35,874 | 35.2 MB |
-| after a `render()` with `Features.EXPAND_NESTING_RULES` |         596,129 |       524,665 |             36,868 | 35.2 MB |
-| after `arena.compact()`                      |         225,625 |       218,787 |             27,556 | 13.3 MB |
+| after `transformSync()`                          |         595,169 |       288,750 |             35,873 | 35.2 MB |
+| after 10 more `render()`                     |         595,169 |       288,750 |             35,873 | 35.2 MB |
+| after a `render()` with `Features.EXPAND_NESTING_RULES` |         595,169 |       519,355 |             36,866 | 35.2 MB |
+| after `arena.compact()`                      |         225,552 |       218,717 |             27,555 | 13.3 MB |
 
 ### Caches and compaction
 

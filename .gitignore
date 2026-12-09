@@ -1,20 +1,20 @@
 /target/
 /extensions/*/dist/
 /node_modules/
-/.legacy/
 /scripts/target/
 /PORTING
 /SYNTAX-CHANGELOG.md
 /package-lock.json
 /Cargo.lock
 /bun.lock
-/.legacy
 /.idea
 /target
 /node_modules
 /extensions/*/LICENSE.md
-# the N-API addon is built on the client machine (extensions/css-parser-napi*/install.js)
+# the N-API addons: built by build-bindings.sh, the prebuilt addons are attached to the GitHub release by the CI
 *.node
+# the install script of css-parser-napi, copied by build-bindings.sh
+/extensions/css-parser-napi-musl/install.js
 # the rust sources of the N-API packages, staged by build-bindings.sh
 /extensions/css-parser-napi/rust/
 /extensions/css-parser-napi-musl/rust/

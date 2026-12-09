@@ -12,7 +12,7 @@ use super::mixins::utils::move_result;
 use super::strings::StringFlag;
 use super::types::{EnumAstNodeStatus, EnumToken};
 use super::walk::{ValueWalker, WalkerValueOptions};
-use crate::ast::types::MergeRulesEnum;
+use crate::ast::types::{Features, MergeRulesEnum};
 use crate::options::ParserOptions;
 use crate::parser::parse::parse_string;
 use crate::parser::utils::eq::eq_token;
@@ -387,7 +387,11 @@ fn reducible_selector(arena: &AstArena, node: u32, optimized: &Rc<RefCell<Optimi
 /// the same name and prelude (not `@font-face`) and, depending on `mergeRules`, the rules that share declarations are
 /// merged. of the `@keyframes` that have the same name, the last one is kept. the other minifications are not applied
 pub fn merge_rules(arena: &AstArena, ast: u32, options: &ParserOptions) -> u32 {
-    let options = ParserOptions { nesting_rules: Some(false), optimize_selectors: Some(false), ..options.clone() };
+    let options = ParserOptions {
+        nesting_rules: Some(false),
+        features: Some(options.features.unwrap_or(Features::DEFAULT) & !Features::OPTIMIZE_SELECTORS),
+        ..options.clone()
+    };
     let mut context = MinifyContext { merge_only: true, ..Default::default() };
     do_minify(arena, ast, &options, true, None, false, &mut context)
 }
@@ -596,8 +600,8 @@ fn do_minify(
             continue;
         } else if node_type == EnumToken::RuleNodeType {
             // a single selector that does not end with a combinator is not reduced (see is_simple_selector())
-            // the nesting reads the reduced selectors: optimizeSelectors only applies without it
-            if (options.optimize_selectors != Some(false) || options.nesting_rules == Some(true)) && !is_simple_selector(arena, arena.name.get(n)) {
+            // the nesting reads the reduced selectors: OPTIMIZE_SELECTORS only applies without it
+            if (options.has_feature(Features::OPTIMIZE_SELECTORS) || options.nesting_rules == Some(true)) && !is_simple_selector(arena, arena.name.get(n)) {
                 reduce_rule_selector(arena, n);
             }
             let mut wrapper: Option<u32> = None;
@@ -1633,7 +1637,7 @@ fn diff(arena: &AstArena, n1: u32, n2: u32, options: &ParserOptions, context: &m
     // the raw and optimized selectors are not copied by cloneNode()
     arena.raw.borrow_mut().remove(&result);
     arena.optimized.borrow_mut().remove(&result);
-    let optimized = if options.optimize_selectors == Some(false) {
+    let optimized = if !options.has_feature(Features::OPTIMIZE_SELECTORS) {
         None
     } else {
         optimize_selector(&split_rule(&arena.resolve_string(arena.name.get(result))))

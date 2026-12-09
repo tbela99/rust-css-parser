@@ -1003,7 +1003,7 @@ pub fn parse_at_rule(
 }
 
 /// parse a string as declaration nodes (detached). a new arena is created when none is given
-pub fn parse_declarations(declaration: &str, arena: Option<Rc<AstArena>>) -> (Rc<AstArena>, Vec<u32>) {
+pub fn parse_declarations(arena: Option<Rc<AstArena>>, declaration: &str) -> (Rc<AstArena>, Vec<u32>) {
     let stream = format!(".x{{{}}}", declaration);
     let source = SourceFile::new(Rc::from(""), Vec::new(), Some(Rc::from("")));
     let sources = crate::options::SourcesMap::default();

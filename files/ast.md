@@ -1,5 +1,6 @@
 ---
 title: Ast Manipulation
+description: "Work with the CSS parser AST: the arena memory layout, node types, reading, writing and creating nodes, tree operations and object views."
 group: Documents
 category: Guides
 ---
@@ -227,8 +228,10 @@ self.onmessage = (event) => {
 };
 ```
 
-The column buffers are listed in the order of `arenaColumns` (`dataTypes`, `parents`, `nextSibling`, `previousSibling`,
-`firstToken`, `lastToken`, `firstChild`, `lastChild`, `name`, `stringValue`, `numericValue`, `unit`, `flags`, `colorType`, `spans`).
+The columns (`arenaColumns`) are typed array views of one buffer: `transferables` holds that buffer (62 bytes per node).
+`fromTransferableArenaObjects()` also accepts one buffer per column, in the order of `arenaColumns` (`dataTypes`,
+`parents`, `nextSibling`, `previousSibling`, `firstToken`, `lastToken`, `firstChild`, `lastChild`, `name`, `stringValue`,
+`numericValue`, `unit`, `flags`, `colorType`, `spans`): they are copied into one buffer.
 The same methods exist on the base `Arena` class.
 
 ### Object views
@@ -280,7 +283,7 @@ Tokens are ids allocated in the arena. The token type is `arena.getType(t)`, its
 color name, ...) is `arena.str(t)`, its numeric value `arena.getNumericValue(t)` and its unit `arena.getUnit(t)`.
 
 ```ts
-import {EnumToken, parse, renderToken, TokenField} from '@tbela99/rust-css-parser-napi';
+import {EnumToken, parse, renderValue, TokenField} from '@tbela99/rust-css-parser-napi';
 
 const result = await parse('.foo { width: calc(1px + 2px) }', {minify: false});
 const arena = result.arena;
@@ -298,7 +301,7 @@ console.debug(arena.getNumericValue(expression) == EnumToken.Add); // true: the 
 console.debug(arena.getNumericValue(arena.field(expression, TokenField.L))); // 1
 console.debug(arena.getUnit(arena.field(expression, TokenField.R))); // 'px'
 
-console.debug(renderToken(arena, calc)); // calc(1px + 2px)
+console.debug(renderValue(arena, calc)); // calc(1px + 2px)
 console.debug(arena.toPlainObject(calc)); // {typ: EnumToken.MathFunctionTokenType, val: 'calc', chi: [{typ: EnumToken.BinaryExpressionTokenType, op: EnumToken.Add, l: {...}, r: {...}}]}
 console.debug(arena.toObject(expression).l.val); // 1
 ```
@@ -355,7 +358,7 @@ const options: ParserOptions = {
             arena.setSelector(node, '.foo,.bar,.fubar');
 
             // parse the declarations in the same arena
-            arena.appendChildren(node, ...parseDeclarations('width: 3px', arena).nodes);
+            arena.appendChildren(node, ...parseDeclarations(arena, 'width: 3px').nodes);
             return node;
         }
     }
@@ -738,7 +741,7 @@ Find the value token of a node (or a token and its descendants) that matches the
 
 ```ts
 // find the '30px' token of the width declaration
-import {EnumToken, renderToken, transform} from "@tbela99/rust-css-parser-napi";
+import {EnumToken, renderValue, transform} from "@tbela99/rust-css-parser-napi";
 import type {AstArena, Token} from "@tbela99/rust-css-parser-napi";
 
 const css = `
@@ -759,7 +762,7 @@ const valueMatcher = (arena: AstArena, value: Token) =>
 const declaration = arena.getChildAt(arena.getFirstChild(result.ast), 1);
 const token = arena.findValue(declaration, valueMatcher);
 
-console.log(renderToken(arena, token), arena.getValueParent(token)); // 30px, the parent token id
+console.log(renderValue(arena, token), arena.getValueParent(token)); // 30px, the parent token id
 ```
 
 ### arena.expand()

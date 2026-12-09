@@ -1,5 +1,6 @@
 ---
 title: Bindings
+description: "The N-API and WebAssembly bindings of the Rust CSS parser: how to build them, run the tests and the coverage, and how they work."
 group: Documents
 category: Guides
 ---

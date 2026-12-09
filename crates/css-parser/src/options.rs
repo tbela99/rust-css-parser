@@ -103,7 +103,7 @@ pub struct ParserOptions {
     pub keep_mixins: Option<bool>,
     pub remove_empty: Option<bool>,
     pub remove_prefix: Option<bool>,
-    /// optimize the selectors (reduce, factor with `:is()`): `None` is `true`
+    /// deprecated: `Features::OPTIMIZE_SELECTORS`, see `resolve_features()`
     pub optimize_selectors: Option<bool>,
     /// `mergeRules?: boolean | MergeRulesEnum`: a `MergeRulesEnum` value (`true` is `All`, `false` is `None`). `None`
     /// (unset): `All` when the ast is minified, no merge otherwise

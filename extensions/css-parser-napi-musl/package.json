@@ -13,7 +13,7 @@
     "README.md",
     "LICENSE.md"
   ],
-  "description": "CSS parser, validator and minifier for node on musl libc (Alpine Linux): the rust port of @tbela99/css-parser as a native N-API addon",
+  "description": "CSS parser, validator and minifier for node on musl libc (Alpine Linux): the rust port of @tbela99/css-parser as a prebuilt native N-API addon",
   "main": "./dist/node.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -40,7 +40,7 @@
     "install": "node install.js",
     "build": "sh ../../build-bindings.sh napi-musl",
     "test": "cd ../.. && npm run test:napi-musl",
-    "prepublishOnly": "cd ../.. && npm run build:napi-musl && npm run test:napi-musl",
+    "prepublishOnly": "node -e \"require('fs').accessSync('dist/addons.json')\" || (echo 'dist/addons.json is missing: the N-API packages are published by the CI (publish.yml), with the prebuilt addons of the GitHub release' >&2 && exit 1)",
     "prepare": "node ../../scripts/prepare-extension.js napi-musl"
   },
   "author": "Thierry Bela",
@@ -77,5 +77,9 @@
   ],
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "cpu": [
+    "x64",
+    "arm64"
+  ]
 }

@@ -1094,6 +1094,8 @@ declare enum MergeRulesEnum {
  * ```ts
  * import {transform, Features} from '@tbela99/css-parser';
  *
+ * const css = `.a { color: #ff0000; margin: 0px 0px 0px 0px }`;
+ *
  * // the default features and the hdr colors
  * await transform(css, {features: Features.DEFAULT | Features.HDR_COLORS});
  * // every feature but the nested rules, they are kept
@@ -1147,13 +1149,20 @@ declare enum Features {
      */
     INLINE_CSS_VARIABLES = 256,
     /**
-     * the default features: {@link COMPUTE_CALC_EXPRESSION}, {@link COMPUTE_SHORTHAND}, {@link COMPUTE_TRANSFORM}
+     * optimize the selectors: remove the redundant selectors, factor the selectors with `:is()`. set by default. it is
+     * only cleared when {@link ParserOptions.nestingRules} is `false`: the nesting of the rules reads the optimized
+     * selectors
      */
-    DEFAULT = 224,
+    OPTIMIZE_SELECTORS = 512,
+    /**
+     * the default features: {@link COMPUTE_CALC_EXPRESSION}, {@link COMPUTE_SHORTHAND}, {@link COMPUTE_TRANSFORM},
+     * {@link OPTIMIZE_SELECTORS}
+     */
+    DEFAULT = 736,
     /**
      * every feature
      */
-    ALL = 511
+    ALL = 1023
 }
 
 /**
@@ -1587,7 +1596,7 @@ declare const enum StringDerived {
     KnownUnit = 5
 }
 /**
- * structured-cloneable copy of a string table, see {@link StringTable.export}
+ * structured-cloneable copy of a string table, see `StringTable.export()`
  */
 interface StringTableData {
     /**
@@ -2037,7 +2046,8 @@ interface ArenaProperties {
     inputLengths?: Array<number | undefined>;
 }
 /**
- * Column buffers of an arena, in the order of {@link arenaColumns}. See {@link Arena.toTransferableArenaObject}
+ * Column buffers of an arena: the buffer the columns are views of. {@link Arena.fromTransferableArenaObjects} also
+ * accepts one buffer per column, in the order of {@link arenaColumns}. See {@link Arena.toTransferableArenaObject}
  */
 type ArenaTransferables = ArrayBuffer[];
 /**
@@ -2055,9 +2065,13 @@ declare const arenaColumns: readonly ["dataTypes", "parents", "nextSibling", "pr
 declare class Arena {
     #private;
     /**
-     * interned strings: ranges of the sources, of the canonical text, of the pool, or strings. see {@link StringTable}
+     * interned strings: ranges of the sources, of the canonical text, of the pool, or strings. see `StringTable`
      */
     protected stringTable: StringTable;
+    /**
+     * identity of the node ids, see {@link nodeEpoch}
+     */
+    private nodeIdentity;
     /**
      * root node
      */
@@ -2156,6 +2170,11 @@ declare class Arena {
      * @param size initial number of nodes the columns can hold. the columns grow when they are full
      */
     constructor(size?: number);
+    /**
+     * use the columns of another buffer
+     * @param columns
+     */
+    private setColumns;
     /**
      * true when the column buffers have been transferred to another thread: the arena can no longer be used
      */
@@ -2353,6 +2372,11 @@ declare class Arena {
      * {@link compactStrings}). the caches keyed by string ids use it as a key
      */
     get stringEpoch(): object;
+    /**
+     * identity of the node ids: a new object when the nodes are renumbered ({@link compact}, an import of exported
+     * columns). the caches that hold node ids (detached template tokens) use it as a key
+     */
+    get nodeEpoch(): object;
     /**
      * Type of a node or a token, see {@link EnumToken}
      *
@@ -2726,6 +2750,9 @@ declare class Arena {
      *
      * ```ts
      * import {EnumToken, transform, WalkerOptionEnum} from '@tbela99/css-parser';
+     * import type {AstArena} from '@tbela99/css-parser';
+     *
+     * const css = `html { margin: 0 } .a { color: red }`;
      *
      * const result = await transform(css);
      * const arena = result.arena;
@@ -2775,7 +2802,7 @@ declare class Arena {
      * // walk the value tokens of the declaration in reverse order
      * for (const value of arena.walkValues(declaration, null, true)) {
      *
-     *     console.error([EnumToken[arena.getType(value)], arena.getValue(value)]);
+     *     console.log([EnumToken[arena.getType(value)], arena.getValue(value)]);
      * }
      * ```
      *
@@ -2810,6 +2837,8 @@ declare class Arena {
      * ```ts
      * // find the first declaration which name is 'aspect-ratio'
      * import { EnumToken, transform } from "@tbela99/css-parser";
+     *
+     * const css = `.a { aspect-ratio: 1; width: 30px }`;
      *
      * const result = await transform(css);
      * const arena = result.arena;
@@ -2847,9 +2876,13 @@ declare class Arena {
      * // find the first node which contains the length token '30px'
      * import { EnumToken, transform } from "@tbela99/css-parser";
      *
+     * const css = `.a { aspect-ratio: 1; width: 30px }`;
+     *
      * const result = await transform(css);
      * const {node, value} = result.arena.findByValue(result.ast, (arena, value) =>
      *     arena.getType(value) == EnumToken.LengthTokenType && arena.getNumericValue(value) == 30 && arena.getUnit(value) == 'px') ?? {};
+     *
+     * console.log(node, value); // the node id and the token id, or undefined
      * ```
      *
      * @param node node id
@@ -3087,7 +3120,7 @@ declare class Arena {
      */
     protected exportProperties(): ArenaProperties;
     /**
-     * column buffers, in the order of {@link arenaColumns}. the `spans` buffer is shared with the `spans32` view
+     * the buffer of the columns: the columns are views of one buffer, see `createColumns()`
      */
     protected exportTransferables(): ArenaTransferables;
     /**
@@ -6273,7 +6306,6 @@ export declare interface VisitorSyncNodeMap extends VisitorSyncTokenMap {
      * Example: change media at-rule prelude
      *
      * ```ts
-     *
      * import {transform, AstArena, AstAtRule, ParserOptions} from "@tbela99/css-parser";
      *
      * const options: ParserOptions = {
@@ -6316,8 +6348,7 @@ export declare interface VisitorSyncNodeMap extends VisitorSyncTokenMap {
      *  Example: add 'width: 3px' everytime a declaration with the name 'height' is found
      *
      * ```ts
-     *
-     * import {transform, AstArena, AstDeclaration, EnumToken, LengthToken, ParserOptions} from "@tbela99/css-parser";
+     * import {transform, AstArena, AstDeclaration, EnumToken, ParserOptions} from "@tbela99/css-parser";
      *
      * const options: ParserOptions = {
      *
@@ -6329,16 +6360,11 @@ export declare interface VisitorSyncNodeMap extends VisitorSyncTokenMap {
      *             // called only for height declaration
      *             height: (arena: AstArena, node: AstDeclaration): AstDeclaration[] => {
      *
-     *
      *                 return [
      *                     node,
      *                     // new nodes are allocated in the arena
      *                     arena.createDeclaration(EnumToken.DeclarationNodeType, 'width', [
-     *                         <LengthToken>{
-     *                             typ: EnumToken.LengthTokenType,
-     *                             val: 3,
-     *                             unit: 'px'
-     *                         }
+     *                         arena.createToken(EnumToken.LengthTokenType, 3, 'px')
      *                     ], null, null)
      *                 ];
      *             }
@@ -6356,7 +6382,7 @@ export declare interface VisitorSyncNodeMap extends VisitorSyncTokenMap {
      * }
      * `;
      *
-     * console.debug(await transform(css, options));
+     * console.debug((await transform(css, options)).code);
      *
      * // .foo{height:calc(40px/3);width:3px}.selector{color:#0880b0}
      * ```
@@ -6417,7 +6443,6 @@ export declare interface VisitorSyncNodeMap extends VisitorSyncTokenMap {
      *  Example: add 'width: 3px' to every rule with the selector '.foo'
      *
      * ```ts
-     *
      * import {transform, parseDeclarations, AstArena, AstRule, ParserOptions} from "@tbela99/css-parser";
      *
      * const options: ParserOptions = {
@@ -6430,7 +6455,7 @@ export declare interface VisitorSyncNodeMap extends VisitorSyncTokenMap {
      *             if (arena.getSelector(node) == '.foo') {
      *
      *                 // the declarations are parsed in the same arena
-     *                 arena.appendChildren(node, ...parseDeclarations('width: 3px', arena).nodes);
+     *                 arena.appendChildren(node, ...parseDeclarations(arena, 'width: 3px').nodes);
      *                 return node;
      *             }
      *
@@ -6447,7 +6472,7 @@ export declare interface VisitorSyncNodeMap extends VisitorSyncTokenMap {
      * }
      * `;
      *
-     * console.debug(await transform(css, options));
+     * console.debug((await transform(css, options)).code);
      *
      * // .foo{width:3px;.foo{width:3px}}
      * ```
@@ -7232,7 +7257,6 @@ export declare interface VisitorNodeMap extends VisitorTokenMap {
      * Example: change media at-rule prelude
      *
      * ```ts
-     *
      * import {transform, AstArena, AstAtRule, ParserOptions} from "@tbela99/css-parser";
      *
      * const options: ParserOptions = {
@@ -7275,8 +7299,7 @@ export declare interface VisitorNodeMap extends VisitorTokenMap {
      *  Example: add 'width: 3px' everytime a declaration with the name 'height' is found
      *
      * ```ts
-     *
-     * import {transform, AstArena, AstDeclaration, EnumToken, LengthToken, ParserOptions} from "@tbela99/css-parser";
+     * import {transform, AstArena, AstDeclaration, EnumToken, ParserOptions} from "@tbela99/css-parser";
      *
      * const options: ParserOptions = {
      *
@@ -7288,16 +7311,11 @@ export declare interface VisitorNodeMap extends VisitorTokenMap {
      *             // called only for height declaration
      *             height: (arena: AstArena, node: AstDeclaration): AstDeclaration[] => {
      *
-     *
      *                 return [
      *                     node,
      *                     // new nodes are allocated in the arena
      *                     arena.createDeclaration(EnumToken.DeclarationNodeType, 'width', [
-     *                         <LengthToken>{
-     *                             typ: EnumToken.LengthTokenType,
-     *                             val: 3,
-     *                             unit: 'px'
-     *                         }
+     *                         arena.createToken(EnumToken.LengthTokenType, 3, 'px')
      *                     ], null, null)
      *                 ];
      *             }
@@ -7315,7 +7333,7 @@ export declare interface VisitorNodeMap extends VisitorTokenMap {
      * }
      * `;
      *
-     * console.debug(await transform(css, options));
+     * console.debug((await transform(css, options)).code);
      *
      * // .foo{height:calc(40px/3);width:3px}.selector{color:#0880b0}
      * ```
@@ -7376,7 +7394,6 @@ export declare interface VisitorNodeMap extends VisitorTokenMap {
      *  Example: add 'width: 3px' to every rule with the selector '.foo'
      *
      * ```ts
-     *
      * import {transform, parseDeclarations, AstArena, AstRule, ParserOptions} from "@tbela99/css-parser";
      *
      * const options: ParserOptions = {
@@ -7389,7 +7406,7 @@ export declare interface VisitorNodeMap extends VisitorTokenMap {
      *             if (arena.getSelector(node) == '.foo') {
      *
      *                 // the declarations are parsed in the same arena
-     *                 arena.appendChildren(node, ...parseDeclarations('width: 3px', arena).nodes);
+     *                 arena.appendChildren(node, ...parseDeclarations(arena, 'width: 3px').nodes);
      *                 return node;
      *             }
      *
@@ -7406,7 +7423,7 @@ export declare interface VisitorNodeMap extends VisitorTokenMap {
      * }
      * `;
      *
-     * console.debug(await transform(css, options));
+     * console.debug((await transform(css, options)).code);
      *
      * // .foo{width:3px;.foo{width:3px}}
      * ```
@@ -8893,9 +8910,10 @@ export declare interface WalkerValueOptions {
  * the network as is. {@link RenderResult.code} decodes the bytes the first time it is read, the string is kept.
  *
  * ```ts
- * import {render} from '@tbela99/css-parser';
+ * import {parseSync, render} from '@tbela99/css-parser';
  * import {writeFile} from 'node:fs/promises';
  *
+ * const parseResult = parseSync('.a { color: red }');
  * const result = render(parseResult.arena, parseResult.ast);
  *
  * // bytes, no string conversion
@@ -9179,6 +9197,8 @@ interface MinifyOptions {
      * ```ts
      * import {transformSync, MergeRulesEnum} from '@tbela99/css-parser';
      *
+     * const css = `.a { color: red } .b { color: red }`;
+     *
      * // the adjacent rules that have the same declarations are merged, the ast is not minified
      * const result = transformSync(css, {minify: false, mergeRules: MergeRulesEnum.Identical});
      * ```
@@ -9199,21 +9219,17 @@ interface MinifyOptions {
      * ```ts
      * import {transformSync} from '@tbela99/css-parser';
      *
+     * const css = `.a { color: #ff0000; margin: 0px 0px 0px 0px }`;
+     *
      * const result = transformSync(css, {fastMode: true});
      * ```
      */
     fastMode?: boolean;
     /**
-     * Optimize the selectors (default `true`): remove the redundant selectors, factor the selectors with `:is()`.
-     * `false` only applies when {@link nestingRules} is `false`: the nesting of the rules reads the optimized selectors.
-     */
-    optimizeSelectors?: boolean;
-    /**
      * Remove duplicate declarations from the same rule. if passed as a string array, duplicated declarations are removed, except for those in the array
      *
      *
      * ```ts
-     *
      * import {transform} from '@tbela99/css-parser';
      *
      * const css = `
@@ -9236,7 +9252,6 @@ interface MinifyOptions {
      * );
      *
      * console.log(result.code);
-     *
      * ```
      */
     removeDuplicateDeclarations?: boolean | string | string[];
@@ -9265,14 +9280,19 @@ interface MinifyOptions {
      */
     inlineCssVariables?: boolean;
     /**
+     * Optimize the selectors: remove the redundant selectors, factor the selectors with `:is()`
+     *
+     * @deprecated use {@link ParserSyncOptions.features} with {@link Features.OPTIMIZE_SELECTORS}
+     */
+    optimizeSelectors?: boolean;
+    /**
      * Evaluate css mixins and custom functions: the `@apply` rules are replaced by the body of the mixin they reference,
      * the private variables (`@private`, mixin arguments and the custom properties of the rule) are substituted.
      * the custom function calls (`--fn(1px)`) are replaced by the result of the function.
      * see https://drafts.csswg.org/css-mixins-1/
      *
      * ```ts
-     *
-     * import {transform} from '@tbela99/css-parser';
+     * import {transform, Features} from '@tbela99/css-parser';
      *
      * const css = `
      * @mixin --only-descs(--arg) {
@@ -9284,7 +9304,9 @@ interface MinifyOptions {
      * }
      * `;
      *
-     * const result = await transform(css, {evaluateMixins: true, expandNestingRules: true});
+     * const result = await transform(css, {
+     *     features: Features.DEFAULT | Features.MIXINS | Features.EXPAND_NESTING_RULES,
+     * });
      *
      * console.log(result.code);
      * // .foo,.foo *{color:green}
@@ -9294,7 +9316,7 @@ interface MinifyOptions {
      */
     evaluateMixins?: boolean;
     /**
-     * Keep the mixins and the custom functions once they are evaluated, see {@link evaluateMixins}.
+     * Keep the mixins and the custom functions once they are evaluated, see {@link Features.MIXINS}.
      * By default, the evaluated mixins and custom functions, and the mixins that are not referenced, are dropped and
      * replaced with a comment
      */
@@ -9376,10 +9398,9 @@ export declare interface ModuleSyncOptions {
      * - base64url
      *
      * ```typescript
-     *
-     * import {transform, ModuleCaseTransformEnum} from '@tbela99/css-parser';
+     * import {transform} from '@tbela99/css-parser';
      * import type {TransformResult} from '@tbela99/css-parser';
-     * css = `
+     * const css = `
      * :local(.className) {
      *   background: red;
      *   color: yellow;
@@ -9391,7 +9412,7 @@ export declare interface ModuleSyncOptions {
      * }
      * `;
      *
-     * let result: TransformResult = await transform(css, {
+     * const result: TransformResult = await transform(css, {
      *
      *     beautify:true,
      *     module: {
@@ -9478,10 +9499,9 @@ export declare interface ModuleAsyncOptions extends Omit<ModuleSyncOptions, "gen
      * - sha512
      *
      * ```typescript
-     *
-     * import {transform, ModuleCaseTransformEnum} from '@tbela99/css-parser';
+     * import {transform} from '@tbela99/css-parser';
      * import type {TransformResult} from '@tbela99/css-parser';
-     * css = `
+     * const css = `
      * :local(.className) {
      *   background: red;
      *   color: yellow;
@@ -9493,7 +9513,7 @@ export declare interface ModuleAsyncOptions extends Omit<ModuleSyncOptions, "gen
      * }
      * `;
      *
-     * let result: TransformResult = await transform(css, {
+     * const result: TransformResult = await transform(css, {
      *
      *     beautify:true,
      *     module: {
@@ -9645,10 +9665,11 @@ export declare interface ParserSyncOptions
     /**
      * The features of the parser, see {@link Features}: the syntax lowering features (nested rules, `if()`, mixins,
      * vendor prefixes, hdr colors) and the minification features (math functions, shorthands, transform functions,
-     * css variables). the default is {@link Features.DEFAULT}: the math functions, the shorthands and the transform
-     * functions are computed, the other features are opt-in. a flag is added with `|`, removed with `& ~`. the
-     * deprecated options `expandNestingRules`, `expandIfSyntax`, `evaluateMixins`, `removePrefix`,
-     * `computeCalcExpression`, `computeShorthand`, `computeTransform` and `inlineCssVariables` set or clear their flag.
+     * css variables, selectors). the default is {@link Features.DEFAULT}: the math functions, the shorthands and the
+     * transform functions are computed and the selectors are optimized, the other features are opt-in. a flag is added
+     * with `|`, removed with `& ~`. the deprecated options `expandNestingRules`, `expandIfSyntax`, `evaluateMixins`,
+     * `removePrefix`, `computeCalcExpression`, `computeShorthand`, `computeTransform`, `inlineCssVariables` and
+     * `optimizeSelectors` set or clear their flag.
      *
      * {@link Features.HDR_COLORS} converts the hdr colors (`jzazbz()`, `jzczhz()`, `ictcp()`,
      * `color(rec2100-pq …)`, `color(rec2100-hlg …)`, `color(rec2100-linear …)`): a copy of each declaration that contains
@@ -10458,19 +10479,9 @@ interface ValidationSyntaxResult extends ValidationResult {
 declare function minify(arena: AstArena, ast: AstNode, options: ParserOptions | MinifyFeatureOptions, recursive: boolean, errors?: ErrorDescription[], nestingContent?: boolean): AstNode;
 
 /**
- * Parse a string as an array of declaration nodes.
- * The nodes are allocated in the given arena, or in a new arena when none is provided
- * @param declaration
- * @param arena
- *
- * Example:
- * ````ts
- *
- * const {arena, nodes} = parseDeclarations('color: red; background: blue');
- * console.log(nodes.map((node) => arena.toObject(node)));
- * ```
+ * the declarations parsed by {@link parseDeclarations}
  */
-declare function parseDeclarations(declaration: string, arena?: AstArena): {
+interface ParsedDeclarations {
     /**
      * the arena the nodes are allocated in
      */
@@ -10479,7 +10490,55 @@ declare function parseDeclarations(declaration: string, arena?: AstArena): {
      * the declaration and comment nodes
      */
     nodes: Array<AstDeclaration | AstComment>;
-};
+}
+/**
+ * Parse a string as an array of declaration nodes, allocated in the given arena.
+ *
+ * The nodes are detached: add them to a rule with {@link AstArena.appendChildren}. The declarations are not validated
+ * nor minified.
+ *
+ * @param arena the arena the nodes are allocated in
+ * @param declaration the declarations, without the braces of a rule: `color: red; width: 1px`
+ * @returns the arena and the declaration and comment nodes, in their order
+ *
+ * Example:
+ * ```ts
+ * import {parseSync, parseDeclarations} from '@tbela99/css-parser';
+ *
+ * const {arena, ast} = parseSync('.a { color: red }');
+ * const rule = arena.getFirstChild(ast);
+ *
+ * arena.appendChildren(rule, ...parseDeclarations(arena, 'width: 1px; height: 2px').nodes);
+ * ```
+ */
+declare function parseDeclarations(arena: AstArena, declaration: string): ParsedDeclarations;
+/**
+ * Parse a string as an array of declaration nodes, allocated in a new arena.
+ *
+ * The nodes are detached. The declarations are not validated nor minified.
+ *
+ * @param declaration the declarations, without the braces of a rule: `color: red; width: 1px`
+ * @returns the new arena and the declaration and comment nodes, in their order
+ *
+ * Example:
+ * ```ts
+ * import {parseDeclarations} from '@tbela99/css-parser';
+ *
+ * const {arena, nodes} = parseDeclarations('color: red; background: blue');
+ * console.log(nodes.map((node) => arena.getName(node))); // ['color', 'background']
+ * ```
+ */
+declare function parseDeclarations(declaration: string): ParsedDeclarations;
+/**
+ * Parse a string as an array of declaration nodes, allocated in the given arena.
+ *
+ * @param declaration the declarations, without the braces of a rule
+ * @param arena the arena the nodes are allocated in
+ * @returns the arena and the declaration and comment nodes, in their order
+ *
+ * @deprecated the arena is the first argument: use `parseDeclarations(arena, declaration)`
+ */
+declare function parseDeclarations(declaration: string, arena: AstArena): ParsedDeclarations;
 /**
  * Parse css string and return an array of tokens
  * @param arena
@@ -10493,8 +10552,7 @@ declare function parseDeclarations(declaration: string, arena?: AstArena): {
  * Example:
  *
  * ```ts
- *
- * import {parseString} from '@tbela99/css-parser';
+ * import {AstArena, parseString} from '@tbela99/css-parser';
  *
  * const arena = new AstArena();
  * let tokens = parseString(arena, 'body { color: red; }');
@@ -10581,6 +10639,8 @@ declare const version = "2.5.0";
  *
  * ```ts
  * import {load, ResponseType} from '@tbela99/css-parser';
+ *
+ * const file = 'https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css';
  * const result = await load(file, '.', ResponseType.ArrayBuffer) as ArrayBuffer;
  * ```
  */
@@ -10598,17 +10658,15 @@ declare function load(url: string | {
  * Example:
  *
  * ```ts
+ * import {parse, render, ColorType} from '@tbela99/css-parser';
  *
- *  import {render, ColorType} from '@tbela99/css-parser';
- *
- *  const css = 'body { color: color(from hsl(0 100% 50%) xyz x y z); }';
- *  const parseResult = await parse(css);
+ * const css = 'body { color: color(from hsl(0 100% 50%) xyz x y z); }';
+ * const parseResult = await parse(css);
  *
  * let renderResult = render(parseResult.arena, parseResult.ast);
- * console.log(result.code);
+ * console.log(renderResult.code);
  *
  * // body{color:red}
- *
  *
  * renderResult = render(parseResult.arena, parseResult.ast, {beautify: true, convertColor: ColorType.SRGB});
  * console.log(renderResult.code);
@@ -10630,12 +10688,13 @@ declare function render(arena: AstArena, data: AstNode, options?: RenderOptions,
  * Example:
  *
  * ```ts
- *
  * import {parseSync} from '@tbela99/css-parser';
  *
- *  // css string
- *  let result = parseSync(css, {nestingRules: true});
- *  console.log(result.ast);
+ * const css = `.a { color: #ff0000; margin: 0px 0px 0px 0px }`;
+ *
+ * // css string
+ * const result = parseSync(css);
+ * console.log(result.arena.toObject(result.ast));
  * ```
  *
  */
@@ -10647,12 +10706,13 @@ declare function parseSync(stream: CssInput, options?: ParserSyncOptions): Parse
  * Parsing a string
  *
  * ```ts
- *
  * import {parseSync} from '@tbela99/css-parser';
  *
- *  // css string
- *  let result = parseSync({input: css, nestingRules: true});
- *  console.log(result.ast);
+ * const css = `.a { color: #ff0000; margin: 0px 0px 0px 0px }`;
+ *
+ * // css string
+ * const result = parseSync({input: css});
+ * console.log(result.arena.toObject(result.ast));
  * ```
  *
  */
@@ -10664,12 +10724,13 @@ declare function parseSync(options: ParseInputOptions & ParserSyncOptions): Pars
  *
  *
  * ```ts
- *
  * import {transformSync} from '@tbela99/css-parser';
  *
- *  // css string
- *  const result = transformSync(css, {beautify: true});
- *  console.log(result.code);
+ * const css = `.a { color: #ff0000; margin: 0px 0px 0px 0px }`;
+ *
+ * // css string
+ * const result = transformSync(css, {beautify: true});
+ * console.log(result.code);
  * ```
  *
  */
@@ -10679,12 +10740,13 @@ declare function transformSync(css: CssInput, options?: TransformSyncOptions): T
  * @param options
  *
  * ```ts
- *
  * import {transformSync} from '@tbela99/css-parser';
  *
- *  // css string
- *  const result = transformSync({input: css, beautify: true});
- *  console.log(result.code);
+ * const css = `.a { color: #ff0000; margin: 0px 0px 0px 0px }`;
+ *
+ * // css string
+ * const result = transformSync({input: css, beautify: true});
+ * console.log(result.code);
  * ```
  *
  */
@@ -10697,39 +10759,38 @@ declare function transformSync(options: ParseInputOptions & TransformSyncOptions
  * Example:
  *
  * ```ts
- *
  * import {parse} from '@tbela99/css-parser';
  *
- *  // css string
- *  let result = await parse(css);
- *  console.log(result.ast);
+ * const css = `.a { color: #ff0000; margin: 0px 0px 0px 0px }`;
+ *
+ * // css string
+ * const result = await parse(css);
+ * console.log(result.arena.toObject(result.ast));
  * ```
  *
  * parsing a ReadableStream
  *
  * ```ts
- *
  * import {parse} from '@tbela99/css-parser';
  * import {Readable} from "node:stream";
  *
  * // usage: node index.ts < styles.css or cat styles.css | node index.ts
  *
- *  const readableStream = Readable.toWeb(process.stdin);
- *  let result = await parse(readableStream, {beautify: true});
+ * const readableStream = Readable.toWeb(process.stdin);
+ * const result = await parse(readableStream);
  *
- *  console.log(result.ast);
+ * console.log(result.arena.toObject(result.ast));
  * ```
  *
  * Parsing a file as a ReadableStream
  *
  * ```ts
+ * import {parse} from '@tbela99/css-parser';
  *
- *  import {parse} from '@tbela99/css-parser';
+ * const response = await fetch('https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css');
+ * const result = await parse(response.body);
  *
- *  const response = await fetch('https://docs.deno.com/styles.css');
- *  const result = await parse(response.body, {beautify: true});
- *
- *  console.log(result.ast);
+ * console.log(result.arena.toObject(result.ast));
  * ```
  */
 declare function parse(stream: CssInput | ReadableStream<Uint8Array>, options?: ParserOptions): Promise<ParseResult>;
@@ -10742,25 +10803,23 @@ declare function parse(stream: CssInput | ReadableStream<Uint8Array>, options?: 
  * Parsing a file
  *
  * ```ts
- *
  * import {parse} from '@tbela99/css-parser';
  *
- * const file = 'https://docs.deno.com/styles.css';
- *  // css file or url
- *  let result = await parse({file});
- *  console.log(result.ast);
+ * const file = 'https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css';
+ * // css file or url
+ * const result = await parse({file});
+ * console.log(result.arena.toObject(result.ast));
  * ```
  *
  * Parsing a file as stream
  *
  * ```ts
- *
  * import {parse} from '@tbela99/css-parser';
  *
- *  const file = 'https://docs.deno.com/styles.css';
- *  let result = await parse({file, asStream: true, beautify: true});
+ * const file = 'https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css';
+ * const result = await parse({file, asStream: true});
  *
- *  console.log(result.ast);
+ * console.log(result.arena.toObject(result.ast));
  * ```
  *
  */
@@ -10772,37 +10831,36 @@ declare function parse(options: ParseInputFileOptions & ParserOptions): Promise<
  * Parsing a string
  *
  * ```ts
- *
  * import {parse} from '@tbela99/css-parser';
  *
- *  // css string
- *  let result = await parse({input:css});
- *  console.log(result.ast);
+ * const css = `.a { color: #ff0000; margin: 0px 0px 0px 0px }`;
+ *
+ * // css string
+ * const result = await parse({input:css});
+ * console.log(result.arena.toObject(result.ast));
  * ```
  *
  * Parsing a Readable stream
  *
  * ```ts
- *
  * import {parse} from '@tbela99/css-parser';
  * import {Readable} from "node:stream";
- * *
- *  const readableStream = Readable.toWeb(process.stdin);
- *  let result = await parse({input: readableStream, beautify: true});
  *
- *  console.log(result.ast);
+ * const readableStream = Readable.toWeb(process.stdin);
+ * const result = await parse({input: readableStream});
+ *
+ * console.log(result.arena.toObject(result.ast));
  * ```
  *
  * Parsing a file as a ReadableStream
  *
  * ```ts
+ * import {parse} from '@tbela99/css-parser';
  *
- *  import {parse} from '@tbela99/css-parser';
+ * const response = await fetch('https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css');
+ * const result = await parse({input: response.body});
  *
- *  const response = await fetch('https://docs.deno.com/styles.css');
- *  const result = await parse({input: response.body, beautify: true});
- *
- *  console.log(result.ast);
+ * console.log(result.arena.toObject(result.ast));
  * ```
  */
 declare function parse(options: ParseInputStreamOptions & ParserOptions): Promise<ParseResult>;
@@ -10814,39 +10872,38 @@ declare function parse(options: ParseInputStreamOptions & ParserOptions): Promis
  * Parsing a string
  *
  * ```ts
- *
  * import {transform} from '@tbela99/css-parser';
  *
- *  // css string
- *  const result = await transform(css);
- *  console.log(result.code);
+ * const css = `.a { color: #ff0000; margin: 0px 0px 0px 0px }`;
+ *
+ * // css string
+ * const result = await transform(css);
+ * console.log(result.code);
  * ```
  *
  * Parsing a Readable stream
  *
  * ```ts
- *
  * import {transform} from '@tbela99/css-parser';
  * import {Readable} from "node:stream";
  *
  * // usage: node index.ts < styles.css or cat styles.css | node index.ts
  *
- *  const readableStream = Readable.toWeb(process.stdin);
- *  const result = await transform(readableStream, {beautify: true});
+ * const readableStream = Readable.toWeb(process.stdin);
+ * const result = await transform(readableStream, {beautify: true});
  *
- *  console.log(result.code);
+ * console.log(result.code);
  * ```
  *
  * Example using fetch
  *
  * ```ts
+ * import {transform} from '@tbela99/css-parser';
  *
- *  import {transform} from '@tbela99/css-parser';
+ * const response = await fetch('https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css');
+ * const result = await transform(response.body, {beautify: true});
  *
- *  const response = await fetch('https://docs.deno.com/styles.css');
- *  result = await transform(response.body, {beautify: true});
- *
- *  console.log(result.code);
+ * console.log(result.code);
  * ```
  */
 declare function transform(css: CssInput | ReadableStream<Uint8Array>, options?: TransformOptions): Promise<TransformResult>;
@@ -10857,39 +10914,38 @@ declare function transform(css: CssInput | ReadableStream<Uint8Array>, options?:
  * Parsing a string
  *
  * ```ts
- *
  * import {transform} from '@tbela99/css-parser';
  *
- *  // css string
- *  const result = await transform({input: css});
- *  console.log(result.code);
+ * const css = `.a { color: #ff0000; margin: 0px 0px 0px 0px }`;
+ *
+ * // css string
+ * const result = await transform({input: css});
+ * console.log(result.code);
  * ```
  *
  * Parsing a Readable stream
  *
  * ```ts
- *
  * import {transform} from '@tbela99/css-parser';
  * import {Readable} from "node:stream";
  *
  * // usage: node index.ts < styles.css or cat styles.css | node index.ts
  *
- *  const readableStream = Readable.toWeb(process.stdin);
- *  const result = await transform( {input: readableStream, beautify: true});
+ * const readableStream = Readable.toWeb(process.stdin);
+ * const result = await transform( {input: readableStream, beautify: true});
  *
- *  console.log(result.code);
+ * console.log(result.code);
  * ```
  *
  * Parse a file as a ReadableStream
  *
  * ```ts
+ * import {transform} from '@tbela99/css-parser';
  *
- *  import {transform} from '@tbela99/css-parser';
+ * const response = await fetch('https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css');
+ * const result = await transform({input: response.body, beautify: true});
  *
- *  const response = await fetch('https://docs.deno.com/styles.css');
- *  result = await transform({input: response.body, beautify: true});
- *
- *  console.log(result.code);
+ * console.log(result.code);
  * ```
  */
 declare function transform(options: ParseInputStreamOptions & TransformOptions): Promise<TransformResult>;
@@ -10900,17 +10956,16 @@ declare function transform(options: ParseInputStreamOptions & TransformOptions):
  * Parsing a file
  *
  * ```ts
- *
  * import {transform} from '@tbela99/css-parser';
  *
- *  const result = await transform( {file: 'https://docs.deno.com/styles.css', beautify: true});
- *  console.log(result.code);
+ * const result = await transform( {file: 'https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css', beautify: true});
+ * console.log(result.code);
  * ```
  */
 declare function transform(options: ParseInputFileOptions & TransformOptions): Promise<TransformResult>;
 
 export { ARENA, ARENAID, Arena, AstArena, AstArenaNode, ColorType, EnumAstNodeStatus, EnumToken, FeatureWalkMode, Features, LOC, MediaFeatureType, MergeRulesEnum, ModuleCaseTransformEnum, ModuleScopeEnumOptions, RenderResult, ResponseType, SourceMap, TokenField, TransformResult, ValidationSyntaxGroupEnum, ValidationTokenEnum, WalkerEvent, WalkerOptionEnum, arenaColumns, convertColor, dirname, hdrColorTypes, hdrConversionColorType, isOkLabClose, load, minify, okLabDistance, parse, parseDeclarations, parseString, parseSync, parseSyntax, render, renderValue, resolve, transform, transformSync, version };
-export type { ArenaProperties, ArenaTransferables, AstNodeMatcher, AstValueMatcher, CheckVisitorSyncTokenMap, CheckVisitorTokenMap, CodeUnits, CssInput, ExactKeys, MinifyOptions, ParsedVisitorHandlers, Position, PropertyMapType, PropertySetType, PropertyType, RemapUnitsType, ShorthandDef, ShorthandMapType, ShorthandProperties, ShorthandPropertyType, ShorthandType, SinglePropertyType, SinglePropertyTypeMapping, StringTableData, ValidationDimensionRangeMatch, ValidationDimensionToken, ValidationNumberToken, ValidationOptions, ValidationResult, ValidationSelectorOptions, ValidationSyntaxResult, ValidationToken, ValidationValueRangeMatch };
+export type { ArenaProperties, ArenaTransferables, AstNodeMatcher, AstValueMatcher, CheckVisitorSyncTokenMap, CheckVisitorTokenMap, CodeUnits, CssInput, ExactKeys, MinifyOptions, ParsedDeclarations, ParsedVisitorHandlers, Position, PropertyMapType, PropertySetType, PropertyType, RemapUnitsType, ShorthandDef, ShorthandMapType, ShorthandProperties, ShorthandPropertyType, ShorthandType, SinglePropertyType, SinglePropertyTypeMapping, StringTableData, ValidationDimensionRangeMatch, ValidationDimensionToken, ValidationNumberToken, ValidationOptions, ValidationResult, ValidationSelectorOptions, ValidationSyntaxResult, ValidationToken, ValidationValueRangeMatch };
 
 // ---- declarations of the bindings: appended by scripts/gen-types.js (merged with the declarations above) ------------
 

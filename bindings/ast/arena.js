@@ -44,6 +44,36 @@ export const arenaColumns = Object.freeze([
     "spans",
 ]);
 
+/**
+ * bytes of a node in the columns
+ */
+const NODE_SIZE = 62;
+
+/**
+ * the order of the columns in a transferable buffer (indexes of arenaColumns): the columns of 8 bytes, of 4 bytes, then
+ * of 1 byte, every column is aligned. the layout of the typescript library
+ */
+const bufferLayout = [10, 14, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 0, 13];
+
+/**
+ * the columns of `capacity` nodes in one buffer, in the order of arenaColumns
+ * @param buffer
+ * @param capacity
+ */
+function columnViews(buffer, capacity) {
+    const views = new Array(arenaColumns.length);
+    let offset = 0;
+
+    for (const index of bufferLayout) {
+        const Type = columnTypes[index];
+
+        views[index] = new Type(buffer, offset, capacity);
+        offset += capacity * Type.BYTES_PER_ELEMENT;
+    }
+
+    return views;
+}
+
 export const numericTokenTypes = new Set([
     EnumToken.NumberTokenType,
     EnumToken.DimensionTokenType,
@@ -435,28 +465,53 @@ export class Arena {
     static toTransferableArenaObject(arena) {
         const st = state(arena);
         const properties = call(arena, "exportProperties", arena instanceof AstArena);
-        const views = arenaColumns.map((_, i) => column(arena, i).slice());
+        // the columns are copied into one buffer: one transferable, see columnViews()
+        const capacity = column(arena, 0).length;
+        const buffer = new ArrayBuffer(capacity * NODE_SIZE);
+        const views = columnViews(buffer, capacity);
+
+        for (let i = 0; i < views.length; i++) {
+            views[i].set(column(arena, i));
+        }
 
         st.exported = views;
         st.syncGen = currentGeneration(st);
 
-        return [properties, views.map((view) => view.buffer)];
+        return [properties, [buffer]];
     }
 
     static fromTransferableArenaObjects(properties, transferables) {
+        let views;
+
+        if (transferables.length === 1) {
+            // the buffer of toTransferableArenaObject()
+            views = columnViews(transferables[0], transferables[0].byteLength / NODE_SIZE);
+        } else if (transferables.length === arenaColumns.length) {
+            // one buffer per column, in the order of arenaColumns: copied into one buffer
+            const capacity = transferables[0].byteLength;
+
+            views = columnViews(new ArrayBuffer(capacity * NODE_SIZE), capacity);
+
+            for (let i = 0; i < views.length; i++) {
+                views[i].set(new columnTypes[i](transferables[i]));
+            }
+        } else {
+            throw new TypeError(`expected 1 or ${arenaColumns.length} column buffers, got ${transferables.length}`);
+        }
+
         creating = Object.create(this.prototype);
 
         let arena;
 
         try {
-            arena = rt.call("arenaFromTransferables", properties, transferables.map((buffer) => new Uint8Array(buffer)));
+            arena = rt.call("arenaFromTransferables", properties, views.map((view) => new Uint8Array(view.buffer, view.byteOffset, view.byteLength)));
         } finally {
             creating = null;
         }
 
         const st = state(arena);
 
-        st.exported = transferables.map((buffer, i) => new columnTypes[i](buffer));
+        st.exported = views;
         st.syncGen = currentGeneration(st);
         return arena;
     }

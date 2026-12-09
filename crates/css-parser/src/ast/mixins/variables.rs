@@ -488,7 +488,7 @@ pub fn matches_type(arena: &AstArena, syntax: Option<&str>, value: &str, options
         return true;
     };
     // the value is parsed as a declaration value: the math functions are parsed into expressions
-    let (_, nodes) = parse_declarations(&format!("--value:{}", value), Some(arena.rc()));
+    let (_, nodes) = parse_declarations(Some(arena.rc()), &format!("--value:{}", value));
     let Some(declaration) = nodes.into_iter().find(|&n| arena.data_types.get(n) == EnumToken::DeclarationNodeType) else {
         return false;
     };

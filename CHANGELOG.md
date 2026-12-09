@@ -5,9 +5,9 @@ The changes of the port. The changes of the parser itself are in the changelog o
 
 # v2.5.0
 
-## Performance
+## Packages
 
-- [x] arena layout: the 15 columns of an arena are ranges of a single zeroed allocation, instead of one `ArrayBuffer` per column in the TypeScript library (15 buffers). one allocation and one free per arena, one copy pass when the arena grows. the javascript views are unchanged: one typed array per column (`arenaColumns`), over the shared buffer. the peak memory of repeated small `transformSync()` calls is lower (1000s of calls: 1.77 GB to 1.16 GB rss)
+- [x] `@tbela99/rust-css-parser-napi`, `@tbela99/rust-css-parser-napi-musl`: prebuilt N-API addons instead of a build on the client machine. the CI builds the addon of each platform (`npm run build:napi-addon`: glibc Linux in manylinux_2_28, musl Linux in Alpine, macOS 11, Windows with the static C runtime, x64 and arm64) and attaches them to the GitHub release `v<version>` with their checksums (`SHA256SUMS`). the install script downloads the addon of the platform (`css_parser.<platform>-<arch>[-<libc>].node`) to `dist/css_parser.node` and verifies it with the checksums of the package (`dist/addons.json`). when the install script did not run (JSR, npm versions that block install scripts), the addon is downloaded the first time the package is imported. `CSS_PARSER_NAPI_BINARY_PATH`, `CSS_PARSER_NAPI_MIRROR` and `CSS_PARSER_NAPI_SKIP_DOWNLOAD` override the download. the Rust sources are still in the packages (`rust/`): `node install.js --build` or `CSS_PARSER_NAPI_BUILD_FROM_SOURCE=1` builds the addon with the Rust toolchain, and the install script builds it when the platform has no prebuilt addon and cargo is installed. the N-API packages are published by the CI only (the `publish:napi*` scripts are removed). the WebAssembly module (`css_parser.wasm`) is attached to the release as well
 
 # v2.4.0
 

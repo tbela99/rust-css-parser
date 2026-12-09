@@ -1,10 +1,9 @@
 # TypeScript → Rust port
 
-Source of truth: `[css-parser](https://github.com/tbela99/css-parser)` (TypeScript). This crate is a **file-by-file port** of it: each
+Source of truth: `[css-parser](https://github.com/tbela99/css-parser)` (TypeScript). This crate is a **port** of it: each
 `src/<path>.ts` becomes `src/<path>.rs` (`-` becomes `_`), keeping the function names
 (snake_case), structure and behaviour. Status: every module is ported; the TypeScript specs pass against the N-API and
-the WASM builds (`npm run test:node`, `npm run test:web`). The previous reimplementation is kept for reference in
-`.legacy/` (gitignored) and is not compiled.
+the WASM builds (`npm run test:node`, `npm run test:web`).
 
 ## Design rules
 
@@ -226,12 +225,12 @@ exposed to javascript are unchanged.
 - Configuration: `config_index()` indexes the `properties.json` groups in Fx hash maps; the derived settings of the map
   configurations and the token types of the shorthand configurations are computed once per configuration node.
 - The syntax caches are keyed by group then by a borrowed name.
-- Arena columns: the 15 columns are ranges of one zeroed allocation (`Block`, `ast/column.rs`) instead of 15
-  allocations: one allocation and one free per arena, one copy pass when the arena grows (`Arena::resize`). A block
-  replaced while javascript has views of the columns is kept until the arena is dropped (`retired`). The javascript
-  views are unchanged: one typed array per column (`arenaColumns`). Small inputs: the arenas of the results live until
-  javascript collects them, one block per arena keeps the memory of repeated calls down (peak rss of 1000s of small
-  `transformSync()` calls: 1.77 GB -> 1.16 GB).
+- Arena columns: the 15 columns are ranges of one zeroed allocation (`Block`, `ast/column.rs`), as in the typescript
+  (one `ArrayBuffer`). Specific to the port: a block replaced while javascript has views of the columns is kept until
+  the arena is dropped (`retired`), and the blocks of the dropped arenas are recycled (see Arena disposal).
+- Transferable columns: `ArenaTransferables` (rust) holds one `Vec` per column. The bindings copy the columns into one
+  buffer with the layout of the typescript (`columnViews()` in `bindings/ast/arena.js`: the columns of 8, 4 then 1
+  bytes) and split that buffer into the columns again on import.
 - Kept as in the typescript because the bindings expose them: one typed array view per column (`arenaColumns`) and the
   linked token lists (`firstToken` / `nextSibling`).
 - Arena memos (`ArenaMemos`, `ast/cache.rs`): the typescript registry is a static `WeakMap` keyed by arena; the memos
@@ -286,7 +285,7 @@ exposed to javascript are unchanged.
 - Mixins: the scopes are `Rc<dyn VariableScope>`, the variables `Rc<RefCell<VariableEntry>>` (`text:
   Option<Option<String>>` = undefined / null / value); a variable refers to its scope with a `Weak` (no cycle). The
   `FunctionRegistry` is shared (`Rc`, interior mutability). `AstArena::shared()` / `rc()`: a feature that receives
-  `&AstArena` parses into the same arena (`parseDeclarations(css, arena)`).
+  `&AstArena` parses into the same arena (`parseDeclarations(arena, css)`).
 - Optional features parity: `PARSE_FLAGS=inlineCssVariables,removePrefix,expandIfSyntax,evaluateMixins` for both
   parity scripts. All test css files identical; the 120 mixin / custom function spec inputs identical.
 - `matchSelectorSyntax` returns the caller's `errors` array: the port returns a copy (never `mem::take` a caller's

@@ -107,7 +107,6 @@ pub fn minify_with(
     let features = match features {
         Some(features) => features,
         None => {
-            options2.remove_duplicate_declarations.get_or_insert(crate::options::RemoveDuplicateDeclarations::Bool(true));
             options2.features.get_or_insert(crate::ast::types::Features::DEFAULT);
             // the deprecated options of the features set their flag, see Features
             let deprecations = crate::parser::feature_options::resolve_features(&mut options2);
@@ -388,8 +387,8 @@ fn reducible_selector(arena: &AstArena, node: u32, optimized: &Rc<RefCell<Optimi
 /// merged. of the `@keyframes` that have the same name, the last one is kept. the other minifications are not applied
 pub fn merge_rules(arena: &AstArena, ast: u32, options: &ParserOptions) -> u32 {
     let options = ParserOptions {
-        nesting_rules: Some(false),
-        features: Some(options.features.unwrap_or(Features::DEFAULT) & !Features::OPTIMIZE_SELECTORS),
+        // the rules are not nested
+        features: Some((options.features.unwrap_or(Features::DEFAULT) | Features::EXPAND_NESTING_RULES) & !Features::OPTIMIZE_SELECTORS),
         ..options.clone()
     };
     let mut context = MinifyContext { merge_only: true, ..Default::default() };
@@ -413,7 +412,9 @@ fn do_minify(
         return ast;
     }
     let t = |x: u32| arena.data_types.get(x);
-    let nesting_content = nesting_content || (options.nesting_rules == Some(true) && t(ast) == EnumToken::RuleNodeType);
+    // the rules are nested unless the nested rules are expanded
+    let nesting_rules = !options.has_feature(Features::EXPAND_NESTING_RULES);
+    let nesting_content = nesting_content || (nesting_rules && t(ast) == EnumToken::RuleNodeType);
     let opt = |x: u32| if x == 0 { None } else { Some(x) };
     // the children list is modified while it is visited: every branch sets the next child to visit
     let mut cursor = arena.first_child.get(ast);
@@ -601,11 +602,11 @@ fn do_minify(
         } else if node_type == EnumToken::RuleNodeType {
             // a single selector that does not end with a combinator is not reduced (see is_simple_selector())
             // the nesting reads the reduced selectors: OPTIMIZE_SELECTORS only applies without it
-            if (options.has_feature(Features::OPTIMIZE_SELECTORS) || options.nesting_rules == Some(true)) && !is_simple_selector(arena, arena.name.get(n)) {
+            if (options.has_feature(Features::OPTIMIZE_SELECTORS) || nesting_rules) && !is_simple_selector(arena, arena.name.get(n)) {
                 reduce_rule_selector(arena, n);
             }
             let mut wrapper: Option<u32> = None;
-            if options.nesting_rules == Some(true) {
+            if nesting_rules {
                 // the rules that apply a mixin are not merged
                 if let Some(p) = previous {
                     if previous_type == Some(EnumToken::RuleNodeType) && !has_at_rule_statement(arena, p) && !has_at_rule_statement(arena, n) {

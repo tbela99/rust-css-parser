@@ -91,16 +91,22 @@ pub enum ConvertColor {
 pub struct ParserOptions {
     // MinifyOptions
     pub minify: Option<bool>,
+    /// deprecated: `Features::MINIFY_AST`, see `resolve_features()`
     pub minify_ast: Option<bool>,
     pub parse_color: Option<bool>,
+    /// deprecated: the inverse of `Features::EXPAND_NESTING_RULES`, see `resolve_features()`
     pub nesting_rules: Option<bool>,
+    /// the boolean values are deprecated: `Features::REMOVE_DUPLICATE_DECLARATIONS`, see `resolve_features()`. the
+    /// names are the properties whose duplicate declarations are kept
     pub remove_duplicate_declarations: Option<RemoveDuplicateDeclarations>,
     pub compute_shorthand: Option<bool>,
     pub compute_transform: Option<bool>,
     pub compute_calc_expression: Option<bool>,
     pub inline_css_variables: Option<bool>,
     pub evaluate_mixins: Option<bool>,
+    /// deprecated: `Features::KEEP_MIXINS`, see `resolve_features()`
     pub keep_mixins: Option<bool>,
+    /// deprecated: `Features::REMOVE_EMPTY`, see `resolve_features()`
     pub remove_empty: Option<bool>,
     pub remove_prefix: Option<bool>,
     /// deprecated: `Features::OPTIMIZE_SELECTORS`, see `resolve_features()`
@@ -133,6 +139,7 @@ pub struct ParserOptions {
     pub source: Option<Rc<SourceFile>>,
     // ParserSyncOptions
     pub src: Option<String>,
+    /// deprecated: `Features::REMOVE_CHARSET`, see `resolve_features()`
     pub remove_charset: Option<bool>,
     pub cwd: Option<String>,
     pub expand_nesting_rules: Option<bool>,

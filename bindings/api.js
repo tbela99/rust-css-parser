@@ -72,8 +72,6 @@ function transformDefaults(options) {
     if (!options.fastMode) {
         options.minify ??= true;
     }
-    options.removeEmpty ??= true;
-    options.removeCharset ??= true;
     return options;
 }
 

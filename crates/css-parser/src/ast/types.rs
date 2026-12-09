@@ -876,8 +876,13 @@ pub mod Features {
     pub const COMPUTE_TRANSFORM: u32 = 128;
     pub const INLINE_CSS_VARIABLES: u32 = 256;
     pub const OPTIMIZE_SELECTORS: u32 = 512;
-    pub const DEFAULT: u32 = 736;
-    pub const ALL: u32 = 1023;
+    pub const MINIFY_AST: u32 = 1024;
+    pub const REMOVE_EMPTY: u32 = 2048;
+    pub const REMOVE_CHARSET: u32 = 4096;
+    pub const REMOVE_DUPLICATE_DECLARATIONS: u32 = 8192;
+    pub const KEEP_MIXINS: u32 = 16384;
+    pub const DEFAULT: u32 = 16096;
+    pub const ALL: u32 = 16383;
 
     /// member name of a value (first declared member), like `Features[value]` in TypeScript
     pub fn name(value: u32) -> Option<&'static str> {
@@ -893,8 +898,13 @@ pub mod Features {
             128 => Some("COMPUTE_TRANSFORM"),
             256 => Some("INLINE_CSS_VARIABLES"),
             512 => Some("OPTIMIZE_SELECTORS"),
-            736 => Some("DEFAULT"),
-            1023 => Some("ALL"),
+            1024 => Some("MINIFY_AST"),
+            2048 => Some("REMOVE_EMPTY"),
+            4096 => Some("REMOVE_CHARSET"),
+            8192 => Some("REMOVE_DUPLICATE_DECLARATIONS"),
+            16384 => Some("KEEP_MIXINS"),
+            16096 => Some("DEFAULT"),
+            16383 => Some("ALL"),
             _ => Option::None,
         }
     }
@@ -913,8 +923,13 @@ pub mod Features {
             "COMPUTE_TRANSFORM" => Some(128),
             "INLINE_CSS_VARIABLES" => Some(256),
             "OPTIMIZE_SELECTORS" => Some(512),
-            "DEFAULT" => Some(736),
-            "ALL" => Some(1023),
+            "MINIFY_AST" => Some(1024),
+            "REMOVE_EMPTY" => Some(2048),
+            "REMOVE_CHARSET" => Some(4096),
+            "REMOVE_DUPLICATE_DECLARATIONS" => Some(8192),
+            "KEEP_MIXINS" => Some(16384),
+            "DEFAULT" => Some(16096),
+            "ALL" => Some(16383),
             _ => Option::None,
         }
     }

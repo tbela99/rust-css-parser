@@ -242,14 +242,11 @@ fn transform_options(options: &Val) -> Val {
     };
     // the fast mode sets the default value of minify (see fastModeOptions)
     let fast_mode = entries.iter().any(|(k, v)| &**k == "fastMode" && v.truthy());
-    for key in ["minify", "removeEmpty", "removeCharset"] {
-        if fast_mode && key == "minify" {
-            continue;
-        }
-        match entries.iter_mut().find(|(k, _)| &**k == key) {
+    if !fast_mode {
+        match entries.iter_mut().find(|(k, _)| &**k == "minify") {
             Some((_, v)) if v.is_nullish() => *v = Val::Bool(true),
             Some(_) => {}
-            None => entries.push((Rc::from(key), Val::Bool(true))),
+            None => entries.push((Rc::from("minify"), Val::Bool(true))),
         }
     }
     Val::Object(entries)
@@ -507,21 +504,18 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             Val::object(vec![("ast", Val::Num(ast as f64)), ("errors", errors_val(&errors))])
         }
         "resolveFeatures" => {
-            // the deprecated options that are set are removed by the caller: `delete options[option]`
-            const DEPRECATED: [&str; 9] = [
-                "expandNestingRules",
-                "expandIfSyntax",
-                "evaluateMixins",
-                "removePrefix",
-                "computeCalcExpression",
-                "computeShorthand",
-                "computeTransform",
-                "inlineCssVariables",
-                "optimizeSelectors",
-            ];
+            // the deprecated options that are set are removed by the caller: `delete options[option]`. a string or an array
+            // of `removeDuplicateDeclarations` is not deprecated
             let mut options = ParserOptions::from_host(&arg(a, 0).to_def());
             let warnings = crate::parser::feature_options::resolve_features(&mut options);
-            let removed: Vec<Val> = DEPRECATED.iter().filter(|key| !arg(a, 0).get(key).is_nullish()).map(|key| Val::str(key)).collect();
+            let removed: Vec<Val> = crate::parser::feature_options::DEPRECATED_OPTION_NAMES
+                .iter()
+                .filter(|key| {
+                    let value = arg(a, 0).get(key);
+                    !value.is_nullish() && !(**key == "removeDuplicateDeclarations" && matches!(value, Val::Str(_) | Val::Array(_)))
+                })
+                .map(|key| Val::str(key))
+                .collect();
             Val::object(vec![
                 ("features", Val::Num(options.features.unwrap_or(crate::ast::types::Features::DEFAULT) as f64)),
                 ("removed", Val::Array(removed)),

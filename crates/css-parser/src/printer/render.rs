@@ -193,7 +193,8 @@ pub fn resolve_render_options(options: &RenderOptions, warnings: Option<&mut Vec
     let mut o = options.clone();
     o.indent.get_or_insert_with(|| if beautify { " ".into() } else { String::new() });
     o.new_line.get_or_insert_with(|| if beautify { "\n".into() } else { String::new() });
-    o.remove_empty.get_or_insert(minify);
+    // the empty nodes are removed when the output is minified, unless the features are set
+    o.features.get_or_insert(if minify { Features::DEFAULT } else { Features::DEFAULT & !Features::REMOVE_EMPTY });
     o.remove_comments.get_or_insert(minify);
     if minify && o.minify.is_none() {
         o.minify = Some(true);
@@ -201,7 +202,7 @@ pub fn resolve_render_options(options: &RenderOptions, warnings: Option<&mut Vec
     o.minify_values.get_or_insert(true);
     o.sourcemap.get_or_insert(SourceMapOption::Off);
     o.convert_color.get_or_insert(ConvertColor::Bool(true));
-    // the deprecated option `expandNestingRules` sets the flag Features::EXPAND_NESTING_RULES, a warning is reported
+    // the deprecated options `expandNestingRules` and `removeEmpty` set their flag, a warning is reported
     let deprecations = resolve_features(&mut o);
     if let Some(warnings) = warnings {
         warnings.extend(deprecations);
@@ -796,7 +797,7 @@ fn render_ast_node(
             if semicolon {
                 source_location.end = source_location.end.saturating_sub(1);
             }
-            if options.remove_empty == Some(true)
+            if options.has_feature(Features::REMOVE_EMPTY)
                 && writer.length() == body
                 && !(typ == EnumToken::AtRuleNodeType
                     && (arena.string_equals(name_id, "apply") || arena.string_equals(name_id, "mixin") || arena.string_equals(name_id, "function")))
@@ -1097,7 +1098,7 @@ fn node_size(arena: &AstArena, data: u32, options: &RenderOptions, reducer: &Red
                 }
                 node = next;
             }
-            if options.remove_empty == Some(true)
+            if options.has_feature(Features::REMOVE_EMPTY)
                 && body == 0
                 && !(typ == EnumToken::AtRuleNodeType
                     && (arena.string_equals(name_id, "apply") || arena.string_equals(name_id, "mixin") || arena.string_equals(name_id, "function")))

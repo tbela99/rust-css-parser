@@ -859,7 +859,7 @@ pub fn evaluate_mixins(arena: &AstArena, ast: u32, options: &ParserOptions) {
         evaluate_functions(arena, ast, &registry);
     }
     let kept = kept_definitions(arena, &state, &registry);
-    let keep = options.keep_mixins == Some(true);
+    let keep = options.has_feature(crate::ast::types::Features::KEEP_MIXINS);
     finalize_definitions(arena, ast, "mixin", &kept, keep, &invalid_mixins);
     finalize_definitions(arena, ast, "function", &kept, keep, &[]);
 }

@@ -562,7 +562,7 @@ pub fn parse_at_rule(
                 let val = render_tokens(arena, stream, Some(options));
                 return Some(create_at_rule_node(arena, at_rule, EnumToken::AtRuleNodeType, stream, EnumAstNodeStatus::Invalid, node_errors, at_rule_end, &val, false));
             }
-            if options.remove_charset == Some(true) {
+            if options.has_feature(crate::ast::types::Features::REMOVE_CHARSET) {
                 return None;
             }
             at_rule_end = last_or(stream, at_rule);
@@ -1043,7 +1043,6 @@ pub fn parse_rule_content(content: &str, arena: Rc<AstArena>, parse_color: Optio
         minify: Some(false),
         validation: Some(false),
         lenient: Some(true),
-        nesting_rules: Some(true),
         features: Some(crate::ast::types::Features::DEFAULT),
         parse_color: Some(parse_color.unwrap_or(true)),
         source: Some(source.clone()),

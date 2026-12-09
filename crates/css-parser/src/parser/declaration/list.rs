@@ -5,7 +5,7 @@ use super::set::PropertySet;
 use super::{flatten, has_key, DeclEntry, JsMap};
 use crate::ast::arena::{AstArena, TokenValue};
 use crate::ast::cache::StructuralMemo;
-use crate::ast::types::{EnumAstNodeStatus, EnumToken};
+use crate::ast::types::{EnumAstNodeStatus, EnumToken, Features};
 use crate::options::{ParserOptions, RemoveDuplicateDeclarations};
 use crate::parser::parse::parse_string;
 use crate::parser::utils::config::{config_index, ConfigIndex};
@@ -318,6 +318,27 @@ impl<'o> PropertyList<'o> {
         self.memo.borrow_mut().key(arena, node)
     }
 
+    /// the duplicate declarations are removed: `Features::REMOVE_DUPLICATE_DECLARATIONS`, the deprecated boolean value
+    /// of the option `removeDuplicateDeclarations` is read when it is set
+    fn removes_duplicates(&self) -> bool {
+        match &self.options.remove_duplicate_declarations {
+            Some(RemoveDuplicateDeclarations::Bool(value)) => *value,
+            _ => self.options.has_feature(Features::REMOVE_DUPLICATE_DECLARATIONS),
+        }
+    }
+
+    /// the duplicate declarations of the property are kept: the duplicates are not removed, or the property is listed
+    /// in the option `removeDuplicateDeclarations` (a string or an array of strings)
+    fn preserves_duplicates(&self, name: &str) -> bool {
+        if !self.removes_duplicates() {
+            return true;
+        }
+        match &self.options.remove_duplicate_declarations {
+            Some(RemoveDuplicateDeclarations::Names(names)) => names.iter().any(|n| n == name),
+            _ => false,
+        }
+    }
+
     /// add a declaration
     pub fn add_declaration(&mut self, arena: &AstArena, declaration: u32) -> &mut Self {
         if arena.data_types.get(declaration) != EnumToken::DeclarationNodeType {
@@ -329,9 +350,9 @@ impl<'o> PropertyList<'o> {
         let name: SharedStr = arena.resolve_string(arena.name.get(declaration));
         let index = config_index();
         let important = arena.flags.get(declaration) & EnumAstNodeStatus::ImportantDeclaration != 0;
-        // the overridden declarations are removed: `removeDuplicateDeclarations: false` preserves every declaration
-        let removes_overridden = self.style_declarations
-            && matches!(&self.options.remove_duplicate_declarations, Some(RemoveDuplicateDeclarations::Bool(true)) | Some(RemoveDuplicateDeclarations::Names(_)));
+        // the overridden declarations are removed: without Features::REMOVE_DUPLICATE_DECLARATIONS every declaration is
+        // preserved
+        let removes_overridden = self.style_declarations && self.removes_duplicates();
         // an `!important` `all` overrides the declarations that follow it and are not `!important`, the declarations
         // preserved by the option `removeDuplicateDeclarations` included: `all: unset !important; color: red` is
         // `all: unset!important`
@@ -375,11 +396,7 @@ impl<'o> PropertyList<'o> {
             self.reset_all(arena, declaration);
         }
         let flags = arena.flags.get(declaration);
-        let keep_duplicates = match &self.options.remove_duplicate_declarations {
-            Some(RemoveDuplicateDeclarations::Names(names)) => names.iter().any(|n| **n == *name),
-            Some(RemoveDuplicateDeclarations::Bool(b)) => !b,
-            None => true,
-        };
+        let keep_duplicates = self.preserves_duplicates(&name);
         if flags & (EnumAstNodeStatus::Invalid | EnumAstNodeStatus::Unknown | EnumAstNodeStatus::ValidationFailed) != 0
             || equals_ignore_case("composes", &name)
             // a preserved declaration is not removed: the declarations inserted by the syntax lowering
@@ -719,13 +736,7 @@ impl<'o> PropertyList<'o> {
     /// option `removeDuplicateDeclarations` are not removed
     /// `nodes`: the nodes of a segment of the declarations, in order. the removed declarations are replaced by 0
     pub fn remove_overridden(&self, arena: &AstArena, nodes: &mut [u32]) {
-        let preserved: &[String] = match &self.options.remove_duplicate_declarations {
-            Some(RemoveDuplicateDeclarations::Bool(true)) => &[],
-            Some(RemoveDuplicateDeclarations::Names(names)) => names,
-            _ => return,
-        };
-
-        if !self.style_declarations || nodes.len() < 2 {
+        if !self.style_declarations || !self.removes_duplicates() || nodes.len() < 2 {
             return;
         }
 
@@ -789,7 +800,7 @@ impl<'o> PropertyList<'o> {
                 let name = arena.resolve_string(id);
 
                 // the properties preserved by the option are not removed
-                if preserved.iter().any(|preserved| **preserved == *name) {
+                if self.preserves_duplicates(&name) {
                     continue;
                 }
 

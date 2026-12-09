@@ -15,7 +15,7 @@ use crate::ast::walk::{NodeWalker, ValueWalker, WalkerValueOptions, WalkerValueR
 use crate::fs::resolve::{dirname, resolve};
 use crate::host::{resolve as await_host, Host, HostDef, HostError, HostValue};
 use crate::ast::types::{Features, MergeRulesEnum};
-use crate::options::{ModuleOption, ModuleScoped, ParserOptions, RemoveDuplicateDeclarations, SourceMapOption};
+use crate::options::{ModuleOption, ModuleScoped, ParserOptions, SourceMapOption};
 use crate::parser::input::CssInput;
 use crate::parser::parse::{
     allocate_token, allocate_whitespace, arena_capacity, drop_invalid_nodes, get_key_name, is_bad_token, is_custom_property_statement, is_definition_block, is_statement_end, parse_node, parse_string,
@@ -119,13 +119,8 @@ fn with_defaults(options: ParserOptions) -> ParserOptions {
     o.pass.get_or_insert(1);
     o.features.get_or_insert(Features::DEFAULT);
     o.parse_color.get_or_insert(true);
-    o.nesting_rules.get_or_insert(true);
     o.resolve_import.get_or_insert(false);
     o.resolve_urls.get_or_insert(false);
-    o.remove_charset.get_or_insert(true);
-    o.remove_empty.get_or_insert(true);
-    o.remove_duplicate_declarations.get_or_insert(RemoveDuplicateDeclarations::Bool(true));
-    o.keep_mixins.get_or_insert(false);
     o.set_parent.get_or_insert(true);
     o.validation.get_or_insert(false);
     o.lenient.get_or_insert(true);
@@ -162,20 +157,12 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
     let mut options = with_defaults(options);
     // the restrictions of the typescript sync api (bindings only)
     let is_sync = options.sync_api_compat;
-    if !is_sync {
-        options.minify_ast = options.minify_ast.or(options.minify);
-    }
     // the deprecated syntax lowering options set the flags of features, a warning is reported for each of them
     let deprecations = resolve_features(&mut options);
     if module_is_set(&options.module) {
         options.features = Some(options.features.unwrap_or(Features::DEFAULT) | Features::EXPAND_NESTING_RULES);
     }
-    if options.has_feature(Features::EXPAND_NESTING_RULES) {
-        options.nesting_rules = Some(false);
-    }
-    if is_sync {
-        options.minify_ast = options.minify_ast.or(options.minify);
-    } else if options.resolve_import == Some(true) {
+    if !is_sync && options.resolve_import == Some(true) {
         options.resolve_urls = Some(true);
     }
     let start_time = now();
@@ -320,7 +307,7 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
             a.set_span(context, a.get_source_id(context), a.get_span_start(context), a.get_span_end(item));
             let previous_node = stack.pop();
             context = stack.last().copied().unwrap_or(ast);
-            if options.remove_empty == Some(true) {
+            if options.has_feature(Features::REMOVE_EMPTY) {
                 if let Some(previous) = previous_node {
                     if a.first_child.get(previous) == 0 && !is_definition_block(a, previous) && a.last_child.get(context) == previous {
                         a.detach(previous);
@@ -369,7 +356,8 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
         apply_visitors(&arena, ast, &visitor, &mut errors, &host, is_sync).await?;
     }
     drop_invalid_nodes(a, &invalid_nodes, &options);
-    if options.minify_ast == Some(true) {
+    // the ast is minified with Features::MINIFY_AST, only when the output is minified
+    if options.minify == Some(true) && options.has_feature(Features::MINIFY_AST) {
         if a.first_child.get(ast) != 0 {
             for _ in 0..options.pass.unwrap_or(1) {
                 minify(a, ast, &minify_options, true, Some(&mut errors), false);

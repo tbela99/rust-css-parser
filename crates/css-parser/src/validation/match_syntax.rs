@@ -87,7 +87,11 @@ pub fn match_syntax(arena: &AstArena, syntaxes: Option<&[Syntax]>, context: &Con
         };
         let probe = wild_card_probe(tk);
         let probed = probe.as_ref().is_some_and(|p| Rc::ptr_eq(p, syntax));
-        if arena.data_types.get(tk) == EnumToken::WildCardFunctionTokenType && arena.string_equals(arena.string_value.get(tk), "var") && !probed {
+        // var() and attr(): their arguments are validated, then they are matched like a wildcard function
+        if ((arena.data_types.get(tk) == EnumToken::WildCardFunctionTokenType && arena.string_equals(arena.string_value.get(tk), "var"))
+            || arena.data_types.get(tk) == EnumToken::AttrFunctionTokenType)
+            && !probed
+        {
             let r = match_syntax(
                 arena,
                 function_head(function_syntax(arena, tk)).as_ref().map(|f| f.children()),
@@ -120,7 +124,9 @@ pub fn match_syntax(arena: &AstArena, syntaxes: Option<&[Syntax]>, context: &Con
                 Some(w) => return w,
             }
         }
-        if arena.data_types.get(tk) == EnumToken::WildCardFunctionTokenDefType && !probed {
+        if (arena.data_types.get(tk) == EnumToken::WildCardFunctionTokenDefType || arena.data_types.get(tk) == EnumToken::AttrFunctionTokenDefType)
+            && !probed
+        {
             let mut range = context.borrow().peek_range(arena, EnumToken::EndParensTokenType, 0);
             trim_array(arena, &mut range);
             let inner: &[u32] = if range.len() >= 2 { &range[1..range.len() - 1] } else { &[] };
@@ -432,7 +438,7 @@ fn match_one(
         }
         V::Function => {
             let is_func = is_function_def_type(t) || FUNC_LIKE.contains(&t) || is_func_type(t);
-            let name_ok = arena.with_string(arena.string_value.get(token), |v| equals_ignore_case(syntax.val_str(), &v.to_lowercase()));
+            let name_ok = arena.with_string(arena.string_value.get(token), |v| equals_ignore_case(syntax.val_str(), v));
             if !is_func || !name_ok {
                 let mut error = ErrorDescription::drop(format!("Expecting a function {}", EnumToken::name(t).unwrap_or("undefined")));
                 error.node = Some(token);
@@ -490,9 +496,16 @@ fn match_one(
                 if is_function_def_type(t) {
                     let mut children = context.borrow().peek_range(arena, EnumToken::EndParensTokenType, 0);
                     trim_array(arena, &mut children);
-                    let chi: &[Syntax] = parsed.as_ref().and_then(|p| p.first()).map_or(&[], |f| f.children());
-                    let inner: &[u32] = if children.len() >= 2 { &children[1..children.len() - 1] } else { &[] };
-                    let r = match_syntax(arena, Some(chi), &create_validation_context(arena, inner), options);
+                    let definition: &[Syntax] = parsed.as_deref().map_or(&[], |p| p.as_slice());
+                    let r = if definition.first().is_some_and(|f| f.typ == V::Function) {
+                        // the arguments are matched with the arguments of the function: `image-set( <image-set-option># )`
+                        let inner: &[u32] = if children.len() >= 2 { &children[1..children.len() - 1] } else { &[] };
+                        match_syntax(arena, Some(definition[0].children()), &create_validation_context(arena, inner), options)
+                    } else {
+                        // the function is defined by other types: `light-dark() = <light-dark-color> |
+                        // <light-dark-image>`, the function is matched with the definition
+                        match_syntax(arena, Some(definition), &create_validation_context(arena, &children), options)
+                    };
                     let ok = r.success && r.ctx().done(arena);
                     *result = Some(r);
                     if ok {

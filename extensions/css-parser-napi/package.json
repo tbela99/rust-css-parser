@@ -1,6 +1,6 @@
 {
   "name": "@tbela99/rust-css-parser-napi",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "type": "module",
   "sideEffects": false,
   "license": "MIT",
@@ -13,7 +13,7 @@
     "README.md",
     "LICENSE.md"
   ],
-  "description": "CSS parser, validator and minifier for node: the rust port of @tbela99/css-parser as a native N-API addon",
+  "description": "CSS parser, validator and minifier for node: the rust port of @tbela99/css-parser as a prebuilt native N-API addon",
   "main": "./dist/node.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -34,7 +34,7 @@
     "install": "node install.js",
     "build": "sh ../../build-bindings.sh napi",
     "test": "cd ../.. && npm run test:napi",
-    "prepublishOnly": "cd ../.. && npm run build:napi && npm run test:napi",
+    "prepublishOnly": "node -e \"require('fs').accessSync('dist/addons.json')\" || (echo 'dist/addons.json is missing: the N-API packages are published by the CI (publish.yml), with the prebuilt addons of the GitHub release' >&2 && exit 1)",
     "prepare": "node ../../scripts/prepare-extension.js napi"
   },
   "author": "Thierry Bela",
@@ -69,5 +69,14 @@
   ],
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ]
 }

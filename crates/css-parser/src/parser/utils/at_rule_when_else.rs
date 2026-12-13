@@ -29,7 +29,7 @@ pub fn match_at_rule_when_else_syntax(arena: &AstArena, stream: &mut Vec<u32>, c
         let current = stream[i];
         match t(current) {
             EnumToken::IdenTokenType => {
-                let val = arena.resolve_string(arena.string_value.get(current)).to_lowercase();
+                let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(current)));
                 if val == "and" || val == "or" {
                     arena.data_types.set(current, if val == "or" { EnumToken::OrTokenType } else { EnumToken::AndTokenType });
                     stack.push(current);
@@ -52,7 +52,7 @@ pub fn match_at_rule_when_else_syntax(arena: &AstArena, stream: &mut Vec<u32>, c
                 }
                 let end_j = j.min(stream.len().saturating_sub(1));
                 let slice: Vec<u32> = stream[i..(j + 1).min(stream.len())].to_vec();
-                let func_name = arena.resolve_string(arena.string_value.get(current)).to_lowercase();
+                let func_name = arena.resolve_string(arena.lower_string_id(arena.string_value.get(current)));
                 let is_supports_function = t(current) == EnumToken::SupportsFunctionTokenDefType;
                 let func_type = tokens_func_def_map(t(current)).unwrap_or(0);
                 let parens = arena.create_token(EnumToken::StartParensTokenType, TokenValue::None, None);

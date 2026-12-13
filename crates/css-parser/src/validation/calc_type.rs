@@ -12,6 +12,7 @@
 //! checked.
 
 use crate::ast::arena::{AstArena, TokenField};
+use crate::ast::strings::SharedStr;
 use crate::ast::types::EnumToken;
 use crate::syntax::constants::is_function_def_type;
 
@@ -131,7 +132,7 @@ fn multiply(a: TypeResult, b: TypeResult, sign: i32) -> TypeResult {
 /// strategy of `round()`)
 struct Argument {
     typed: TypeResult,
-    ident: Option<String>,
+    ident: Option<SharedStr>,
 }
 
 impl Argument {
@@ -259,8 +260,8 @@ fn argument_of(arena: &AstArena, tokens: &[u32]) -> Argument {
     }
 }
 
-fn lower(arena: &AstArena, token: u32) -> String {
-    arena.with_string(arena.string_value.get(token), |s| s.to_ascii_lowercase())
+fn lower(arena: &AstArena, token: u32) -> SharedStr {
+    arena.resolve_string(arena.lower_string_id(arena.string_value.get(token)))
 }
 
 /// the type of a parsed math function
@@ -442,6 +443,13 @@ impl RangeParser<'_> {
             }
         }
     }
+}
+
+/// true if two values of a calculation can be added (`+`, `-`): they have the same type, or one is a percentage and the
+/// other is a base type (`0% + 1px`, `0px + 1em`). `0px + 1s` and `0 + 1px` cannot be added. the values that cannot be
+/// typed (`var()`) can be added
+pub fn can_add(arena: &AstArena, a: u32, b: u32) -> bool {
+    !matches!(add(token_type(arena, a), token_type(arena, b)), Invalid)
 }
 
 /// the type of a syntax: its base type (None: a number), and whether it accepts percentages

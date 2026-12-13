@@ -3,6 +3,7 @@
 use super::r#type::FeatureWalkMode;
 use super::{FeatureResult, MinifyFeature, SharedFeature};
 use crate::ast::arena::AstArena;
+use crate::ast::cache::ArenaMemos;
 use crate::ast::minify::MinifyContext;
 use crate::ast::mixins::utils::move_result;
 use crate::ast::types::{EnumAstNodeStatus, EnumToken};
@@ -23,7 +24,7 @@ const ACCEPT: [u8; 3] = [EnumToken::RuleNodeType, EnumToken::AtRuleNodeType, Enu
 
 impl ComputeShorthandFeature {
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
-        if options.compute_shorthand == Some(true) {
+        if options.has_feature(crate::ast::types::Features::COMPUTE_SHORTHAND) {
             features.push(Rc::new(RefCell::new(ComputeShorthandFeature)));
         }
     }
@@ -42,13 +43,14 @@ impl MinifyFeature for ComputeShorthandFeature {
         FeatureWalkMode::Post
     }
 
-    fn run(&mut self, arena: &AstArena, ast: u32, options: &ParserOptions, _parent: u32, context: &mut MinifyContext, _mode: u32) -> FeatureResult {
+    fn run(&mut self, arena: &AstArena, ast: u32, options: &ParserOptions, _parent: u32, _context: &mut MinifyContext, _mode: u32) -> FeatureResult {
         if arena.flags.get(ast) & EnumAstNodeStatus::HasChildren == 0 || arena.first_child.get(ast) == 0 {
             return FeatureResult::None;
         }
         let t = |x: u32| arena.data_types.get(x);
-        // the keys of the declarations are shared by the rules of the minification
-        let memo: Rc<RefCell<DeclarationMemo>> = context.get_or_insert_with("declarations", || Rc::new(RefCell::new(DeclarationMemo::default()))).clone();
+        // the keys, the templates and the computed shorthands of the declarations are shared by the arena, see
+        // ArenaMemos
+        let memo: Rc<RefCell<DeclarationMemo>> = ArenaMemos::of(arena).declarations.get_or_insert_with(|| Rc::new(RefCell::new(DeclarationMemo::default()))).clone();
         let mut do_not_sort = false;
         let mut descriptors = None;
         let mut is_function = false;
@@ -79,6 +81,8 @@ impl MinifyFeature for ComputeShorthandFeature {
             let mut first = 0u32;
             // at-rule without a block that ends the segment
             let mut boundary = 0u32;
+            // the declarations of the segment and their leading comments, in order
+            let mut nodes: Vec<u32> = Vec::new();
             while child != 0 {
                 let mut last = child;
                 if !do_not_sort {
@@ -101,7 +105,7 @@ impl MinifyFeature for ComputeShorthandFeature {
                     while node != next {
                         let next_node = arena.next_sibling.get(node);
                         arena.detach(node);
-                        list.add_declaration(arena, node);
+                        nodes.push(node);
                         node = next_node;
                     }
                 } else if first == 0 {
@@ -110,6 +114,16 @@ impl MinifyFeature for ComputeShorthandFeature {
                 child = next;
             }
             if has_declarations {
+                // the declarations overridden by a valid declaration that follows them are removed, from the last to
+                // the first: the overridden declarations are not validated
+                if !do_not_sort {
+                    list.remove_overridden(arena, &mut nodes);
+                }
+                for &node in &nodes {
+                    if node != 0 {
+                        list.add_declaration(arena, node);
+                    }
+                }
                 // the declarations are inserted before the rules of the segment
                 let reference = if first != 0 { first } else { boundary };
                 for node in list.iterate(arena) {

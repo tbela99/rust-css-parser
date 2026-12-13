@@ -121,7 +121,7 @@ pub struct ComputePrefixFeature;
 
 impl ComputePrefixFeature {
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
-        if options.remove_prefix == Some(true) {
+        if options.has_feature(crate::ast::types::Features::REMOVE_PREFIXES) {
             features.push(Rc::new(RefCell::new(ComputePrefixFeature)));
         }
     }
@@ -252,7 +252,7 @@ fn webkit_linear_to_linear_gradient(arena: &AstArena, token: u32) {
             let degrees = if typ == EnumToken::NumberTokenType { arena.numeric_value.get(t) } else { arena.numeric_value.get(to_degrees(arena, t)) };
             arena.numeric_value.set(t, (90.0 - degrees) % 360.0);
         } else if typ == EnumToken::IdenTokenType {
-            let key = arena.resolve_string(arena.string_value.get(t)).to_lowercase();
+            let key = arena.resolve_string(arena.lower_string_id(arena.string_value.get(t)));
             match key.as_str() {
                 "right" | "left" => {
                     let replacement = [iden(arena, "to"), ws(arena), iden(arena, if key == "right" { "left" } else { "right" })];

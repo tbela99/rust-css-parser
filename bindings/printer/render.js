@@ -1,6 +1,6 @@
 import { runtimeOf } from "../core.js";
 import "../ast/arena.js";
-import { RenderResult } from "./result.js";
+import { formatStats, RenderResult } from "./result.js";
 import { SourceMap } from "./sourcemap.js";
 
 /**
@@ -15,7 +15,7 @@ export class RenderMemo {
  * a render result from the rust result
  */
 export function renderResult(result) {
-    return new RenderResult(result.write, result.errors, result.stats, result.map == null ? undefined : new SourceMap(result.map), result.codeLength);
+    return new RenderResult(result.write, result.errors, formatStats(result.stats), result.map == null ? undefined : new SourceMap(result.map), result.codeLength);
 }
 
 export function doRender(arena, data, options = {}, mapping, memo) {

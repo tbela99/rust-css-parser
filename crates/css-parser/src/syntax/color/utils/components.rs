@@ -1,6 +1,7 @@
 //! Port of `src/syntax/color/utils/components.ts`.
 
 use crate::ast::arena::{AstArena, TokenValue};
+use crate::parser::utils::text::lowercase;
 use crate::ast::types::{ColorType, EnumToken};
 use crate::parser::utils::text::equals_ignore_case;
 use crate::syntax::color::hex::expand_hex_value;
@@ -32,7 +33,7 @@ pub fn get_color_components(arena: &AstArena, token: u32) -> Option<Vec<u32>> {
             return None;
         }
         // typescript throws when the name is not a color name
-        let value = expand_hex_value(if kin == ColorType::LIT { color_name_to_hex(&val.to_lowercase())? } else { &val });
+        let value = expand_hex_value(if kin == ColorType::LIT { color_name_to_hex(&lowercase(&val))? } else { &val });
         let pairs = hex_pairs(value.get(1..).unwrap_or(""));
         if pairs.is_empty() {
             return None;
@@ -56,9 +57,8 @@ pub fn get_color_components(arena: &AstArena, token: u32) -> Option<Vec<u32>> {
             typ,
             EnumToken::LiteralTokenType | EnumToken::CommentTokenType | EnumToken::CommaTokenType | EnumToken::WhitespaceTokenType
         ) {
-            if matches!(typ, EnumToken::FunctionTokenType | EnumToken::WildCardFunctionTokenType | EnumToken::MathFunctionTokenType)
-                && arena.with_string(arena.string_value.get(child), |name| equals_ignore_case("var", name))
-            {
+            // the value of var(), env(), if(), attr() and of a custom function call is not known
+            if crate::syntax::constants::is_substitution_type(typ) {
                 return None;
             }
             if typ == EnumToken::ColorTokenType && equals_ignore_case("currentcolor", &arena.resolve_string(arena.string_value.get(child))) {

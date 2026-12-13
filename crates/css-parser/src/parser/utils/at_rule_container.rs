@@ -69,6 +69,8 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
         let mut success = true;
         let mut scopes: Vec<(bool, bool)> = vec![(false, false)];
         let mut stack: Vec<u32> = Vec::new();
+        // the calc() expression that is closed is malformed, see below
+        let mut calc_malformed = false;
         let mut tokens: Vec<u32> = Vec::new();
         let mut expect_and_or = false;
         let mut i = 0usize;
@@ -105,6 +107,61 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
                 i += 1;
                 continue;
             }
+            // the top of the stack is a calc() expression, an expression in parentheses in a calc() expression or an
+            // operator of the expression: the operators are checked. an operator is on the stack until the next operator
+            // or `)`, like `(` until `)`: one value follows the operator, or the start of the expression. `calc(1px +)`,
+            // `calc( + 1px)`, `calc(1px 2px)` are malformed
+            // the expression is the top of the stack, or the entry under the parentheses on top of the stack
+            let open = match stack.len() {
+                0 => 0,
+                n if n > 1 && t(stack[n - 1]) == EnumToken::StartParensTokenType => stack[n - 2],
+                n => stack[n - 1],
+            };
+            let mut expression = open != 0
+                && (matches!(t(open), EnumToken::Add | EnumToken::Sub | EnumToken::Mul | EnumToken::Div)
+                    || (t(open) == EnumToken::MathFunctionTokenDefType && arena.string_equals_ignore_case(arena.string_value.get(open), "calc")));
+            if expression {
+                match t(current) {
+                    EnumToken::Plus => arena.data_types.set(current, EnumToken::Add),
+                    EnumToken::Star => arena.data_types.set(current, EnumToken::Mul),
+                    EnumToken::LiteralTokenType => {
+                        if arena.string_equals(arena.string_value.get(current), "-") {
+                            arena.data_types.set(current, EnumToken::Sub);
+                        } else if arena.string_equals(arena.string_value.get(current), "/") {
+                            arena.data_types.set(current, EnumToken::Div);
+                        }
+                    }
+                    _ => {}
+                }
+                let operator = matches!(t(current), EnumToken::Add | EnumToken::Sub | EnumToken::Mul | EnumToken::Div);
+                if operator || t(current) == EnumToken::EndParensTokenType {
+                    let open = stack[stack.len() - 1];
+                    let mut values = 0;
+                    let mut j = tokens.len() - 1;
+                    while j > 0 && tokens[j - 1] != open {
+                        j -= 1;
+                        if !is_ws(arena, tokens[j]) {
+                            values += 1;
+                        }
+                    }
+                    if values != 1 {
+                        calc_malformed = true;
+                    }
+                    if matches!(t(open), EnumToken::Add | EnumToken::Sub | EnumToken::Mul | EnumToken::Div) {
+                        stack.pop();
+                    }
+                }
+                // the operands and the operators are the arguments of calc(), they are not read as a query
+                if t(current) != EnumToken::EndParensTokenType {
+                    if operator {
+                        stack.push(current);
+                    }
+                    i += 1;
+                    continue;
+                }
+                // the calc() expression is closed, not the parentheses
+                expression = stack.last().is_some_and(|&s| t(s) == EnumToken::MathFunctionTokenDefType);
+            }
             let top = |stack: &Vec<u32>| stack.last().map(|&s| t(s));
             'sw: {
                 match t(current) {
@@ -115,7 +172,7 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
                     | EnumToken::GteTokenType
                     | EnumToken::DelimTokenType => stack.push(current),
                     EnumToken::IdenTokenType => {
-                        let val = arena.resolve_string(arena.string_value.get(current)).to_lowercase();
+                        let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(current)));
                         if val == "not" {
                             arena.data_types.set(current, EnumToken::NotTokenType);
                             stack.push(current);
@@ -188,7 +245,7 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
                                 }
                             }
                             // calc() is computed, like in a media query: `(width >= calc(100px * 4))` is `(width>=400px)`
-                            if options.compute_calc_expression == Some(true) {
+                            if options.has_feature(crate::ast::types::Features::COMPUTE_CALC_EXPRESSION) {
                                 for value in values.iter_mut() {
                                     if t(*value) == EnumToken::MathFunctionTokenType && arena.string_equals_ignore_case(arena.string_value.get(*value), "calc") {
                                         let computed = evaluate(arena, &[*value]);
@@ -231,10 +288,17 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
                             arena.data_types.set(func, tokens_func_def_map(t(func)).unwrap_or(0));
                             arena.set_token_list(func, &without_comma_whitespace(arena, &trimmed(arena, &slice(&tokens, index + 1, tokens.len() as isize - 1))));
                             arena.span_location(func, func, current);
-                            // the arguments of calc() are an expression, like in a declaration
-                            if t(func) == EnumToken::MathFunctionTokenType && arena.string_equals_ignore_case(arena.string_value.get(func), "calc") && arena.token_count(func) > 0 {
-                                let expression = build_expression(arena, &arena.tokens(func));
-                                arena.set_token_list(func, &[expression]);
+                            // the arguments of calc() are an expression, like in a declaration. the expression is checked
+                            // while its tokens are read: a malformed expression is invalid
+                            if expression && t(func) == EnumToken::MathFunctionTokenType {
+                                if calc_malformed {
+                                    calc_malformed = false;
+                                    success = false;
+                                    errors.push(drop_error(arena, "malformed calc() expression".into(), func, options));
+                                } else {
+                                    let expression = build_expression(arena, &arena.tokens(func));
+                                    arena.set_token_list(func, &[expression]);
+                                }
                             }
                             empty_message = format!("expecting '<{}-query>'", arena.resolve_string(arena.string_value.get(func)));
                         } else {

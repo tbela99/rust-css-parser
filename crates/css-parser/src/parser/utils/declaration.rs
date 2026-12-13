@@ -7,17 +7,56 @@ use crate::ast::types::{ColorType, EnumAstNodeStatus, EnumToken};
 use crate::options::ParserOptions;
 use crate::parser::utils::text::{equals_ignore_case, lowercase};
 use crate::syntax::constants::{
-    color_name_to_hex, is_function_def_type, non_standard_colors, tokens_func_def_map, tokens_map, trim_token_space,
+    color_name_to_hex, is_function_def_type, is_substitution_type, non_standard_colors, tokens_func_def_map, tokens_map, trim_token_space,
     DEPRECATED_SYSTEM_COLORS, SYSTEM_COLORS,
 };
-use crate::syntax::syntax::{is_color, is_color_name, is_white_space, parse_color, renamed_standard_properties};
+use crate::syntax::color::utils::validate::{leaf_operand, math_type_at, ColorStatus, MathType};
+use crate::syntax::color::utils::color_type::{alias_color_space, is_hdr_color};
+use crate::syntax::syntax::{find_unknown_unit, get_color_status, is_color, is_color_name, is_valid_color, is_white_space, parse_color, renamed_standard_properties};
 use crate::types::ErrorDescription;
 use crate::validation::config::{get_parsed_syntax, get_syntax_rule};
-use crate::validation::match_::{match_declaration_syntax, token_location, trim_array, Syntax};
+use crate::validation::match_::{match_declaration_syntax, token_location, trim_array, validation_cache, Syntax};
 use crate::validation::parser::typedef::{ValidationSyntaxGroupEnum, ValidationTokenEnum};
 use crate::validation::utils::list::split_token_list;
 use std::rc::Rc;
 use crate::ast::strings::SharedStr;
+
+/// the flags set by the check of the arguments of a color, see [`check_color`]
+const COLOR_CHECK_FLAGS: u32 = EnumAstNodeStatus::LegacyColorSyntax | EnumAstNodeStatus::ModernColorSyntax | EnumAstNodeStatus::ValidationFailed;
+
+/// the status of a color whose arguments are checked (see [`get_color_status`]), the flags the check sets on the color
+/// and the message of the last error (`ColorCheck`)
+#[derive(Clone)]
+pub struct ColorCheck {
+    pub status: ColorStatus,
+    pub flags: u32,
+    pub message: Option<Rc<str>>,
+}
+
+/// check a color and its arguments when it is parsed (`checkColor()`), see [`get_color_status`]. the check only depends
+/// on the structure of the color (its tokens and the invalid colors it contains): identical colors are checked once per
+/// arena (a memo of the validation cache of the arena, see [`validation_cache`]), the flags of the check are set on the
+/// other occurrences. a color already checked (a flag of the check is set) is checked again
+pub fn check_color(arena: &AstArena, token: u32) -> ColorCheck {
+    let cache = if arena.flags.get(token) & COLOR_CHECK_FLAGS == 0 { validation_cache(arena, true) } else { None };
+    let slot = cache.as_ref().map(|cache| cache.borrow_mut().colors.get_or_insert_with(Default::default).token(arena, token));
+    if let (Some(cache), Some(slot)) = (&cache, slot) {
+        let cached = cache.borrow().colors.as_ref().and_then(|memo| memo.get(slot)).cloned();
+        if let Some(check) = cached {
+            arena.flags.set(token, arena.flags.get(token) | check.flags);
+            return check;
+        }
+    }
+    let mut errors: Vec<ErrorDescription> = Vec::new();
+    let status = get_color_status(arena, token, Some(&mut errors), true);
+    let check = ColorCheck { status, flags: arena.flags.get(token) & COLOR_CHECK_FLAGS, message: errors.last().map(|e| Rc::from(e.message.as_str())) };
+    if let (Some(cache), Some(slot)) = (cache, slot) {
+        if let Some(memo) = cache.borrow_mut().colors.as_mut() {
+            memo.set(slot, check.clone());
+        }
+    }
+    check
+}
 
 /// normalize the whitespace and the dots of a grid template string
 fn parse_grid_template(template: &str) -> String {
@@ -58,17 +97,80 @@ fn parse_grid_template(template: &str) -> String {
 }
 
 /// parse the color of an identifier or a color token
+/// the line names of a grid property: the identifiers between `[` and `]` are a line names token
+/// (`EnumToken::LineNamesTokenType`), in the arguments of the functions too (`repeat(2, [a] 1fr)`)
+///
+/// returns the tokens, with the line names, or None when they are unchanged
+fn parse_line_names(arena: &AstArena, tokens: &[u32]) -> Option<Vec<u32>> {
+    let mut result: Option<Vec<u32>> = None;
+    let mut i = 0;
+    loop {
+        let list: &[u32] = result.as_deref().unwrap_or(tokens);
+        if i >= list.len() {
+            break;
+        }
+        let token = list[i];
+        if arena.data_types.get(token) == EnumToken::AttrStartTokenType {
+            let mut j = i + 1;
+            while j < list.len()
+                && matches!(arena.data_types.get(list[j]), EnumToken::IdenTokenType | EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType)
+            {
+                j += 1;
+            }
+            if j == list.len() || arena.data_types.get(list[j]) != EnumToken::AttrEndTokenType {
+                i += 1;
+                continue;
+            }
+            let names_token = arena.create_token(EnumToken::LineNamesTokenType, TokenValue::None, None);
+            arena.set_span(names_token, arena.get_source_id(token), arena.get_span_start(token), arena.get_span_end(list[j]));
+            // the identifiers, separated by a whitespace: `[a b]`
+            let mut names: Vec<u32> = Vec::new();
+            for &k in &list[i + 1..j] {
+                if arena.data_types.get(k) == EnumToken::IdenTokenType {
+                    if !names.is_empty() {
+                        names.push(arena.create_token(EnumToken::WhitespaceTokenType, TokenValue::None, None));
+                    }
+                    names.push(k);
+                }
+            }
+            arena.set_token_list(names_token, &names);
+            let mut values = result.take().unwrap_or_else(|| tokens.to_vec());
+            values.splice(i..=j, [names_token]);
+            result = Some(values);
+            i += 1;
+            continue;
+        }
+        if arena.first_token.get(token) != 0 && arena.data_types.get(token) != EnumToken::LineNamesTokenType {
+            let children = arena.tokens(token);
+            if let Some(values) = parse_line_names(arena, &children) {
+                arena.set_token_list(token, &values);
+            }
+        }
+        i += 1;
+    }
+    result
+}
+
 fn parse_color_token(arena: &AstArena, value: u32) {
     let t = arena.data_types.get(value);
-    if (t == EnumToken::IdenTokenType || t == EnumToken::ColorTokenType) && is_color(arena, value, None) {
+    if t == EnumToken::IdenTokenType && is_color(arena, value, None) {
         parse_color(arena, value);
+    } else if t == EnumToken::ColorTokenType {
+        // a valid color that cannot be converted is parsed: rgb(var(--a) 0 0)
+        if is_valid_color(arena, value, None) {
+            parse_color(arena, value);
+        }
     }
 }
 
-/// parse the color of an identifier
-fn parse_color_ident(arena: &AstArena, value: u32) {
+/// parse the color of an identifier. `has_hdr_color`: the value visited contains an hdr color, see
+/// `EnumAstNodeStatus::HdrColor`
+fn parse_color_ident(arena: &AstArena, value: u32, has_hdr_color: &mut bool) {
     if arena.data_types.get(value) == EnumToken::IdenTokenType && is_color(arena, value, None) {
         parse_color(arena, value);
+    } else if !*has_hdr_color && is_hdr_color(arena, value) && is_color(arena, value, None) {
+        // the hdr colors are validated like the other colors: the colors that have a valid syntax are lowered
+        *has_hdr_color = true;
     }
 }
 
@@ -84,6 +186,118 @@ fn location_error(arena: &AstArena, message: &str, node: u32, options: &ParserOp
     error
 }
 
+/// the token that makes an invalid color invalid (see [`get_color_status`]), the color when it is valid. the color is
+/// checked again: the check of a color marked as invalid stops at its flag, the flags are restored. a color that
+/// contains an invalid color points to the token that makes that color invalid
+pub fn color_error_node(arena: &AstArena, mut color: u32) -> u32 {
+    while arena.data_types.get(color) == EnumToken::ColorTokenType
+        && arena.flags.get(color) & EnumAstNodeStatus::ValidationFailed != 0
+    {
+        let flags = arena.flags.get(color);
+        let mut errors: Vec<ErrorDescription> = Vec::new();
+        arena.flags.set(color, flags & !EnumAstNodeStatus::ValidationFailed);
+        get_color_status(arena, color, Some(&mut errors), true);
+        arena.flags.set(color, flags);
+        match errors.last().and_then(|error| error.node) {
+            Some(node) if node != color && node != 0 => color = node,
+            _ => break,
+        }
+    }
+    color
+}
+
+/// the token an error points to (`ErrorDescription::node`): the token of an invalid color that makes it invalid (see
+/// [`color_error_node`]), the operand of a math function whose operands have incompatible types: `2deg` in
+/// `min(1px, 2deg)`. other tokens are returned as they are
+pub fn error_node(arena: &AstArena, node: u32) -> u32 {
+    if node == 0 {
+        return node;
+    }
+    if arena.data_types.get(node) == EnumToken::ColorTokenType
+        && arena.flags.get(node) & EnumAstNodeStatus::ValidationFailed != 0
+    {
+        return color_error_node(arena, node);
+    }
+    if arena.data_types.get(node) == EnumToken::MathFunctionTokenType {
+        let error = std::cell::Cell::new(0u32);
+        if math_type_at(arena, node, None, Some(&error)) == MathType::INVALID && error.get() != 0 {
+            return leaf_operand(arena, error.get());
+        }
+    }
+    node
+}
+
+/// the location of an error: the location of the token, of the closest of its parents that has one when it has none.
+/// `None` when there is no source
+pub fn error_location(arena: &AstArena, options: &ParserOptions, mut node: u32) -> Option<(Option<Rc<str>>, u32, u32)> {
+    while node != 0 && arena.flags.get(node) & EnumAstNodeStatus::HasLocation == 0 {
+        node = arena.parents.get(node);
+    }
+    if node == 0 {
+        return None;
+    }
+    token_location(arena, node, options)
+}
+
+/// point an error of the validation to the token that is not valid, with its location, see [`error_node`]. an error
+/// without a token (a value that ends before a mandatory syntax) is located at the last token of the value
+pub fn precise_error(arena: &AstArena, options: &ParserOptions, error: &mut ErrorDescription, tokens: &[u32]) {
+    let node = error.node.filter(|&node| node != 0).map(|node| error_node(arena, node));
+    match node {
+        Some(node) if Some(node) != error.node => {
+            error.node = Some(node);
+            if let Some(location) = error_location(arena, options, node) {
+                error.location = Some(location);
+            }
+        }
+        _ if error.location.is_none() => {
+            error.location = error_location(arena, options, node.or(tokens.last().copied()).unwrap_or(0));
+        }
+        _ => {}
+    }
+}
+
+/// the syntax of a declaration: the syntax of the property, or of the descriptor of the at-rule that contains it. None
+/// when the property or the descriptor is not known. `lower_nam`: the lowercase name of the declaration, `is_at_rule`:
+/// the declaration is in the block of an at-rule, `pn`: the name of the at-rule
+fn get_declaration_syntax(lower_nam: &str, is_at_rule: bool, pn: Option<&str>) -> Option<Rc<Vec<Syntax>>> {
+    let mut syntax_rules: Option<Rc<Vec<Syntax>>> = None;
+    if is_at_rule && pn != Some("import") && pn != Some("supports") && pn != Some("media") {
+        if let Some(rules) = get_syntax_rule(ValidationSyntaxGroupEnum::AtRules, &format!("@{}", pn.unwrap_or("null"))) {
+            syntax_rules = match rules.get_property_descriptors() {
+                Some(descriptors) => descriptors.get(lower_nam).cloned(),
+                None => {
+                    if rules.accept_any_declaration && rules.accept_any_rule {
+                        get_parsed_syntax(ValidationSyntaxGroupEnum::Declarations, lower_nam)
+                    } else {
+                        rules.get_block_rules()
+                    }
+                }
+            };
+        }
+    } else {
+        syntax_rules = get_parsed_syntax(ValidationSyntaxGroupEnum::Declarations, lower_nam);
+    }
+    // <declaration-list>, <declaration-rule-list> or <block-contents>
+    let generic = syntax_rules.as_ref().is_none_or(|s| {
+        s.len() == 1
+            && s[0].typ == ValidationTokenEnum::PropertyType
+            && matches!(s[0].val_str(), "declaration-list" | "declaration-rule-list" | "block-contents")
+    });
+    if generic {
+        syntax_rules = if is_at_rule && matches!(pn, Some("swash" | "annotation" | "ornaments" | "stylistic" | "historical-forms")) {
+            get_parsed_syntax(ValidationSyntaxGroupEnum::Syntaxes, "font-feature-custom-ident")
+        } else if is_at_rule && pn == Some("styleset") {
+            get_parsed_syntax(ValidationSyntaxGroupEnum::Syntaxes, "font-feature-custom-ident-list")
+        } else if is_at_rule && pn == Some("character-variant") {
+            get_parsed_syntax(ValidationSyntaxGroupEnum::Syntaxes, "font-feature-custom-ident-character-variant")
+        } else {
+            get_parsed_syntax(ValidationSyntaxGroupEnum::Declarations, lower_nam)
+        };
+    }
+    syntax_rules
+}
+
 /// parse a declaration: the name token followed by the colon and the value tokens
 pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option<u32>, options: &ParserOptions, errors: &mut Vec<ErrorDescription>) -> u32 {
     let t = |x: u32| arena.data_types.get(x);
@@ -96,6 +310,11 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
     let pn = parent_nam.as_deref();
     let mut syntax_rules: Option<Rc<Vec<Syntax>>> = None;
     let mut success = true;
+    // the value contains a color whose arguments are invalid: the declaration is invalid
+    let mut invalid_value = false;
+    // the value contains a malformed calc() expression: the declaration is malformed, it is always dropped, whatever the
+    // values of `validation` and `lenient`, a custom property included
+    let mut malformed_value = false;
     let mut has_important_flag = false;
     let validate = options.validation == Some(true);
     if let Some(renamed) = renamed_standard_properties(&nam) {
@@ -126,39 +345,17 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
     tokens.truncate(end);
     tokens.drain(..start.min(end));
     let lower_nam = lowercase(&nam);
-    if validate && t(name) == EnumToken::IdenTokenType {
-        if is_at_rule && pn != Some("import") && pn != Some("supports") && pn != Some("media") {
-            if let Some(rules) = get_syntax_rule(ValidationSyntaxGroupEnum::AtRules, &format!("@{}", pn.unwrap())) {
-                syntax_rules = match rules.get_property_descriptors() {
-                    Some(descriptors) => descriptors.get(&*lower_nam).cloned(),
-                    None => {
-                        if rules.accept_any_declaration && rules.accept_any_rule {
-                            get_parsed_syntax(ValidationSyntaxGroupEnum::Declarations, &lower_nam)
-                        } else {
-                            rules.get_block_rules()
-                        }
-                    }
-                };
-            }
-        } else {
-            syntax_rules = get_parsed_syntax(ValidationSyntaxGroupEnum::Declarations, &lower_nam);
-        }
-        let generic = syntax_rules.as_ref().is_none_or(|s| {
-            s.len() == 1
-                && s[0].typ == ValidationTokenEnum::PropertyType
-                && matches!(s[0].val_str(), "declaration-list" | "declaration-rule-list" | "block-contents")
-        });
-        if generic {
-            syntax_rules = if is_at_rule && matches!(pn, Some("swash" | "annotation" | "ornaments" | "stylistic" | "historical-forms")) {
-                get_parsed_syntax(ValidationSyntaxGroupEnum::Syntaxes, "font-feature-custom-ident")
-            } else if is_at_rule && pn == Some("styleset") {
-                get_parsed_syntax(ValidationSyntaxGroupEnum::Syntaxes, "font-feature-custom-ident-list")
-            } else if is_at_rule && pn == Some("character-variant") {
-                get_parsed_syntax(ValidationSyntaxGroupEnum::Syntaxes, "font-feature-custom-ident-character-variant")
-            } else {
-                get_parsed_syntax(ValidationSyntaxGroupEnum::Declarations, &lower_nam)
-            };
-        }
+    // a dimension whose unit is not known: the declaration is unknown, like a rule that contains an unknown pseudo
+    // (`width: 10foo`). it is preserved in lenient mode, rejected otherwise, whatever the value of `validation`: its
+    // syntax is not matched. the value of a custom property is any value
+    let unknown_unit: u32 = if t(name) == EnumToken::IdenTokenType && !equals_ignore_case("composes", &nam) {
+        find_unknown_unit(arena, tokens)
+    } else {
+        0
+    };
+    // `composes` is a declaration of the CSS modules, it is parsed below: it is not validated
+    if validate && t(name) == EnumToken::IdenTokenType && !equals_ignore_case("composes", &nam) {
+        syntax_rules = get_declaration_syntax(&lower_nam, is_at_rule, pn);
     }
     if tokens.is_empty()
         && t(name) != EnumToken::DashedIdenTokenType
@@ -169,9 +366,20 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
         return create_declaration_node(arena, name, &tokens, EnumAstNodeStatus::Invalid, Some(vec![error]));
     }
     let mut stack = crate::utils::pool::PooledVec::new();
+    // the state of the open calc() expression, reset when the outermost calc() is open: malformed (an operator without
+    // an operand, operands without an operator), or containing a substitution function that may complete it:
+    // `calc(1px var(--op) 2px)`
+    let mut calc_malformed = false;
+    let mut calc_substitution = false;
+    // the errors of the validation of the value: they are removed when the value is malformed, the malformed expression
+    // is reported
+    let validation_start = errors.len();
+    let mut validation_end = validation_start;
     let mut result_errors: Option<Vec<ErrorDescription>> = None;
     let mut has_result = false;
-    if let Some(rules) = &syntax_rules {
+    // `result?.success === true`
+    let mut result_success = false;
+    if let Some(rules) = syntax_rules.as_ref().filter(|_| unknown_unit == 0) {
         let do_not_validate = options.validation == Some(false);
         if do_not_validate {
             arena.visit_values(&tokens, |_, v| parse_color_token(arena, v));
@@ -179,10 +387,12 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
             let result = match_declaration_syntax(arena, rules, &tokens, options);
             has_result = true;
             success = result.success;
+            result_success = result.success;
             if success {
                 arena.visit_values(&tokens, |_, v| parse_color_token(arena, v));
             } else {
                 errors.extend(result.errors.iter().cloned());
+                validation_end = errors.len();
             }
             result_errors = Some(result.errors);
         }
@@ -191,12 +401,43 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
     while (i as usize) < tokens.len() {
         let token = tokens[i as usize];
         let tt = t(token);
+        // the top of the stack is a calc() expression, an expression in parentheses or an operator of the expression:
+        // the operators are checked. an operator is on the stack until the next operator or `)`, like `(` until `)`
+        let mut expression = !stack.is_empty()
+            && (matches!(
+                tt,
+                EnumToken::EndParensTokenType
+                    | EnumToken::Literal
+                    | EnumToken::Plus
+                    | EnumToken::Star
+                    | EnumToken::Add
+                    | EnumToken::Sub
+                    | EnumToken::Mul
+                    | EnumToken::Div
+                    | EnumToken::MathFunctionTokenDefType
+            ) || is_substitution_type(tt))
+            && {
+                let top = *stack.last().unwrap();
+                matches!(t(top), EnumToken::StartParensTokenType | EnumToken::Add | EnumToken::Sub | EnumToken::Mul | EnumToken::Div)
+                    || (t(top) == EnumToken::MathFunctionTokenDefType && arena.string_equals_ignore_case(arena.string_value.get(top), "calc"))
+            };
         if is_function_def_type(tt) || tt == EnumToken::StartParensTokenType || tt == EnumToken::BlockStartTokenType {
+            // a substitution function may complete the calc() expression: `calc(1px var(--op) 2px)`
+            if expression && is_substitution_type(tt) {
+                calc_substitution = true;
+            }
+            // the outermost calc() expression
+            else if !expression && tt == EnumToken::MathFunctionTokenDefType && arena.string_equals_ignore_case(arena.string_value.get(token), "calc") {
+                calc_malformed = false;
+                calc_substitution = false;
+            }
             stack.push(token);
             i += 1;
             continue;
         }
-        if tt == EnumToken::ColonTokenType && stack.is_empty() {
+        // a colon that is not in a function is not balanced: the declaration is invalid. the value of a custom property
+        // is any value: `--a: b:c`
+        if tt == EnumToken::ColonTokenType && stack.is_empty() && t(name) != EnumToken::DashedIdenTokenType {
             stack.push(token);
             i += 1;
             continue;
@@ -204,7 +445,7 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
         let top = stack.last().map(|&s| t(s));
         match tt {
             EnumToken::Literal => {
-                if top == Some(EnumToken::MathFunctionTokenDefType) {
+                if expression || top == Some(EnumToken::MathFunctionTokenDefType) {
                     if arena.string_equals(arena.string_value.get(token), "/") {
                         arena.data_types.set(token, EnumToken::Div);
                     } else if arena.string_equals(arena.string_value.get(token), "-") {
@@ -227,6 +468,30 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
                 }
             }
             EnumToken::EndParensTokenType => {
+                // the end of a calc() expression or of its parentheses: one value follows the operator on the stack, or
+                // the start of the expression, and the operator is closed: `calc(1px +)`, `calc()`, `calc(1px 2px)` are
+                // malformed
+                let mut top = top;
+                if expression {
+                    let open = *stack.last().unwrap();
+                    let mut values = 0;
+                    let mut index = i - 1;
+                    while tokens[index as usize] != open {
+                        if !matches!(t(tokens[index as usize]), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType) {
+                            values += 1;
+                        }
+                        index -= 1;
+                    }
+                    if values != 1 {
+                        calc_malformed = true;
+                    }
+                    if matches!(t(open), EnumToken::Add | EnumToken::Sub | EnumToken::Mul | EnumToken::Div) {
+                        stack.pop();
+                        top = stack.last().map(|&s| t(s));
+                    }
+                    // the calc() expression is closed, not the parentheses
+                    expression = top == Some(EnumToken::MathFunctionTokenDefType);
+                }
                 if top.is_some_and(|s| s == EnumToken::StartParensTokenType || is_function_def_type(s)) {
                     let open = *stack.last().unwrap();
                     let index = tokens.iter().position(|&x| x == open).unwrap();
@@ -243,6 +508,9 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
                     let end = range.iter().rposition(|x| !ws(x)).map_or(start, |e| e + 1);
                     arena.set_token_list(func, &range[start..end]);
                     tokens.drain(index + 1..i as usize);
+                    if t(func) == EnumToken::ColorTokenType {
+                        alias_color_space(arena, func);
+                    }
                     if t(func) == EnumToken::WildCardFunctionTokenType && arena.string_equals_ignore_case(arena.string_value.get(func), "if") {
                         build_if_function(arena, func);
                     } else if t(func) == EnumToken::UrlFunctionTokenType {
@@ -259,16 +527,65 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
                         }
                     }
                     i = index as isize;
-                    if t(func) == EnumToken::MathFunctionTokenType && arena.string_equals_ignore_case(arena.string_value.get(func), "calc") {
-                        let expression = build_expression(arena, &arena.tokens(func));
-                        arena.set_token_list(func, &[expression]);
+                    if expression {
+                        // the expression is checked while its tokens are read
+                        if !calc_malformed {
+                            let expression = build_expression(arena, &arena.tokens(func));
+                            arena.set_token_list(func, &[expression]);
+                        }
+                        // a substituted function may complete the expression: `calc(1px var(--op) 2px)`. the
+                        // expression is kept as it is, it is not evaluated
+                        else if calc_substitution {
+                            arena.flags.set(func, arena.flags.get(func) | EnumAstNodeStatus::Malformed);
+                            calc_malformed = false;
+                        }
+                        // a malformed expression: `calc(1px +)`, `calc( / 1px)`, `calc( + )`. the declaration is
+                        // malformed, a custom property included
+                        else {
+                            // the errors of the validation are not reported: the value is malformed
+                            if !malformed_value && validation_end > validation_start {
+                                errors.drain(validation_start..validation_end);
+                            }
+                            malformed_value = true;
+                            // the expressions that contain the expression are not reported
+                            calc_malformed = false;
+                            errors.push(location_error(arena, "malformed calc() expression", func, options));
+                        }
                     } else if t(func) == EnumToken::ColorTokenType {
-                        if is_color(arena, func, None) {
-                            parse_color(arena, func);
-                        } else {
-                            success = false;
+                        // the color type is set from the name of the function
+                        let unit = arena.unit.get(func);
+                        // a valid color may not be converted: `rgb(var(--a) 0 0)`, `rgb(from currentcolor r g b)`
+                        let check = check_color(arena, func);
+                        let status = check.status;
+                        parse_color(arena, func);
+                        // the arguments of the color are invalid (see check_color_arguments()): `rgb(300 0 0 / 2 3)`.
+                        // the color is kept, it is not converted. the declaration is invalid, except a custom
+                        // property: its value is any value, it is validated where it is used
+                        if status == ColorStatus::Invalid {
+                            if t(name) != EnumToken::DashedIdenTokenType {
+                                invalid_value = true;
+                                let message = check.message.as_deref().unwrap_or("invalid color");
+                                // the token that makes the color invalid: `50%` in
+                                // `hsl(from red h s l / max(alpha, 50%))`, located at the color when it has no location
+                                let node = color_error_node(arena, func);
+                                let mut error = location_error(arena, message, node, options);
+                                error.location = error_location(arena, options, node);
+                                errors.push(error);
+                            }
+                        }
+                        // `light-dark()` is a color or an image, it is validated with its definition
+                        // (`light-dark() = <light-dark-color> | <light-dark-image>`): `light-dark(url(a.png), var(--a))`
+                        else if status == ColorStatus::NotColor && !(t(func) == EnumToken::ColorTokenType && arena.color_type.get(func) == ColorType::LIGHT_DARK) {
+                            arena.color_type.set(func, ColorType::NONE);
+                            arena.unit.set(func, unit);
                             arena.data_types.set(func, EnumToken::FunctionTokenType);
-                            errors.push(location_error(arena, "invalid color", func, options));
+                            // a legacy Microsoft filter named like a color function (`name=value` arguments) is a value
+                            // of the syntax of the declaration: `filter: alpha(opacity=50)`
+                            // (`<-ms-filter-function-legacy>`). the other functions are invalid colors
+                            if !result_success || arena.find_token(func, |arena, t| arena.data_types.get(t) == EnumToken::DelimTokenType).is_none() {
+                                success = false;
+                                errors.push(location_error(arena, "invalid color", func, options));
+                            }
                         }
                     }
                     stack.pop();
@@ -296,6 +613,31 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
             EnumToken::ImportantTokenType => has_important_flag = true,
             _ => {}
         }
+        // an operator of the calc() expression: one value follows the operator on the stack, or the start of the
+        // expression, and the operator is closed. the operator is on the stack until the next operator or `)`, like `(`
+        // until `)`: `calc( + 1px)`, `calc(1px + * 2px)`, `calc(1px 2px + 3px)` are malformed. the operator is read again
+        // when the whitespace that follows it is removed
+        if expression
+            && stack.last() != Some(&token)
+            && matches!(t(token), EnumToken::Add | EnumToken::Sub | EnumToken::Mul | EnumToken::Div)
+        {
+            let open = *stack.last().unwrap();
+            let mut values = 0;
+            let mut index = i - 1;
+            while tokens[index as usize] != open {
+                if !matches!(t(tokens[index as usize]), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType) {
+                    values += 1;
+                }
+                index -= 1;
+            }
+            if values != 1 {
+                calc_malformed = true;
+            }
+            if matches!(t(open), EnumToken::Add | EnumToken::Sub | EnumToken::Mul | EnumToken::Div) {
+                stack.pop();
+            }
+            stack.push(token);
+        }
         if (i as usize) < tokens.len() && trim_token_space(t(tokens[i as usize])) {
             if ty(&tokens, i + 1) == Some(EnumToken::WhitespaceTokenType) {
                 tokens.remove(i as usize + 1);
@@ -309,6 +651,19 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
         }
         i += 1;
     }
+    // the errors of the validation point to the token that is not valid, now that the math functions are parsed and the
+    // colors are checked: the operand of a math function, the token that makes a color invalid
+    if !result_success {
+        if let Some(result_errors) = result_errors.as_mut() {
+            for error in result_errors.iter_mut() {
+                precise_error(arena, options, error, &tokens);
+            }
+            // the errors reported for the declaration are copies of the errors of the validation
+            if !malformed_value && validation_end <= errors.len() && validation_end - validation_start == result_errors.len() {
+                errors[validation_start..validation_end].clone_from_slice(result_errors);
+            }
+        }
+    }
     if let Some(&top) = stack.last() {
         errors.push(location_error(arena, "unbalanced token", top, options));
         if let Some(&last) = tokens.last() {
@@ -316,7 +671,9 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
         }
         return create_declaration_node(arena, name, &tokens, EnumAstNodeStatus::Invalid, result_errors);
     }
-    arena.visit_values(&tokens, |_, v| parse_color_ident(arena, v));
+    // the value contains an hdr color, see EnumAstNodeStatus::HdrColor
+    let mut hdr_color = false;
+    arena.visit_values(&tokens, |_, v| parse_color_ident(arena, v, &mut hdr_color));
     if matches!(&*nam, "grid" | "grid-template-areas" | "grid-template-rows" | "grid-template-columns") {
         let mut i = 0;
         while i < tokens.len() {
@@ -332,12 +689,54 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
             i += 1;
         }
     }
-    if validate && syntax_rules.is_none() && t(name) == EnumToken::IdenTokenType {
+    // the line names of the grid properties: `[a b]` is `'[' <custom-ident>* ']'`, see
+    // `EnumToken::LineNamesTokenType`, matched by the type `<line-names>` of the validation
+    if nam.starts_with("grid") {
+        if let Some(values) = parse_line_names(arena, &tokens) {
+            *tokens = values;
+        }
+    }
+    // an unknown declaration: the property, or the descriptor of the at-rule, has no syntax definition. it is looked up
+    // when the declarations are validated, or when the unknown declarations are rejected (`lenient: false`). it is
+    // preserved in lenient mode. `composes` is a declaration of the CSS modules
+    if t(name) == EnumToken::IdenTokenType
+        && !equals_ignore_case("composes", &nam)
+        && if validate {
+            syntax_rules.is_none()
+        } else {
+            options.lenient == Some(false) && get_declaration_syntax(&lower_nam, is_at_rule, pn).is_none()
+        }
+    {
         if let Some(&last) = tokens.last() {
             arena.span_location(name, name, last);
         }
-        let state = if has_important_flag { EnumAstNodeStatus::Unknown | EnumAstNodeStatus::ImportantDeclaration } else { EnumAstNodeStatus::Unknown };
+        if options.lenient == Some(false) && !invalid_value && !malformed_value {
+            errors.push(location_error(arena, "unknown declaration", name, options));
+        }
+        let state = if malformed_value {
+            EnumAstNodeStatus::Malformed
+        } else if invalid_value {
+            // lenient mode: the declaration is preserved
+            if options.lenient == Some(true) { EnumAstNodeStatus::ValidationFailed } else { EnumAstNodeStatus::Invalid }
+        } else {
+            EnumAstNodeStatus::Unknown
+        }
+            | if has_important_flag { EnumAstNodeStatus::ImportantDeclaration } else { 0 };
         return create_declaration_node(arena, name, &tokens, state, result_errors);
+    }
+    // a dimension whose unit is not known, see above. an invalid or a malformed value is not unknown
+    if unknown_unit != 0 && !invalid_value && !malformed_value {
+        if let Some(&last) = tokens.last() {
+            arena.span_location(name, name, last);
+        }
+        let mut error = location_error(arena, "unknown unit", unknown_unit, options);
+        if options.lenient != Some(false) {
+            error.action = crate::types::ErrorAction::Ignore;
+        } else {
+            errors.push(error.clone());
+        }
+        let state = EnumAstNodeStatus::Unknown | if has_important_flag { EnumAstNodeStatus::ImportantDeclaration } else { 0 };
+        return create_declaration_node(arena, name, &tokens, state, Some(vec![error]));
     }
     if equals_ignore_case("composes", &nam) {
         let index = tokens
@@ -372,15 +771,40 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
     if let Some(&last) = tokens.last() {
         arena.span_location(name, name, last);
     }
-    let mut state = if success {
+    let mut state = if malformed_value {
+        EnumAstNodeStatus::Malformed
+    } else if invalid_value {
+        // lenient mode: the declaration is preserved
+        if options.lenient == Some(true) { EnumAstNodeStatus::ValidationFailed } else { EnumAstNodeStatus::Invalid }
+    } else if success {
         if has_result { EnumAstNodeStatus::Validated } else { EnumAstNodeStatus::Unvalidated }
+    } else if validate && options.lenient != Some(true) {
+        // a declaration that does not match its syntax is invalid when the declarations are validated (`validation:
+        // true`) and lenient is false: it is dropped, like the error says. a visitor may preserve it with the state `ValidationFailed`
+        EnumAstNodeStatus::Invalid
     } else {
         EnumAstNodeStatus::ValidationFailed
     };
+    // a value that is the equivalent value of another token type is replaced when it is not longer (`remapUnits`):
+    // `opacity: 50%` is `opacity: .5`. the values that do not match the syntax are kept
+    if options.minify == Some(true) && (state == EnumAstNodeStatus::Validated || state == EnumAstNodeStatus::Unvalidated) {
+        crate::parser::declaration::remap::remap_units(
+            arena,
+            tokens.iter().copied(),
+            crate::parser::declaration::remap::remap_units_of(&lowercase(&nam)),
+        );
+    }
+    // the hdr colors of a valid declaration are lowered, see Features::HDR_COLORS
+    let lowers_hdr_color = hdr_color && (state == EnumAstNodeStatus::Validated || state == EnumAstNodeStatus::Unvalidated);
     if has_important_flag {
         state |= EnumAstNodeStatus::ImportantDeclaration;
     }
-    create_declaration_node(arena, name, &tokens, state, result_errors)
+    let node = create_declaration_node(arena, name, &tokens, state, result_errors);
+    // the flag is not a state: it is set on the node
+    if lowers_hdr_color {
+        arena.flags.set(node, arena.flags.get(node) | EnumAstNodeStatus::HdrColor);
+    }
+    node
 }
 
 /// `if()`: the conditions are split by semicolons into `IfConditionTokenType` / `IfElseConditionTokenType` tokens

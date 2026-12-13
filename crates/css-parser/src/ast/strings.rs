@@ -53,6 +53,11 @@ pub enum StringDerived {
     TransformKind = 2,
     /// true if the rules are allowed in the block of an at-rule (by name, without `@`), see `parse_selector()`
     AtRuleAcceptsRules = 3,
+    /// the pseudo class or pseudo element (`:name`, `::name`) is known, as a pseudo and as a pseudo function
+    /// (`:name()`), see `known_pseudo()`
+    KnownPseudo = 4,
+    /// the unit of a dimension is known, see `is_known_unit()`
+    KnownUnit = 5,
 }
 
 /// copy of a string table, see [`StringTable::export`]
@@ -317,7 +322,7 @@ thread_local! {
     static EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
 }
 
-fn next_epoch() -> u64 {
+pub(crate) fn next_epoch() -> u64 {
     EPOCH.with(|e| {
         let v = e.get();
         e.set(v + 1);
@@ -363,18 +368,20 @@ impl StringTable {
             cache: Vec::new(),
             value_units: HashMap::default(),
             epoch: next_epoch(),
-            hashes: vec![0; 256],
-            sources: vec![0; 256],
-            starts: vec![0; 256],
-            ends: vec![0; 256],
-            slots: vec![0; 512],
+            // small: the columns and the hash table grow by doubling. a small stylesheet (the most frequent call) does
+            // not allocate and clear the space of thousands of strings
+            hashes: vec![0; 16],
+            sources: vec![0; 16],
+            starts: vec![0; 16],
+            ends: vec![0; 16],
+            slots: vec![0; 32],
             texts: Vec::new(),
             utf8: Vec::new(),
             derived_values: Vec::new(),
             flags: Vec::new(),
             lowers: Vec::new(),
             builder: StringBuilder::new(),
-            pool: Vec::with_capacity(1024),
+            pool: Vec::new(),
         }
     }
 
@@ -1014,7 +1021,7 @@ impl StringTable {
     }
 
     fn rehash(&mut self) {
-        let mut size = 512;
+        let mut size = 32;
         while size < self.count as usize * 4 {
             size *= 2;
         }

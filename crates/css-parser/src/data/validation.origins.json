@@ -1,6 +1,6 @@
 {
  "declarations": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.1/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.2/css.json": [
    "-webkit-align-content",
    "-webkit-align-items",
    "-webkit-align-self",
@@ -992,7 +992,7 @@
   ]
  },
  "types": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.1/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.2/css.json": [
    "<a-n-plus-b>",
    "<absolute-size>",
    "<alt-text>",
@@ -1410,7 +1410,6 @@
    "calc-mix()",
    "calc-size()",
    "change()",
-   "circle()",
    "clamp()",
    "click()",
    "color-interpolate()",
@@ -1429,7 +1428,6 @@
    "drop-shadow()",
    "dynamic-range-limit-mix()",
    "element()",
-   "ellipse()",
    "exp()",
    "fade()",
    "filter()",
@@ -1675,10 +1673,12 @@
    "<whole-value>",
    "alpha()",
    "at-rule()",
+   "circle()",
    "color()",
    "color-layers()",
    "color-mix()",
    "contrast-color()",
+   "ellipse()",
    "env()",
    "font-format()",
    "font-tech()",
@@ -1691,7 +1691,7 @@
   ]
  },
  "selectors": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.1/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.2/css.json": [
    "&",
    "+",
    "::-webkit-input-placeholder",
@@ -1717,7 +1717,6 @@
    "::highlight()",
    "::interest-button",
    "::marker",
-   "::overscroll-backdrop",
    "::part()",
    "::picker()",
    "::picker-icon",
@@ -1860,8 +1859,12 @@
    ":target-within"
   ],
   "scripts/local-patch.json": [
+   ":-moz-focusring",
    ":-webkit-any()",
    ":-webkit-any-link",
+   "::-webkit-details-marker",
+   "::-webkit-outer-spin-button",
+   "::-webkit-search-decoration",
    "::slotted()",
    "::view-transition-group()",
    "::view-transition-image-pair()",
@@ -1887,7 +1890,7 @@
   ]
  },
  "atRules": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.1/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.2/css.json": [
    "@bottom-center",
    "@color-profile",
    "@container",
@@ -1954,7 +1957,7 @@
   ]
  },
  "descriptors": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.1/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.2/css.json": [
    "@color-profile/components",
    "@color-profile/rendering-intent",
    "@color-profile/src",
@@ -2087,6 +2090,7 @@
    "forced-colors",
    "grid",
    "height",
+   "horizontal-viewport-segments",
    "hover",
    "inverted-colors",
    "light-level",
@@ -2131,6 +2135,12 @@
    "cap",
    "ch",
    "cm",
+   "cqb",
+   "cqh",
+   "cqi",
+   "cqmax",
+   "cqmin",
+   "cqw",
    "dB",
    "deg",
    "dpcm",

@@ -1,7 +1,8 @@
 // the prepare script of the extensions (package.json): builds the package when it is installed from git, where dist/
 // is not committed, e.g. pnpm add "github:tbela99/rust-css-parser#v.next&path:/extensions/css-parser-wasm"
 // usage: node ../../scripts/prepare-extension.js napi|napi-musl|wasm
-// - napi, napi-musl: the javascript modules and the rust sources: the install script of the package builds the addon
+// - napi, napi-musl: the javascript modules and the N-API addon of the commit, built from the sources (the Rust
+//   toolchain is required; the musl addon on a musl system): a commit has no prebuilt addons
 // - wasm: the javascript modules and the WebAssembly module (the Rust toolchain and the wasm32 target are required)
 // nothing is done when dist/ exists, or by `npm install` at the root of the monorepo (it runs the prepare script of
 // the workspaces): there, `npm run build` builds the extensions
@@ -12,7 +13,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const name = process.argv[2];
-const targets = { napi: "napi-package", "napi-musl": "napi-musl-package", wasm: "wasm" };
+const targets = { napi: "napi", "napi-musl": "napi-musl", wasm: "wasm" };
 
 if (!(name in targets)) {
     console.error(`usage: node prepare-extension.js napi|napi-musl|wasm`);

@@ -1,5 +1,6 @@
 ---
 title: Guide
+description: "The guides of the Rust CSS parser and its N-API and WebAssembly builds: usage, architecture, minification, colors, CSS modules and the API reference."
 group: Documents
 category: Guides
 children:
@@ -9,6 +10,7 @@ children:
     - ./validation.md
     - ./css-module.md
     - ./minification.md
+    - ./colors.md
     - ./transform.md
     - ./sourcemap.md
     - ./plugins.md
@@ -30,10 +32,13 @@ children:
 - [Validation](./validation.md)
 - [CSS Modules](./css-module.md)
 - [Minification](./minification.md)
+- [Colors](./colors.md)
 - [Custom Transform](./transform.md)
 - [Sourcemap](./sourcemap.md)
 - [Plugins API](./plugins.md)
 - [Syntax Lowering](./syntax-lowering.md)
+    - [Mixins](./mixins.md)
+    - [Custom Functions](./custom-functions.md)
 - [Prefix Removal](./prefix-removal.md)
 - [Ast Manipulation](./ast.md)
 - [Arena Memory](./arena.md)

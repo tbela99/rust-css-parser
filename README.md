@@ -4,7 +4,7 @@ Rust port of [@tbela99/css-parser](https://github.com/tbela99/css-parser) 2.2.0:
 validator, minifier and renderer, for Node.js (N-API) and the browsers (WebAssembly), with the same JavaScript API as
 the TypeScript library.
 
-The crate is a file by file port of the TypeScript sources (see [PORTING.md](PORTING.md)). The specs of the TypeScript
+The crate is a port of the TypeScript sources (see [PORTING.md](PORTING.md)). The specs of the TypeScript
 project run unchanged against the Rust builds.
 
 ## Layout
@@ -29,14 +29,15 @@ npm install @tbela99/rust-css-parser-napi   # Node.js, macOS, Linux and Windows
 npm install @tbela99/rust-css-parser-napi-musl   # Node.js, Linux with musl libc (Alpine Linux)
 ```
 
-`@tbela99/rust-css-parser-napi` and `@tbela99/rust-css-parser-napi-musl` build their addon when they are installed:
-they require the [Rust toolchain](https://rustup.rs) (`cargo`), and a C linker for the musl package
-(`apk add build-base`). npm versions that block install scripts need an approval first:
+`@tbela99/rust-css-parser-napi` and `@tbela99/rust-css-parser-napi-musl` download the prebuilt addon of the platform
+when they are installed, from the [GitHub release](https://github.com/tbela99/rust-css-parser/releases) of the
+version (verified with the checksums of the package): Linux (glibc 2.28 or later, or musl libc), macOS (11 or later)
+and Windows, x64 and arm64. When the install script did not run (JSR, npm versions that block install scripts), the
+addon is downloaded the first time the package is imported.
 
-```shell
-npm install-scripts approve @tbela99/rust-css-parser-napi
-npm rebuild @tbela99/rust-css-parser-napi
-```
+No Rust toolchain is needed, but the addon can still be built from the Rust sources of the package (`rust/`), with
+the [Rust toolchain](https://rustup.rs): `node install.js --build` in the package directory, or
+`CSS_PARSER_NAPI_BUILD_FROM_SOURCE=1` on install.
 
 ### From JSR
 
@@ -46,8 +47,7 @@ npx jsr add @tbela99/rust-css-parser-wasm
 npx jsr add @tbela99/rust-css-parser-napi
 ```
 
-JSR does not run install scripts: after installing `@tbela99/rust-css-parser-napi`, build the addon with
-`node node_modules/@tbela99/rust-css-parser-napi/install.js`. With npm 12 or later, `npx jsr add` needs
+With npm 12 or later, `npx jsr add` needs
 `npm_config_allow_remote=all` (npm refuses the JSR tarballs, served from another host, by default).
 
 From Deno, the WebAssembly module is fetched from jsr.io when the package is imported: allow it with
@@ -113,10 +113,13 @@ The specs import `#dist/...` (the `imports` of the root package.json): the `napi
 
 ### CI
 
-- `.github/workflows/ci.yml` (push, pull request): the Rust tests and the specs, and `napi-install`: the N-API package
-  is packed, installed outside of the repository on Linux and macOS, built from its sources, then smoke tested.
+- `.github/workflows/ci.yml` (push, pull request): the Rust tests and the specs; `addons`: the prebuilt N-API addons
+  (`npm run build:napi-addon` on each platform: glibc Linux in manylinux_2_28, musl Linux in Alpine, macOS, Windows,
+  x64 and arm64); `napi-install`, `napi-musl-install`: the N-API packages are packed, installed outside of the
+  repository on each platform (the install script downloads the addon of the run and verifies it), then smoke tested.
 - `.github/workflows/publish.yml` (a pull request merged into master): when the version of package.json is not
-  published yet, runs the CI on the merged commit, builds once, then publishes both packages to npm (with provenance)
+  published yet, runs the CI on the merged commit, builds once, creates the GitHub release `v<version>` with the prebuilt N-API addons, the WebAssembly module
+  (`css_parser.wasm`) and their checksums (`SHA256SUMS`), then publishes the packages to npm (with provenance)
   and to JSR, and the library (`rust-css-parser`) to crates.io. A version that is already published is skipped:
   bump the version in the pull request to release it. Authentication: npm trusted publishing or an `NPM_TOKEN` secret; JSR: link the
   repository in the settings of each package on jsr.io; crates.io: trusted publishing or a `CARGO_REGISTRY_TOKEN`

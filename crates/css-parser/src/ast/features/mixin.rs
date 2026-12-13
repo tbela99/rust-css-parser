@@ -2,6 +2,7 @@
 //! the custom function calls by the result of the function (<https://drafts.csswg.org/css-mixins-1/#mixin-rule>).
 
 use super::r#type::FeatureWalkMode;
+use crate::parser::utils::text::lowercase;
 use super::{FeatureResult, MinifyFeature, SharedFeature};
 use crate::ast::arena::{AstArena, StrOrId, TokenValue};
 use crate::ast::minify::{split_rule, MinifyContext};
@@ -264,7 +265,7 @@ fn initial_value_of(syntax: &str) -> Option<String> {
             if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-') {
                 return None;
             }
-            if let Some(value) = defaults(&name.to_lowercase()) {
+            if let Some(value) = defaults(&lowercase(name)) {
                 return Some(value.to_string());
             }
         } else {
@@ -347,7 +348,7 @@ fn is_nesting_part(part: &str) -> bool {
     if part == "&" {
         return true;
     }
-    let lower = part.to_ascii_lowercase();
+    let lower = lowercase(part);
     ["is", "where"].iter().any(|f| {
         lower
             .strip_prefix(':')
@@ -632,7 +633,7 @@ fn register_property(arena: &AstArena, property: &RegisteredProperty) -> u32 {
         None,
     );
     let css = format!("syntax:{};inherits:true;initial-value:{}", serde_json::to_string(&property.syntax).unwrap(), property.initial_value);
-    let (_, nodes) = parse_declarations(&css, Some(arena.rc()));
+    let (_, nodes) = parse_declarations(Some(arena.rc()), &css);
     arena.append_child_list(node, &nodes);
     node
 }
@@ -858,7 +859,7 @@ pub fn evaluate_mixins(arena: &AstArena, ast: u32, options: &ParserOptions) {
         evaluate_functions(arena, ast, &registry);
     }
     let kept = kept_definitions(arena, &state, &registry);
-    let keep = options.keep_mixins == Some(true);
+    let keep = options.has_feature(crate::ast::types::Features::KEEP_MIXINS);
     finalize_definitions(arena, ast, "mixin", &kept, keep, &invalid_mixins);
     finalize_definitions(arena, ast, "function", &kept, keep, &[]);
 }
@@ -870,7 +871,7 @@ const ACCEPT: [u8; 1] = [EnumToken::StyleSheetNodeType];
 
 impl EvaluateMixinFeature {
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
-        if options.evaluate_mixins == Some(true) {
+        if options.has_feature(crate::ast::types::Features::MIXINS) {
             features.push(Rc::new(RefCell::new(EvaluateMixinFeature)));
         }
     }

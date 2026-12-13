@@ -2,7 +2,7 @@
 
 use super::r#type::FeatureWalkMode;
 use super::{FeatureResult, MinifyFeature, SharedFeature};
-use crate::ast::arena::{is_numeric_token_type, AstArena, TokenField};
+use crate::ast::arena::{is_numeric_token_type, AstArena, TokenField, TokenValue};
 use crate::ast::math::expression::evaluate;
 use crate::ast::minify::MinifyContext;
 use crate::ast::mixins::utils::is_in_template;
@@ -11,6 +11,7 @@ use crate::ast::walk::{ValueWalker, WalkerValueOptions};
 use crate::options::ParserOptions;
 use crate::printer::render::{render_value, RenderOptions};
 use crate::syntax::constants::{is_function_type, MATH_FUNCS};
+use crate::syntax::syntax::minify_number;
 use std::cell::RefCell;
 use crate::utils::fx::HashSet;
 use std::rc::Rc;
@@ -21,7 +22,7 @@ const ACCEPT: [u8; 2] = [EnumToken::RuleNodeType, EnumToken::AtRuleNodeType];
 
 impl ComputeCalcExpressionFeature {
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
-        if options.compute_calc_expression == Some(true) {
+        if options.has_feature(crate::ast::types::Features::COMPUTE_CALC_EXPRESSION) {
             features.push(Rc::new(RefCell::new(ComputeCalcExpressionFeature)));
         }
     }
@@ -79,7 +80,10 @@ impl MinifyFeature for ComputeCalcExpressionFeature {
                         continue;
                     }
                     let name = s(value);
-                    let should_evaluate = typ == EnumToken::MathFunctionTokenType || (typ == EnumToken::FunctionTokenType && MATH_FUNCS.contains(&name.as_str()));
+                    // a malformed expression that a substituted function may complete is not evaluated:
+                    // `calc(1px var(--op) 2px)`, see parse_declaration()
+                    let should_evaluate = arena.flags.get(value) & EnumAstNodeStatus::Malformed == 0
+                        && (typ == EnumToken::MathFunctionTokenType || (typ == EnumToken::FunctionTokenType && MATH_FUNCS.contains(&name.as_str())));
                     if !should_evaluate {
                         continue;
                     }
@@ -100,13 +104,20 @@ impl MinifyFeature for ComputeCalcExpressionFeature {
                     }
                     // the value is replaced by the computed tokens or wrapped into a calc() function
                     if values.len() == 1 && t(values[0]) != EnumToken::BinaryExpressionTokenType {
-                        let parent_type = t(parent);
                         let v0 = values[0];
-                        let wrap = !(parent_type == EnumToken::MathFunctionTokenType || (parent_type == EnumToken::FunctionTokenType && s(parent) == "calc"))
+                        let wrap = !is_math_function(arena, parent)
                             && (!is_numeric_token_type(t(v0)) || arena.has_fraction(v0))
                             && !(t(v0) == EnumToken::MathFunctionTokenType || (t(v0) == EnumToken::FunctionTokenType && MATH_FUNCS.contains(&s(v0).as_str())));
-                        let replacement = if wrap { create_calc(arena, value, &values) } else { v0 };
-                        replace_if_shorter(arena, value, replacement, length);
+                        let mut computed = if wrap { create_calc(arena, value, &values) } else { v0 };
+                        // a fraction is replaced by its value when it is exact and shorter: calc(1/8) -> .125,
+                        // calc(100/3) is kept
+                        if wrap && arena.has_fraction(v0) && minify_number(arena.numeric_value.get(v0)).parse::<f64>().ok() == Some(arena.numeric_value.get(v0)) {
+                            let quotient = without_fraction(arena, v0);
+                            if rendered_length(arena, quotient) < rendered_length(arena, computed) {
+                                computed = quotient;
+                            }
+                        }
+                        replace_if_shorter(arena, value, computed, length);
                     } else {
                         let calc = create_calc(arena, value, &values);
                         replace_if_shorter(arena, value, calc, length);
@@ -134,6 +145,21 @@ fn replace_if_shorter(arena: &AstArena, value: u32, computed: u32, length: usize
     if rendered_length(arena, computed) <= length {
         arena.replace_token(value, &[computed]);
     }
+}
+
+/// the token is a math function
+fn is_math_function(arena: &AstArena, token: u32) -> bool {
+    let typ = arena.data_types.get(token);
+    typ == EnumToken::MathFunctionTokenType
+        || (typ == EnumToken::FunctionTokenType && arena.resolve_string(arena.string_value.get(token)) == "calc")
+}
+
+/// copy of a numeric token without its fraction: 1/8 -> .125, 1px/8 -> .125px
+fn without_fraction(arena: &AstArena, token: u32) -> u32 {
+    let quotient = arena.create_token(arena.data_types.get(token), TokenValue::Num(arena.numeric_value.get(token)), None);
+    arena.unit.set(quotient, arena.unit.get(token));
+    arena.copy_location(quotient, token);
+    quotient
 }
 
 /// wrap tokens into a calc() function

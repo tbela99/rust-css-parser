@@ -3,7 +3,7 @@
 use super::r#type::FeatureWalkMode;
 use super::{FeatureResult, MinifyFeature, SharedFeature};
 use crate::ast::arena::AstArena;
-use crate::ast::cache::StructuralMemo;
+use crate::ast::cache::{ArenaMemos, StructuralMemo};
 use crate::ast::minify::MinifyContext;
 use crate::ast::transform::compute::{compute, transform_kind, TransformKind};
 use crate::ast::transform::minify::{eq_matrix, minify_transform_functions};
@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 /// outcome of the minification of a transform value (`Outcome` / detached tokens of `TransformMemo`)
 #[derive(Clone)]
-enum Outcome {
+pub(crate) enum Outcome {
     /// the matrix cannot be computed: the transform functions are minified one by one
     Failed,
     /// the transform functions minified one by one are the shortest form
@@ -28,7 +28,7 @@ enum Outcome {
 
 /// results of the minification of the transform values, shared by the rules of a minification: the matrix of a value
 /// is computed once per distinct value (`TransformMemo`)
-type TransformMemo = Rc<RefCell<StructuralMemo<Outcome>>>;
+pub(crate) type TransformMemo = Rc<RefCell<StructuralMemo<Outcome>>>;
 
 pub struct TransformCssFeature;
 
@@ -36,7 +36,7 @@ const ACCEPT: [u8; 3] = [EnumToken::RuleNodeType, EnumToken::AtRuleNodeType, Enu
 
 impl TransformCssFeature {
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
-        if options.compute_transform == Some(true) {
+        if options.has_feature(crate::ast::types::Features::COMPUTE_TRANSFORM) {
             features.push(Rc::new(RefCell::new(TransformCssFeature)));
         }
     }
@@ -69,7 +69,7 @@ impl MinifyFeature for TransformCssFeature {
         FeatureWalkMode::Post
     }
 
-    fn run(&mut self, arena: &AstArena, ast: u32, _options: &ParserOptions, _parent: u32, context: &mut MinifyContext, _mode: u32) -> FeatureResult {
+    fn run(&mut self, arena: &AstArena, ast: u32, _options: &ParserOptions, _parent: u32, _context: &mut MinifyContext, _mode: u32) -> FeatureResult {
         if arena.flags.get(ast) & EnumAstNodeStatus::HasChildren == 0 {
             return FeatureResult::None;
         }
@@ -84,8 +84,8 @@ impl MinifyFeature for TransformCssFeature {
                 node = next;
                 continue;
             }
-            // created with the first transform declaration of the minification
-            let memo = memo.get_or_insert_with(|| context.get_or_insert_with("transforms", || Rc::new(RefCell::new(StructuralMemo::<Outcome>::default()))).clone());
+            // the memo of the arena (see ArenaMemos), looked up with the first transform declaration
+            let memo = memo.get_or_insert_with(|| ArenaMemos::of(arena).transforms.get_or_insert_with(|| Rc::new(RefCell::new(StructuralMemo::<Outcome>::default()))).clone());
             let slot = memo.borrow_mut().list(arena, arena.first_token.get(node), 0);
             let outcome = memo.borrow().get(slot).cloned();
             if let Some(Outcome::Tokens(template)) = &outcome {

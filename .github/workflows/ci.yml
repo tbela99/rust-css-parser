@@ -1,6 +1,8 @@
 # Build the extensions of the workspace (css-parser-napi: the N-API addon, css-parser-napi-musl: the N-API addon for
 # musl libc, css-parser-wasm: the WebAssembly module),
-# then run the rust tests and the specs (N-API and WASM in node, WASM in the browsers)
+# then run the rust tests and the specs (N-API and WASM in node, WASM in the browsers). The prebuilt N-API addons of
+# each platform are built, and the N-API packages are installed like a client installs them (the install script
+# downloads the addon). publish.yml runs this workflow, then publishes the addons and the packages of this run
 
 name: Deployment
 
@@ -121,43 +123,167 @@ jobs:
             target/coverage/coverage-summary.json
           if-no-files-found: ignore
 
-  # the N-API package as a client installs it: the tarball has no addon, the install script builds it from the rust
-  # sources of the package (rust/)
-  napi-install:
+  # the prebuilt N-API addons, css_parser.<platform>-<arch>[-<libc>].node (build-bindings.sh napi-addon), built on
+  # each platform: attached to the GitHub release of the version by publish.yml, downloaded by the install script of
+  # the N-API packages (extensions/css-parser-napi/install.js)
+  addons:
 
     runs-on: ${{ matrix.os }}
+
+    # a stuck runner fails the run after an hour (the default is 6 hours): rerun the failed jobs
+    timeout-minutes: 60
 
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, macos-latest, windows-latest ]
-        node-version: [ 22.x, 26.x ]
+        include:
+          # glibc 2.28, the glibc that node 22 requires: manylinux_2_28 (AlmaLinux 8)
+          - key: linux-x64-gnu
+            os: ubuntu-latest
+            image: quay.io/pypa/manylinux_2_28_x86_64
+          - key: linux-arm64-gnu
+            os: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64
+          # musl libc: Alpine Linux, the C linker of build-base
+          - key: linux-x64-musl
+            os: ubuntu-latest
+            image: node:22-alpine
+          - key: linux-arm64-musl
+            os: ubuntu-24.04-arm
+            image: node:22-alpine
+          - key: darwin-x64
+            os: macos-15-intel
+          - key: darwin-arm64
+            os: macos-latest
+          - key: win32-x64
+            os: windows-latest
+          - key: win32-arm64
+            os: windows-11-arm
+
+    env:
+      # the minimum macOS version of node 22
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
 
     steps:
       - uses: actions/checkout@v7
         with:
           # the commit given by publish.yml, the commit of the event otherwise
           ref: ${{ inputs.ref }}
-      - name: Install the rust toolchain (rustc, cargo)
-        shell: bash
+      # linux: in a container of the oldest supported libc. the javascript actions do not run in an Alpine container
+      # on arm64: the container is run by docker. build-bindings.sh skips the version sync without node (manylinux)
+      - name: Build the addon (linux)
+        if: matrix.image != ''
         run: |
-          if ! command -v rustup > /dev/null; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup toolchain install stable --profile minimal --component cargo
-          rustup default stable
-          cargo --version
+          # jemalloc supports the pages of up to 64 KiB of the arm64 kernels (its default is the page size of the
+          # build machine)
+          docker run --rm -v "$PWD:/work" -w /work -e JEMALLOC_SYS_WITH_LG_PAGE=16 ${{ matrix.image }} sh -c '
+            set -eu
+            if command -v apk > /dev/null; then apk add --no-cache bash build-base curl; fi
+            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+            . "$HOME/.cargo/env"
+            sh build-bindings.sh napi-addon
+          '
+      - name: Install the rust toolchain (rustc, cargo)
+        if: matrix.image == ''
+        uses: dtolnay/rust-toolchain@stable
+      - name: Use Node.js
+        if: matrix.image == ''
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26.x
+          package-manager-cache: false  # never use caching in release builds
+      - name: Build the addon (macOS, windows)
+        if: matrix.image == ''
+        shell: bash
+        run: sh build-bindings.sh napi-addon
+      - name: Check the addon
+        shell: bash
+        run: test -f target/addons/css_parser.${{ matrix.key }}.node
+      - name: Upload the addon
+        uses: actions/upload-artifact@v7
+        with:
+          name: addon-${{ matrix.key }}
+          path: target/addons/css_parser.${{ matrix.key }}.node
+          if-no-files-found: error
+
+  # the N-API packages as they are published: the javascript modules, the rust sources, the install script and the
+  # checksums of the addons (dist/addons.json), without the addons. the addons and their checksums (SHA256SUMS) are uploaded for the
+  # GitHub release
+  napi-packages:
+
+    needs: addons
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.x
+          package-manager-cache: false  # never use caching in release builds
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: addon-*
+          merge-multiple: true
+          path: target/addons
+      - name: Build the packages
+        run: |
+          sh build-bindings.sh napi-package napi-musl-package
+          node scripts/napi-addons.js sums target/addons
+          node scripts/napi-addons.js manifest target/addons/SHA256SUMS
+      # the root of the artifact is extensions/
+      - name: Upload the packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: packages-napi
+          include-hidden-files: true
+          path: |
+            extensions/css-parser-napi/dist/
+            extensions/css-parser-napi/rust/
+            extensions/css-parser-napi/install.js
+            extensions/css-parser-napi/LICENSE.md
+            extensions/css-parser-napi-musl/dist/
+            extensions/css-parser-napi-musl/rust/
+            extensions/css-parser-napi-musl/install.js
+            extensions/css-parser-napi-musl/LICENSE.md
+      - name: Upload the addons
+        uses: actions/upload-artifact@v7
+        with:
+          name: napi-addons
+          path: target/addons/
+
+  # the N-API packages as a client installs them: the tarball has no addon, the install script downloads it. the
+  # addons of this run are used instead of the GitHub release (CSS_PARSER_NAPI_MIRROR), the checksums are verified
+  napi-install:
+
+    needs: napi-packages
+
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-latest, windows-latest, windows-11-arm ]
+        node-version: [ 22.x, 26.x ]
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
       - name: Use Node.js ${{ matrix.node-version }}
         uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
-      - name: Install NPM dependencies
-        run: npm install --include=dev
-      # stages the rust sources (extensions/css-parser-napi/rust) and the javascript modules
-      - name: Build
-        run: npm run build:napi
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages-napi
+          path: extensions
+      - uses: actions/download-artifact@v8
+        with:
+          name: napi-addons
+          path: ${{ runner.temp }}/addons
       # the temporary directory as a posix path: windows (git bash) gives `D:\a\_temp`. the files of the package are
       # listed by npm (`tar` reads `D:` as a remote host on windows)
       - name: Pack
@@ -165,22 +291,24 @@ jobs:
         run: |
           temp=$(cd "$RUNNER_TEMP" && pwd)
           mkdir -p "$temp/pack"
-          npm pack --workspace extensions/css-parser-napi --ignore-scripts --pack-destination "$temp/pack" --json > "$temp/pack.json"
+          (cd extensions/css-parser-napi && npm pack --ignore-scripts --pack-destination "$temp/pack" --json > "$temp/pack.json")
           node -e '
           // an array of packages (npm 10, 11), or the packages by name (npm 12)
           const json = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
           const packs = (Array.isArray(json) ? json : Object.values(json)).flat();
-          if (packs.length === 0 || packs.some((pack) => pack.files.some((file) => file.path.endsWith(".node")))) {
-            console.error("the package must not contain the N-API addon");
+          const files = packs.flatMap((pack) => pack.files.map((file) => file.path));
+          if (packs.length === 0 || files.some((file) => file.endsWith(".node")) || !files.includes("dist/addons.json")) {
+            console.error("the package must contain dist/addons.json, and no N-API addon");
             process.exit(1);
           }
           ' "$temp/pack.json"
       # outside of the repository, like a client. the install script is run explicitly as well: recent npm versions
       # block the install scripts that are not approved
-      - name: Install the package and build the addon
+      - name: Install the package and download the addon
         shell: bash
         run: |
           temp=$(cd "$RUNNER_TEMP" && pwd)
+          export CSS_PARSER_NAPI_MIRROR="$RUNNER_TEMP/addons"
           mkdir -p "$temp/client"
           cd "$temp/client"
           npm init -y > /dev/null
@@ -190,7 +318,6 @@ jobs:
             node "$package/install.js"
           fi
           test -f "$package/dist/css_parser.node"
-          test ! -d "$package/rust/target"
       - name: Smoke test
         shell: bash
         working-directory: ${{ runner.temp }}/client
@@ -199,11 +326,76 @@ jobs:
           import { transformSync } from "@tbela99/rust-css-parser-napi";
           const { code } = transformSync(".a { color: #ff0000; width: calc(1px + 2px) }");
           if (code !== ".a{color:red;width:3px}") throw new Error(`unexpected output: ${code}`);
-          console.log(code);
+          console.log(process.platform, process.arch, code);
+          '
+      # the manual build from the rust sources of the package (rust/), with the rust toolchain of the runner
+      - name: Build the addon from the sources
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == '26.x'
+        shell: bash
+        working-directory: ${{ runner.temp }}/client
+        run: |
+          package=node_modules/@tbela99/rust-css-parser-napi
+          node "$package/install.js" --build
+          test ! -d "$package/rust/target"
+          node --input-type=module -e '
+          import { transformSync } from "@tbela99/rust-css-parser-napi";
+          const { code } = transformSync(".a { color: #ff0000; width: calc(1px + 2px) }");
+          if (code !== ".a{color:red;width:3px}") throw new Error(`unexpected output: ${code}`);
+          console.log("built from the sources:", code);
           '
 
-  # the N-API addon for musl libc (css-parser-napi-musl), in Alpine Linux: the specs against the addon built in the
-  # repository, then the package as a client installs it (the install script builds the addon from rust/)
+  # the musl package as a client installs it, in Alpine Linux (run by docker: the javascript actions do not run in an
+  # Alpine container on arm64)
+  napi-musl-install:
+
+    needs: napi-packages
+
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, ubuntu-24.04-arm ]
+        node-version: [ 22, 26 ]
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages-napi
+          path: extensions
+      - uses: actions/download-artifact@v8
+        with:
+          name: napi-addons
+          path: addons
+      - name: Install the package and download the addon, smoke test
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work -e CSS_PARSER_NAPI_MIRROR=/work/addons node:${{ matrix.node-version }}-alpine sh -c '
+            set -eu
+            mkdir -p /tmp/pack /tmp/client
+            (cd extensions/css-parser-napi-musl && npm pack --ignore-scripts --pack-destination /tmp/pack)
+            if tar -tzf /tmp/pack/*.tgz | grep -q "\.node$"; then
+              echo "the package must not contain the N-API addon" >&2
+              exit 1
+            fi
+            cd /tmp/client
+            npm init -y > /dev/null
+            npm install /tmp/pack/*.tgz --foreground-scripts
+            package=node_modules/@tbela99/rust-css-parser-napi-musl
+            if [ ! -f "$package/dist/css_parser.node" ]; then
+              node "$package/install.js"
+            fi
+            node --input-type=module -e "
+            import { transformSync } from \"@tbela99/rust-css-parser-napi-musl\";
+            const { code } = transformSync(\".a { color: #ff0000; width: calc(1px + 2px) }\");
+            if (code !== \".a{color:red;width:3px}\") throw new Error(\"unexpected output: \" + code);
+            console.log(process.platform, process.arch, code);
+            "
+          '
+
+  # the specs against the N-API addon for musl libc (css-parser-napi-musl) built in the repository, in Alpine Linux
   napi-musl:
 
     runs-on: ubuntu-latest
@@ -236,32 +428,3 @@ jobs:
         run: npm run build:napi-musl
       - name: Specs (css-parser-napi-musl in node)
         run: npm run test:napi-musl
-      # the package without the addon, installed outside of the repository like a client. the install script is run
-      # explicitly as well: recent npm versions block the install scripts that are not approved
-      - name: Install the package and build the addon
-        run: |
-          rm extensions/css-parser-napi-musl/dist/css_parser.node
-          mkdir -p "$RUNNER_TEMP/musl/pack" "$RUNNER_TEMP/musl/client"
-          (cd extensions/css-parser-napi-musl && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/musl/pack")
-          if tar -tzf "$RUNNER_TEMP"/musl/pack/*.tgz | grep -q '\.node$'; then
-            echo "the package must not contain the N-API addon" >&2
-            exit 1
-          fi
-          cd "$RUNNER_TEMP/musl/client"
-          npm init -y > /dev/null
-          npm install "$RUNNER_TEMP"/musl/pack/*.tgz --foreground-scripts
-          package=node_modules/@tbela99/rust-css-parser-napi-musl
-          if [ ! -f "$package/dist/css_parser.node" ]; then
-            node "$package/install.js"
-          fi
-          test -f "$package/dist/css_parser.node"
-          test ! -d "$package/rust/target"
-      - name: Smoke test
-        run: |
-          cd "$RUNNER_TEMP/musl/client"
-          node --input-type=module -e '
-          import { transformSync } from "@tbela99/rust-css-parser-napi-musl";
-          const { code } = transformSync(".a { color: #ff0000; width: calc(1px + 2px) }");
-          if (code !== ".a{color:red;width:3px}") throw new Error(`unexpected output: ${code}`);
-          console.log(code);
-          '

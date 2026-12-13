@@ -15,7 +15,7 @@ const output = join(root, "docs");
 const mermaidUrl = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs";
 
 /**
- * the front matter (`title`, `children`) and the markdown of a guide
+ * the front matter (`title`, `description`, `children`) and the markdown of a guide
  */
 function readGuide(file) {
     const source = readFileSync(join(input, file), "utf8");
@@ -39,7 +39,8 @@ function readGuide(file) {
                 list = pair[2] === "" ? (meta[pair[1]] = []) : null;
 
                 if (pair[2] !== "") {
-                    meta[pair[1]] = pair[2];
+                    // a quoted value: `description: "..."`
+                    meta[pair[1]] = /^"(.*)"$/.exec(pair[2])?.[1].replace(/\\"/g, '"') ?? pair[2];
                 }
             }
         }
@@ -95,6 +96,7 @@ nav { width: 240px; flex-shrink: 0; padding: 24px 16px; border-right: 1px solid 
 nav a { display: block; padding: 3px 8px; color: var(--fg); text-decoration: none; border-radius: 6px; font-size: 14px; }
 nav a:hover { background: var(--code); }
 nav a.current { font-weight: 600; background: var(--code); }
+nav a.child { padding-left: 22px; }
 nav h2 { font-size: 12px; text-transform: uppercase; color: var(--muted); margin: 16px 8px 4px; }
 main { flex: 1; min-width: 0; padding: 24px 40px 64px; }
 a { color: var(--link); }
@@ -108,13 +110,38 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 32px 0 16px; }
 @media (max-width: 800px) { .layout { display: block; } nav { position: static; width: auto; height: auto; border-right: 0; border-bottom: 1px solid var(--border); } main { padding: 16px; } }
 `;
 
-function page(title, nav, content, hasMermaid) {
+/**
+ * the description of a page for the search engines, and the Open Graph and Twitter card tags for the links shared on
+ * the social networks, from the `description` of the front matter of the guide
+ */
+function metadata(title, description) {
+    if (description == null) {
+        return "";
+    }
+
+    // the title of the page itself: the name of the site is og:site_name
+    const pageTitle = escapeHtml(title).replace(/"/g, "&quot;");
+    const text = escapeHtml(description).replace(/"/g, "&quot;");
+
+    return `<meta name="description" content="${text}">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CSS parser (Rust)">
+<meta property="og:title" content="${pageTitle}">
+<meta property="og:description" content="${text}">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="${pageTitle}">
+<meta name="twitter:description" content="${text}">
+`;
+}
+
+function page(title, description, nav, content, hasMermaid) {
     return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} - CSS parser (Rust)</title>
+${metadata(title, description)}
 <style>${style}</style>
 </head>
 <body>
@@ -136,29 +163,59 @@ rmSync(output, { recursive: true, force: true });
 mkdirSync(output, { recursive: true });
 
 const files = readdirSync(input).filter((file) => file.endsWith(".md"));
-const index = readGuide("index.md");
-// the order of the navigation: the children of the index, then the other guides
-const order = ["index.md", ...index.meta.children.map((child) => child.replace(/^\.\//, "")), ...files.sort()].filter(
-    (file, i, list) => files.includes(file) && list.indexOf(file) === i,
-);
+// the order of the navigation: the children of the index, each guide followed by its own children (the sub pages,
+// indented), then the other guides
+const order = [];
+const depths = new Map();
+
+function addGuide(file, depth) {
+    if (!files.includes(file) || depths.has(file)) {
+        return;
+    }
+
+    order.push(file);
+    depths.set(file, depth);
+
+    for (const child of readGuide(file).meta.children) {
+        addGuide(child.replace(/^\.\//, ""), file === "index.md" ? depth : depth + 1);
+    }
+}
+
+addGuide("index.md", 0);
+
+for (const file of files.sort()) {
+    addGuide(file, 0);
+}
+
 const guides = order.map((file) => {
     const { meta, markdown } = readGuide(file);
     const heading = /^#\s+(.+)$/m.exec(markdown)?.[1];
 
-    return { file, html: file.replace(/\.md$/, ".html"), title: meta.title ?? heading ?? file, markdown };
+    return {
+        file,
+        html: file.replace(/\.md$/, ".html"),
+        title: meta.title ?? heading ?? file,
+        description: meta.description,
+        markdown,
+        depth: depths.get(file),
+    };
 });
 
 for (const guide of guides) {
     const nav =
         `<h2>Guides</h2>` +
         guides
-            .map((g) => `<a href="${g.html}"${g === guide ? ' class="current"' : ""}>${escapeHtml(g.file === "index.md" ? "Contents" : g.title)}</a>`)
+            .map((g) => {
+                const classes = [g === guide ? "current" : "", g.depth > 0 ? "child" : ""].filter(Boolean).join(" ");
+
+                return `<a href="${g.html}"${classes === "" ? "" : ` class="${classes}"`}>${escapeHtml(g.file === "index.md" ? "Contents" : g.title)}</a>`;
+            })
             .join("") +
         `<h2>API reference</h2><a href="api/rust_css_parser/index.html">Rust crate</a>` +
         `<a href="https://tbela99.github.io/css-parser/docs/modules/node.html">JavaScript</a>`;
     const content = marked.parse(/^#\s/m.test(guide.markdown) ? guide.markdown : `# ${guide.title}\n\n${guide.markdown}`);
 
-    writeFileSync(join(output, guide.html), page(guide.title, nav, content, guide.markdown.includes("```mermaid")));
+    writeFileSync(join(output, guide.html), page(guide.title, guide.description, nav, content, guide.markdown.includes("```mermaid")));
 }
 
 console.log(`${guides.length} guides written to docs/`);

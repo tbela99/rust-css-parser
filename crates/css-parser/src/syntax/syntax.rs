@@ -2,17 +2,23 @@
 
 use crate::ast::arena::{AstArena, TokenField, TokenValue};
 use crate::ast::strings::StringFlag;
-use crate::ast::types::{ColorType, EnumToken, WalkerOptionEnum};
+use crate::ast::types::{ColorType, EnumAstNodeStatus, EnumToken, WalkerOptionEnum};
 use crate::ast::walk::{ValueWalker, WalkerValueOptions, WalkerValueResult};
 use crate::parser::utils::angle::to_degrees;
 use crate::parser::utils::text::{equals_ignore_case, lowercase};
 use crate::syntax::color::utils::colorspace::get_color_space;
 use crate::syntax::color::utils::components::get_color_components;
 use crate::syntax::color::utils::distance::is_ok_lab_close;
-use crate::syntax::constants::{
-    anglePrecision, colorPrecision, color_name_to_hex, epsilon, non_standard_colors, validation_units, COLORS_FUNC,
-    COLOR_FUNC_COLOR_SPACE, DEPRECATED_SYSTEM_COLORS, SYSTEM_COLORS,
+use crate::syntax::color::utils::validate::{
+    check_color_arguments, check_color_mix_item, has_checked_arguments, has_wild_card, invalid_color_at,
+    ColorStatus,
 };
+use crate::syntax::constants::{
+    anglePrecision, colorPrecision, hdrColorPrecision, color_name_to_hex, epsilon, is_substitution_type, non_standard_colors, validation_units, COLORS_FUNC,
+    COLOR_FUNC_COLOR_SPACE, DEPRECATED_SYSTEM_COLORS, SYSTEM_COLORS, is_color_function_name, rectangular_color_spaces,
+    CONVERTIBLE_COLOR_SPACES,
+};
+use crate::syntax::color::utils::color_type::is_hdr_color;
 use crate::types::ErrorDescription;
 use crate::utils::number::{js_number_to_string, js_round};
 use crate::validation::match_::trim_array;
@@ -29,140 +35,11 @@ pub const ANGLE_UNITS: [&str; 4] = ["rad", "turn", "deg", "grad"];
 pub const RESOLUTION_UNITS: [&str; 4] = ["dpi", "dpcm", "dppx", "x"];
 pub const DIMENSION_UNITS: [&str; 49] = ["cap", "ch", "cm", "cqb", "cqh", "cqi", "cqmax", "cqmin", "cqw", "dvb", "dvh", "dvi", "dvmax", "dvmin", "dvw", "em", "ex", "ic", "in", "lh", "lvb", "lvh", "lvi", "lvmax", "lvmin", "lvw", "mm", "pc", "pt", "px", "Q", "rcap", "rch", "rem", "rex", "ric", "rlh", "svb", "svh", "svi", "svmax", "svmin", "svw", "vb", "vh", "vi", "vmax", "vmin", "vw"];
 
-/// `pseudoAliasMap`
+/// the vendor prefixed aliases of the standard pseudo classes, pseudo elements, properties, values and functions:
+/// `::-moz-selection` is `::selection`, `-webkit-box-orient` is `flex-direction`. maintained in
+/// scripts/local-patch.json (`pseudoAliases`), copied by the syntax update script (`pseudoAliasMap`)
 pub fn pseudo_alias_map(name: &str) -> Option<&'static str> {
-    match name {
-        "-moz-center" => Some("center"),
-        "-webkit-center" => Some("center"),
-        "-ms-grid-columns" => Some("grid-template-columns"),
-        "-ms-grid-rows" => Some("grid-template-rows"),
-        "-ms-grid-row" => Some("grid-row-start"),
-        "-ms-grid-column" => Some("grid-column-start"),
-        "-ms-grid-row-align" => Some("align-self"),
-        "-ms-grid-row-span" => Some("grid-row-end"),
-        "-ms-grid-column-span" => Some("grid-column-end"),
-        "-ms-grid-column-align" => Some("justify-self"),
-        ":-ms-input-placeholder" => Some("::placeholder"),
-        "::-ms-input-placeholder" => Some("::placeholder"),
-        ":-moz-any()" => Some(":is"),
-        "-moz-user-modify" => Some("user-modify"),
-        "-webkit-match-parent" => Some("match-parent"),
-        "-moz-background-clip" => Some("background-clip"),
-        "-moz-background-origin" => Some("background-origin"),
-        "-ms-input-placeholder" => Some("placeholder"),
-        ":-webkit-autofill" => Some(":autofill"),
-        ":-webkit-any()" => Some(":is"),
-        "::-webkit-input-placeholder" => Some("::placeholder"),
-        "::-webkit-file-upload-button" => Some("::file-selector-button"),
-        "::-moz-placeholder" => Some("::placeholder"),
-        ":-webkit-any-link" => Some(":any-link"),
-        "-webkit-border-after" => Some("border-block-end"),
-        "-webkit-border-after-color" => Some("border-block-end-color"),
-        "-webkit-border-after-style" => Some("border-block-end-style"),
-        "-webkit-border-after-width" => Some("border-block-end-width"),
-        "-webkit-border-before" => Some("border-block-start"),
-        "-webkit-border-before-color" => Some("border-block-start-color"),
-        "-webkit-border-before-style" => Some("border-block-start-style"),
-        "-webkit-border-before-width" => Some("border-block-start-width"),
-        "-webkit-border-end" => Some("border-inline-end"),
-        "-webkit-border-end-color" => Some("border-inline-end-color"),
-        "-webkit-border-end-style" => Some("border-inline-end-style"),
-        "-webkit-border-end-width" => Some("border-inline-end-width"),
-        "-webkit-border-start" => Some("border-inline-start"),
-        "-webkit-border-start-color" => Some("border-inline-start-color"),
-        "-webkit-border-start-style" => Some("border-inline-start-style"),
-        "-webkit-border-start-width" => Some("border-inline-start-width"),
-        "-webkit-box-align" => Some("align-items"),
-        "-webkit-box-direction" => Some("flex-direction"),
-        "-webkit-box-flex" => Some("flex-grow"),
-        "-webkit-box-lines" => Some("flex-flow"),
-        "-webkit-box-ordinal-group" => Some("order"),
-        "-webkit-box-orient" => Some("flex-direction"),
-        "-webkit-box-pack" => Some("justify-content"),
-        "-webkit-column-break-after" => Some("break-after"),
-        "-webkit-column-break-before" => Some("break-before"),
-        "-webkit-column-break-inside" => Some("break-inside"),
-        "-webkit-font-feature-settings" => Some("font-feature-settings"),
-        "-webkit-hyphenate-character" => Some("hyphenate-character"),
-        "-webkit-initial-letter" => Some("initial-letter"),
-        "-webkit-margin-end" => Some("margin-inline-end"),
-        "-webkit-margin-start" => Some("margin-inline-start"),
-        "-webkit-padding-after" => Some("padding-block-end"),
-        "-webkit-padding-before" => Some("padding-block-start"),
-        "-webkit-padding-end" => Some("padding-inline-end"),
-        "-webkit-padding-start" => Some("padding-inline-start"),
-        "-webkit-min-device-pixel-ratio" => Some("min-resolution"),
-        "-webkit-max-device-pixel-ratio" => Some("max-resolution"),
-        "-webkit-font-smoothing" => Some("font-smooth"),
-        "-webkit-line-clamp" => Some("line-clamp"),
-        ":-webkit-autofill-strong-password" => Some(":autofill"),
-        ":-webkit-full-page-media" => Some(":fullscreen"),
-        ":-webkit-full-screen" => Some(":fullscreen"),
-        ":-webkit-full-screen-ancestor" => Some(":fullscreen"),
-        ":-webkit-full-screen-document" => Some(":fullscreen"),
-        ":-webkit-full-screen-controls-hidden" => Some(":fullscreen"),
-        "-moz-background-inline-policy" => Some("box-decoration-break"),
-        "-moz-background-size" => Some("background-size"),
-        "-moz-border-end" => Some("border-inline-end"),
-        "-moz-border-end-color" => Some("border-inline-end-color"),
-        "-moz-border-end-style" => Some("border-inline-end-style"),
-        "-moz-border-end-width" => Some("border-inline-end-width"),
-        "-moz-border-image" => Some("border-image"),
-        "-moz-border-start" => Some("border-inline-start"),
-        "-moz-border-start-color" => Some("border-inline-start-color"),
-        "-moz-border-start-style" => Some("border-inline-start-style"),
-        "-moz-border-start-width" => Some("border-inline-start-width"),
-        "-moz-column-count" => Some("column-count"),
-        "-moz-column-fill" => Some("column-fill"),
-        "-moz-column-gap" => Some("column-gap"),
-        "-moz-column-width" => Some("column-width"),
-        "-moz-column-rule" => Some("column-rule"),
-        "-moz-column-rule-width" => Some("column-rule-width"),
-        "-moz-column-rule-style" => Some("column-rule-style"),
-        "-moz-column-rule-color" => Some("column-rule-color"),
-        "-moz-margin-end" => Some("margin-inline-end"),
-        "-moz-margin-start" => Some("margin-inline-start"),
-        "-moz-opacity" => Some("opacity"),
-        "-moz-outline" => Some("outline"),
-        "-moz-outline-color" => Some("outline-color"),
-        "-moz-outline-offset" => Some("outline-offset"),
-        "-moz-outline-style" => Some("outline-style"),
-        "-moz-outline-width" => Some("outline-width"),
-        "-moz-padding-end" => Some("padding-inline-end"),
-        "-moz-padding-start" => Some("padding-inline-start"),
-        "-moz-tab-size" => Some("tab-size"),
-        "-moz-text-align-last" => Some("text-align-last"),
-        "-moz-text-decoration-color" => Some("text-decoration-color"),
-        "-moz-text-decoration-line" => Some("text-decoration-line"),
-        "-moz-text-decoration-style" => Some("text-decoration-style"),
-        "-moz-transition" => Some("transition"),
-        "-moz-transition-delay" => Some("transition-delay"),
-        "-moz-transition-duration" => Some("transition-duration"),
-        "-moz-transition-property" => Some("transition-property"),
-        "-moz-transition-timing-function" => Some("transition-timing-function"),
-        "-moz-user-select" => Some("user-select"),
-        "-moz-initial" => Some("initial"),
-        "-moz-linear-gradient()" => Some("linear-gradient"),
-        "-moz-radial-gradient()" => Some("radial-gradient"),
-        "-moz-element()" => Some("element"),
-        "-moz-crisp-edges" => Some("crisp-edges"),
-        "-moz-calc()" => Some("calc"),
-        "-moz-min-content" => Some("min-content"),
-        "-moz-fit-content" => Some("fit-content"),
-        "-moz-max-content" => Some("max-content"),
-        "-moz-available" => Some("stretch"),
-        ":-moz-any-link" => Some(":any-link"),
-        ":-moz-full-screen" => Some(":fullscreen"),
-        ":-moz-full-screen-ancestor" => Some(":fullscreen"),
-        ":-moz-placeholder" => Some(":placeholder-shown"),
-        ":-moz-read-only" => Some(":read-only"),
-        ":-moz-read-write" => Some(":read-write"),
-        ":-moz-submit-invalid" => Some(":invalid"),
-        ":-moz-ui-invalid" => Some(":user-invalid"),
-        ":-moz-ui-valid" => Some(":user-valid"),
-        "::-moz-selection" => Some("::selection"),
-        _ => None,
-    }
+    crate::syntax::constants::constants().pseudo_aliases.get(name).copied()
 }
 
 /// `renamedStandardProperties`
@@ -176,6 +53,76 @@ pub fn renamed_standard_properties(name: &str) -> Option<&'static str> {
         "word-wrap" => Some("overflow-wrap"),
         _ => None,
     }
+}
+
+/// true if a unit is known, ignoring the case: `px`, `PX`, `dB`, `cqw`: the units of the syntax definitions
+/// (`validation_units`) and the units of the dimension tokens (lengths, angles, times, frequencies, resolutions, flex).
+/// a declaration whose value contains a dimension with an unknown unit is unknown (`width: 10foo`): it is preserved in
+/// lenient mode, it is rejected otherwise
+pub fn is_known_unit(unit: &str) -> bool {
+    thread_local! {
+        static KNOWN_UNITS: crate::utils::fx::HashSet<String> = validation_units()
+            .iter()
+            .map(|u| u.as_str())
+            .chain(DIMENSION_UNITS)
+            .chain(ANGLE_UNITS)
+            .chain(TIME_UNITS)
+            .chain(FREQUENCY_UNITS)
+            .chain(RESOLUTION_UNITS)
+            .chain(FLEX_UNITS)
+            .map(|u| u.to_lowercase())
+            .collect();
+    }
+    KNOWN_UNITS.with(|units| units.contains(&*lowercase(unit)))
+}
+
+/// the first dimension whose unit is not known (see [`is_known_unit`]) in the tokens and in the tokens they contain, 0
+/// if there is none. the user defined units (`10--a`) are not unknown. the result is computed once per unit
+pub fn find_unknown_unit(arena: &AstArena, tokens: &[u32]) -> u32 {
+    for &token in tokens {
+        let found = find_unknown_unit_token(arena, token);
+        if found != 0 {
+            return found;
+        }
+    }
+    0
+}
+
+/// see [`find_unknown_unit`]
+fn find_unknown_unit_token(arena: &AstArena, token: u32) -> u32 {
+    if arena.data_types.get(token) == EnumToken::DimensionTokenType && arena.unit.get(token) != 0 {
+        let known = arena.string_derived(arena.unit.get(token), crate::ast::strings::StringDerived::KnownUnit, |id| {
+            is_known_unit(&arena.resolve_string(id))
+        });
+        if !known {
+            return token;
+        }
+    }
+    let mut child = arena.first_token.get(token);
+    while child != 0 {
+        let found = find_unknown_unit_token(arena, child);
+        if found != 0 {
+            return found;
+        }
+        child = arena.next_sibling.get(child);
+    }
+    // the tokens of the structured fields (`l`, `r` of an expression, a media feature) and the child tokens, see
+    // AstArena::sub_tokens(). the children of an ast node are nodes
+    if arena.flags.get(token) & EnumAstNodeStatus::HasChildren == 0 {
+        let mut child = arena.first_child.get(token);
+        while child != 0 {
+            let found = if arena.data_types.get(child) == EnumToken::ListTokenType {
+                find_unknown_unit(arena, &arena.tokens(child))
+            } else {
+                find_unknown_unit_token(arena, child)
+            };
+            if found != 0 {
+                return found;
+            }
+            child = arena.next_sibling.get(child);
+        }
+    }
+    0
 }
 
 fn unit_in(units: &[&str], unit: &str) -> bool {
@@ -362,8 +309,9 @@ pub fn reduce_conic_color_stops(arena: &AstArena, stops: &mut Vec<u32>) {
 
 /// is rectangular orthogonal colorspace
 pub fn is_rectangular_orthogonal_colorspace(arena: &AstArena, token: u32) -> bool {
+    // `<rectangular-color-space>`: the rec2100 color spaces of `color()` are not interpolation color spaces
     arena.data_types.get(token) == EnumToken::IdenTokenType
-        && arena.with_string(arena.string_value.get(token), |v| COLOR_FUNC_COLOR_SPACE.iter().any(|t| equals_ignore_case(t, v)))
+        && arena.with_string(arena.string_value.get(token), |v| rectangular_color_spaces().iter().any(|t| equals_ignore_case(t, v)))
 }
 
 /// is polar colorspace
@@ -420,9 +368,9 @@ fn color_type_of(name: &str) -> u8 {
 fn unexpected_constant(val: &str, color_space: &str) -> bool {
     !is_math_constant(val)
         && !COLOR_KEYWORDS.contains(&val)
-        && !COLORS_FUNC.contains(&val)
+        && !COLORS_FUNC().contains(&val)
         && !(val.chars().count() == 1 && color_space.contains(val))
-        && !COLOR_FUNC_COLOR_SPACE.contains(&val)
+        && !COLOR_FUNC_COLOR_SPACE().contains(&val)
 }
 
 fn push_error(errors: &mut Option<&mut Vec<ErrorDescription>>, message: String, node: u32) {
@@ -431,12 +379,212 @@ fn push_error(errors: &mut Option<&mut Vec<ErrorDescription>>, message: String, 
     }
 }
 
-/// is a color
-pub fn is_color(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorDescription>>) -> bool {
+/// true if the token is a valid color that can be converted by `convert_color()`. a color that is valid but cannot be
+/// converted (`rgb(var(--a) 0 0)`, `rgb(from currentcolor r g b)`) is not a color for this function, see
+/// [`is_valid_color`] and [`get_color_status`]
+pub fn is_color(arena: &AstArena, token: u32, errors: Option<&mut Vec<ErrorDescription>>) -> bool {
+    get_color_status(arena, token, errors, false) == ColorStatus::Convertible
+}
+
+/// true if the token is a valid color, whether it can be converted or not: `rgb(var(--a) 0 0)`, `rgb(from currentcolor
+/// r g b)`, see [`get_color_status`]
+pub fn is_valid_color(arena: &AstArena, token: u32, errors: Option<&mut Vec<ErrorDescription>>) -> bool {
+    get_color_status(arena, token, errors, false) >= ColorStatus::Valid
+}
+
+/// validate a color:
+/// - `ColorStatus::Invalid`: the arguments of the color are invalid (see `check_color_arguments()`): the color is marked
+///   with the flag `EnumAstNodeStatus::ValidationFailed`, the declaration that contains it is invalid
+/// - `ColorStatus::NotColor`: the token is not a color
+/// - `ColorStatus::Valid`: the color is valid, it cannot be converted: it contains a wildcard function, or it is a
+///   relative color whose origin cannot be converted, see [`is_convertible`]
+/// - `ColorStatus::Convertible`: the color is valid, it can be converted by `convert_color()`
+///
+/// the arguments of a color are checked when it is parsed (`check_arguments`), the result is kept in the flag
+/// `EnumAstNodeStatus::ValidationFailed`: the colors created by the library (the result of a conversion) write the alpha
+/// after the channels without a `/`, their arguments are not checked
+pub fn get_color_status(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorDescription>>, check_arguments: bool) -> ColorStatus {
     let typ = arena.data_types.get(token);
-    if typ == EnumToken::WildCardFunctionTokenType {
+    // var(), env(), if(), attr(), --fn(): the value is substituted
+    if is_substitution_type(typ) {
+        return ColorStatus::Valid;
+    }
+    // the arguments of the color are invalid, see check_color_arguments()
+    if arena.flags.get(token) & EnumAstNodeStatus::ValidationFailed != 0 {
+        return ColorStatus::Invalid;
+    }
+    if check_arguments
+        && (typ == EnumToken::FunctionTokenType
+            || (typ == EnumToken::ColorTokenType
+                && !matches!(
+                    arena.color_type.get(token),
+                    ColorType::HEX | ColorType::LIT | ColorType::SYS | ColorType::DPSYS | ColorType::NON_STD
+                )))
+        && arena.string_value.get(token) != 0
+    {
+        let raw = arena.resolve_string(arena.string_value.get(token));
+        let name = lowercase(&raw);
+        // a color that contains an invalid color is invalid: `color-mix(in srgb, red, rgb(1 2))`
+        if let Some(child) = arena.token_iter(token).find(|&child| {
+            arena.data_types.get(child) == EnumToken::ColorTokenType && arena.flags.get(child) & EnumAstNodeStatus::ValidationFailed != 0
+        }) {
+            invalid_color_at(arena, token, format!("invalid color in {}()", name), errors, Some(child));
+            return ColorStatus::Invalid;
+        }
+        // rgb(), rgba(), hsl(), hsla(), hwb(), lab(), lch(), oklab(), oklch(), device-cmyk() and color(): the commas,
+        // the number and the type of the arguments. `rgb()` has no argument
+        if has_checked_arguments(&name)
+            && !check_color_arguments(arena, token, &name, &|t| is_valid_color(arena, t, None), errors.as_deref_mut())
+        {
+            return ColorStatus::Invalid;
+        }
+        // the items of color-mix(): a color and an optional percentage
+        if name == "color-mix" && !check_color_mix_items(arena, token, errors.as_deref_mut()) {
+            return ColorStatus::Invalid;
+        }
+    }
+    if !is_color_syntax(arena, token, errors) {
+        return ColorStatus::NotColor;
+    }
+    if is_convertible(arena, token) {
+        ColorStatus::Convertible
+    } else {
+        ColorStatus::Valid
+    }
+}
+
+/// the tokens of a function, without whitespace and comments, in a pooled buffer
+fn significant_children(arena: &AstArena, token: u32) -> crate::utils::pool::PooledVec {
+    let mut children = crate::utils::pool::PooledVec::new();
+    children.extend(
+        arena
+            .token_iter(token)
+            .filter(|&t| !matches!(arena.data_types.get(t), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType)),
+    );
+    children
+}
+
+/// true if the token is the identifier `name`, ignoring the case
+fn is_ident_named(arena: &AstArena, token: u32, name: &str) -> bool {
+    arena.data_types.get(token) == EnumToken::IdenTokenType && arena.string_equals_ignore_case(arena.string_value.get(token), name)
+}
+
+/// check the items of color-mix(), see `check_color_mix_item()`. the first item may be the interpolation method
+/// (`in srgb`), it is checked by [`is_color_syntax`]
+fn check_color_mix_items(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorDescription>>) -> bool {
+    let mut items: Vec<Vec<u32>> = vec![Vec::new()];
+    for t in arena.token_iter(token) {
+        match arena.data_types.get(t) {
+            EnumToken::CommaTokenType => items.push(Vec::new()),
+            EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType => {}
+            _ => items.last_mut().unwrap().push(t),
+        }
+    }
+    for (i, item) in items.iter().enumerate() {
+        if i == 0 && !item.is_empty() && is_ident_named(arena, item[0], "in") {
+            continue;
+        }
+        if !check_color_mix_item(arena, token, item, &|t| is_valid_color(arena, t, None), errors.as_deref_mut()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// true if a valid color can be converted by `convert_color()`. a color that contains a wildcard function
+/// (`rgb(var(--a) 0 0)`), a relative color whose origin cannot be converted (`rgb(from currentcolor r g b)`), a
+/// `color-mix()` whose colors cannot be converted or whose percentage precedes a color, a color in a custom color space
+/// (`color(--custom 1 2 3)`) cannot be converted
+fn is_convertible(arena: &AstArena, token: u32) -> bool {
+    let typ = arena.data_types.get(token);
+    // named colors, hex colors, system colors
+    if typ == EnumToken::IdenTokenType || (typ == EnumToken::ColorTokenType && arena.first_token.get(token) == 0) {
         return true;
     }
+    // a color function that the library does not convert (its color type is not known): `color-hdr()`, the color
+    // functions added by the syntax update script. the hdr colors (`ictcp()`, `jzazbz()`, `jzczhz()`) are validated
+    // like the other colors, their conversion is opt-in: see convert_color() and Features::HDR_COLORS
+    if typ != EnumToken::ColorTokenType
+        || arena.color_type.get(token) == ColorType::NONE
+        || arena.color_type.get(token) == ColorType::CUSTOM_COLOR
+        || has_wild_card(arena, token)
+    {
+        return false;
+    }
+    let children = significant_children(arena, token);
+    let raw = arena.resolve_string(arena.string_value.get(token));
+    let name = lowercase(&raw);
+    // a custom color space: `color(from red --custom a b c d)`
+    if name == "color" && children.iter().any(|&child| arena.data_types.get(child) == EnumToken::DashedIdenTokenType) {
+        return false;
+    }
+    // a color space that the library does not convert: `color(rec2100-pq 1 0 0)`, `color(from red rec2100-hlg r g b)`
+    if name == "color" {
+        let relative = !children.is_empty() && is_ident_named(arena, children[0], "from");
+        let convertible = children.get(if relative { 2 } else { 0 }).is_some_and(|&color_space| {
+            arena.data_types.get(color_space) == EnumToken::IdenTokenType
+                && CONVERTIBLE_COLOR_SPACES.contains(&&*arena.resolve_string(arena.lower_string_id(arena.string_value.get(color_space))))
+        });
+        if !convertible {
+            return false;
+        }
+    }
+    // the conversion of the hdr colors is opt-in
+    if name == "light-dark" {
+        return children.iter().all(|&child| {
+            arena.data_types.get(child) == EnumToken::CommaTokenType || (is_color(arena, child, None) && !is_hdr_color(arena, child))
+        });
+    }
+    // rgb(from <color> r g b): the origin is a color that can be converted
+    if children.len() > 1 && is_ident_named(arena, children[0], "from") {
+        return is_convertible_color_argument(arena, children[1], false);
+    }
+    // the items of color-mix() are a color and an optional percentage that follows it (see color_mix()):
+    // `color-mix(in srgb, 10% red, blue)` cannot be converted. the hdr colors are mixed in the xyz color spaces only:
+    // the colors are converted to them without losing information, see convert_color()
+    if name == "color-mix" {
+        let hdr = children.len() > 1
+            && is_ident_named(arena, children[0], "in")
+            && arena.data_types.get(children[1]) == EnumToken::IdenTokenType
+            && XYZ_COLOR_SPACES.contains(&&*arena.resolve_string(arena.lower_string_id(arena.string_value.get(children[1]))));
+        for item in children.split(|&t| arena.data_types.get(t) == EnumToken::CommaTokenType) {
+            // the interpolation method
+            if !(!item.is_empty() && is_ident_named(arena, item[0], "in"))
+                && !(!item.is_empty()
+                    && item.len() <= 2
+                    && is_convertible_color_argument(arena, item[0], hdr)
+                    && (item.len() == 1
+                        || arena.data_types.get(item[1]) == EnumToken::PercentageTokenType
+                        || (arena.data_types.get(item[1]) == EnumToken::NumberTokenType && arena.numeric_value.get(item[1]) == 0.0)))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// the color spaces of `color-mix()` that mix the hdr colors, see [`is_convertible`]
+const XYZ_COLOR_SPACES: [&str; 3] = ["xyz", "xyz-d65", "xyz-d50"];
+
+/// true if a color that is the argument of another color can be converted: the origin of a relative color, a color of
+/// `color-mix()`. `currentcolor` and the system colors cannot be converted. `hdr`: the color may be an hdr color, it is
+/// mixed in an xyz color space
+fn is_convertible_color_argument(arena: &AstArena, token: u32, hdr: bool) -> bool {
+    arena.data_types.get(token) == EnumToken::ColorTokenType
+        // the hdr colors would lose information: the color that contains them is not converted
+        && (hdr || !is_hdr_color(arena, token))
+        && !matches!(
+            arena.color_type.get(token),
+            ColorType::SYS | ColorType::DPSYS | ColorType::NON_STD | ColorType::CUSTOM_COLOR
+        )
+        && !arena.string_equals_ignore_case(arena.string_value.get(token), "currentcolor")
+        && is_color(arena, token, None)
+}
+
+/// the syntax of a color, see [`get_color_status`]
+fn is_color_syntax(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorDescription>>) -> bool {
+    let typ = arena.data_types.get(token);
     if typ == EnumToken::ColorTokenType && arena.color_type.get(token) != ColorType::NONE && arena.first_token.get(token) == 0 {
         return true;
     }
@@ -445,6 +593,10 @@ pub fn is_color(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorD
     }
     if (typ == EnumToken::FunctionTokenType || typ == EnumToken::ColorTokenType) && arena.first_token.get(token) != 0 {
         let name = arena.resolve_string(arena.string_value.get(token));
+        // a function is a color only when it is a color function: `color: foo(1)` does not match `<color>`
+        if typ == EnumToken::FunctionTokenType && !is_color_function_name(&lowercase(&name)) {
+            return false;
+        }
         if &*name == "light-dark" {
             let children = filter_children(
                 arena,
@@ -457,21 +609,26 @@ pub fn is_color(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorD
                     EnumToken::FunctionTokenType,
                     EnumToken::PercentageTokenType,
                     EnumToken::WildCardFunctionTokenType,
+                    EnumToken::AttrFunctionTokenType,
+                    EnumToken::CustomFunctionTokenType,
                 ],
             );
             if children.len() != 2 {
                 push_error(&mut errors, "light-dark function must have 2 arguments".into(), token);
                 return false;
             }
-            if is_color(arena, children[0], None) && is_color(arena, children[1], None) {
-                return true;
-            }
+            // the arguments are colors: `light-dark(red, none)` is not a color, `none` is not a color channel
+            return is_valid_color(arena, children[0], None) && is_valid_color(arena, children[1], None);
         }
         if let Some(components) = get_color_components(arena, token) {
-            if let Some(color_space) = get_color_space(arena, token) {
+            // the channel keywords of a custom color space are the components of its color profile:
+            // `@color-profile --custom { components: a b c d }`, `color(from red --custom a b c d)`
+            if let Some(color_space) = get_color_space(arena, token)
+                .filter(|_| !components.iter().any(|&c| arena.data_types.get(c) == EnumToken::DashedIdenTokenType))
+            {
                 for &value in &components {
                     if arena.data_types.get(value) == EnumToken::IdenTokenType {
-                        let val = arena.resolve_string(arena.string_value.get(value)).to_lowercase();
+                        let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(value)));
                         if unexpected_constant(&val, &color_space) {
                             push_error(&mut errors, format!("Unexpected constant '{}'", val), value);
                             return false;
@@ -483,7 +640,7 @@ pub fn is_color(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorD
                         let mut walker = ValueWalker::of_tokens(&tokens, WalkerValueOptions::default(), false);
                         while let Some(v) = walker.next(arena) {
                             if arena.data_types.get(v) == EnumToken::IdenTokenType {
-                                let val = arena.resolve_string(arena.string_value.get(v)).to_lowercase();
+                                let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(v)));
                                 if unexpected_constant(&val, &color_space) {
                                     push_error(&mut errors, format!("Unexpected constant '{}'", val), v);
                                     return false;
@@ -499,7 +656,7 @@ pub fn is_color(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorD
             &tokens,
             WalkerValueOptions {
                 fn_: Some(Box::new(|arena, value, _| {
-                    if arena.data_types.get(value) == EnumToken::WildCardFunctionTokenType {
+                    if is_substitution_type(arena.data_types.get(value)) {
                         WalkerValueResult::Option(WalkerOptionEnum::Ignore | WalkerOptionEnum::IgnoreChildren)
                     } else {
                         WalkerValueResult::None
@@ -582,8 +739,11 @@ pub fn is_color(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorD
                             | EnumToken::FunctionTokenType
                             | EnumToken::MathFunctionTokenType
                             | EnumToken::PercentageTokenType
-                    ) || is_color(arena, child, None)
-                        || (child_type == EnumToken::IdenTokenType && arena.string_equals_ignore_case(arena.string_value.get(child), "none"))
+                    ) || is_valid_color(arena, child, None)
+                        // the channel keywords of a relative color in a custom color space are the components of its
+                        // color profile
+                        || (child_type == EnumToken::IdenTokenType
+                            && (is_relative || arena.string_equals_ignore_case(arena.string_value.get(child), "none")))
                     {
                         continue;
                     }
@@ -613,6 +773,12 @@ pub fn is_color(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorD
                 k += 1;
                 if k < first.len() && arena.data_types.get(first[k]) == EnumToken::IdenTokenType {
                     if !is_rectangular_orthogonal_colorspace(arena, first[k]) {
+                        // the interpolation color space is a rectangular, a polar or a custom color space:
+                        // `color-mix(in rec2100-pq, red, blue)` is not valid
+                        if !is_polar_colorspace(arena, first[k]) {
+                            push_error(&mut errors, "invalid interpolation color space in color-mix()".into(), first[k]);
+                            return false;
+                        }
                         let polar = is_polar_colorspace(arena, first[k]);
                         k += 1;
                         if polar {
@@ -645,10 +811,14 @@ pub fn is_color(arena: &AstArena, token: u32, mut errors: Option<&mut Vec<ErrorD
 
 /// parse a color token: set the color type of identifiers and color functions
 pub fn parse_color(arena: &AstArena, token: u32) -> u32 {
+    // the arguments of the color are invalid (see is_color()): `rgb(300 0 0 / 2 3)`
+    if arena.flags.get(token) & EnumAstNodeStatus::ValidationFailed != 0 {
+        return token;
+    }
     let typ = arena.data_types.get(token);
     if typ == EnumToken::IdenTokenType {
-        let val = arena.resolve_string(arena.string_value.get(token)).to_lowercase();
-        if non_standard_colors().contains(&val) {
+        let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(token)));
+        if non_standard_colors().contains(&*val) {
             arena.data_types.set(token, EnumToken::ColorTokenType);
             arena.color_type.set(token, ColorType::NON_STD);
             return token;
@@ -846,7 +1016,7 @@ pub fn length2_px(arena: &AstArena, value: u32) -> Option<f64> {
     let result = if arena.data_types.get(value) == EnumToken::NumberTokenType {
         Some(val)
     } else {
-        arena.with_string(arena.unit.get(value), |unit| match unit.to_lowercase().as_str() {
+        match &*arena.resolve_string(arena.lower_string_id(arena.unit.get(value))) {
             "cm" => Some((val * 96.0) / 2.54),
             "mm" => Some((val * 96.0) / 25.4),
             "q" => Some((val * 96.0) / 101.6),
@@ -855,7 +1025,7 @@ pub fn length2_px(arena: &AstArena, value: u32) -> Option<f64> {
             "pt" => Some((val * 4.0) / 3.0),
             "px" => Some(val),
             _ => None,
-        })
+        }
     };
     result.filter(|r| !r.is_nan())
 }
@@ -907,7 +1077,18 @@ pub fn minify_number_str(val: &str) -> String {
 
 /// minify a number
 fn minify_number_value(val: f64) -> String {
-    let val = js_number_to_string(to_precision_value(val, colorPrecision));
+    strip_leading_zero(js_number_to_string(to_precision_value(val, colorPrecision)))
+}
+
+/// minify a channel of a color converted from an hdr color space: the number is rounded to `hdrColorPrecision`
+/// decimals and the values close to 0 are kept, see `EnumAstNodeStatus::HdrPrecision`
+pub fn minify_hdr_number(val: f64) -> String {
+    let factor = 10f64.powi(hdrColorPrecision);
+    strip_leading_zero(js_number_to_string(js_round(val * factor) / factor))
+}
+
+/// remove the leading zero of a number: `0.5` is `.5`, `-0.5` is `-.5`
+fn strip_leading_zero(val: String) -> String {
     if val == "0" {
         return "0".into();
     }

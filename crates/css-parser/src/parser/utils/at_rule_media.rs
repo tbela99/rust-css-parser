@@ -1,6 +1,7 @@
 //! Port of `src/parser/utils/at-rule-media.ts`.
 
 use crate::ast::arena::{AstArena, TokenField, TokenValue};
+use crate::ast::strings::SharedStr;
 use crate::ast::math::expression::{build_expression, evaluate};
 use crate::ast::math::math::gcd;
 use crate::ast::types::EnumToken;
@@ -68,7 +69,7 @@ fn evaluate_calc(arena: &AstArena, val: &mut [u32]) {
 fn reduce_ratio(arena: &AstArena, val: &mut Vec<u32>, options: &ParserOptions) {
     let filtered: Vec<u32> = val.iter().copied().filter(|&n| !is_ws(arena, n)).collect();
     if filtered.len() == 3 {
-        if options.compute_calc_expression == Some(true) {
+        if options.has_feature(crate::ast::types::Features::COMPUTE_CALC_EXPRESSION) {
             let div = gcd(arena.numeric_value.get(filtered[0]), arena.numeric_value.get(filtered[2]));
             if div > 1.0 {
                 arena.numeric_value.set(filtered[0], arena.numeric_value.get(filtered[0]) / div);
@@ -106,6 +107,8 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
         // scopes: (has and, has or)
         let mut scopes: Vec<(bool, bool)> = vec![(false, false)];
         let mut stack: Vec<u32> = Vec::new();
+        // the calc() expression that is closed is malformed, see below
+        let mut calc_malformed = false;
         let mut tokens: Vec<u32> = Vec::new();
         let mut i = 0usize;
         while i < stream.len() && is_ws(arena, stream[i]) {
@@ -113,9 +116,9 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
             i += 1;
         }
         // [not | only] <media-type> [ and <media-condition-without-or> ]?
-        let mut modifier: Option<String> = None;
+        let mut modifier: Option<SharedStr> = None;
         if i < stream.len() && t(stream[i]) == EnumToken::IdenTokenType {
-            let val = arena.resolve_string(arena.string_value.get(stream[i])).to_lowercase();
+            let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(stream[i])));
             if val == "not" || val == "only" {
                 modifier = Some(val);
                 tokens.push(stream[i]);
@@ -135,7 +138,7 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
             errors.push(drop_error(arena, "expecting '<media-type>'".into(), stream[i], options));
         } else if i < stream.len() {
             if t(stream[i]) == EnumToken::IdenTokenType {
-                let val = arena.resolve_string(arena.string_value.get(stream[i])).to_lowercase();
+                let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(stream[i])));
                 if MEDIA_TYPES.contains(&val.as_str()) {
                     tokens.push(stream[i]);
                     i += 1;
@@ -161,6 +164,61 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
                 i += 1;
                 continue;
             }
+            // the top of the stack is a calc() expression, an expression in parentheses in a calc() expression or an
+            // operator of the expression: the operators are checked. an operator is on the stack until the next operator
+            // or `)`, like `(` until `)`: one value follows the operator, or the start of the expression. `calc(1px +)`,
+            // `calc( + 1px)`, `calc(1px 2px)` are malformed
+            // the expression is the top of the stack, or the entry under the parentheses on top of the stack
+            let open = match stack.len() {
+                0 => 0,
+                n if n > 1 && t(stack[n - 1]) == EnumToken::StartParensTokenType => stack[n - 2],
+                n => stack[n - 1],
+            };
+            let mut expression = open != 0
+                && (matches!(t(open), EnumToken::Add | EnumToken::Sub | EnumToken::Mul | EnumToken::Div)
+                    || (t(open) == EnumToken::MathFunctionTokenDefType && arena.string_equals_ignore_case(arena.string_value.get(open), "calc")));
+            if expression {
+                match t(current) {
+                    EnumToken::Plus => arena.data_types.set(current, EnumToken::Add),
+                    EnumToken::Star => arena.data_types.set(current, EnumToken::Mul),
+                    EnumToken::LiteralTokenType => {
+                        if arena.string_equals(arena.string_value.get(current), "-") {
+                            arena.data_types.set(current, EnumToken::Sub);
+                        } else if arena.string_equals(arena.string_value.get(current), "/") {
+                            arena.data_types.set(current, EnumToken::Div);
+                        }
+                    }
+                    _ => {}
+                }
+                let operator = matches!(t(current), EnumToken::Add | EnumToken::Sub | EnumToken::Mul | EnumToken::Div);
+                if operator || t(current) == EnumToken::EndParensTokenType {
+                    let open = stack[stack.len() - 1];
+                    let mut values = 0;
+                    let mut j = tokens.len() - 1;
+                    while j > 0 && tokens[j - 1] != open {
+                        j -= 1;
+                        if !is_ws(arena, tokens[j]) {
+                            values += 1;
+                        }
+                    }
+                    if values != 1 {
+                        calc_malformed = true;
+                    }
+                    if matches!(t(open), EnumToken::Add | EnumToken::Sub | EnumToken::Mul | EnumToken::Div) {
+                        stack.pop();
+                    }
+                }
+                // the operands and the operators are the arguments of calc(), they are not read as a query
+                if t(current) != EnumToken::EndParensTokenType {
+                    if operator {
+                        stack.push(current);
+                    }
+                    i += 1;
+                    continue;
+                }
+                // the calc() expression is closed, not the parentheses
+                expression = stack.last().is_some_and(|&s| t(s) == EnumToken::MathFunctionTokenDefType);
+            }
             // `<` and `>` are the operators of a range: `(width < 400px)`, `(400px > width)`
             if t(current) == EnumToken::LiteralTokenType {
                 let value = arena.resolve_string(arena.string_value.get(current));
@@ -179,7 +237,7 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
                     | EnumToken::GteTokenType
                     | EnumToken::DelimTokenType => stack.push(current),
                     EnumToken::IdenTokenType => {
-                        let val = arena.resolve_string(arena.string_value.get(current)).to_lowercase();
+                        let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(current)));
                         if val == "and" || val == "or" {
                             let op = if val == "and" { EnumToken::AndTokenType } else { EnumToken::OrTokenType };
                             arena.data_types.set(current, op);
@@ -210,10 +268,17 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
                             let inner = without_comma_whitespace(arena, &trimmed(arena, &slice(&tokens, index + 1, tokens.len() as isize - 1)));
                             arena.set_token_list(func, &inner);
                             tokens.truncate(index as usize + 1);
-                            // the arguments of calc() are an expression, like in a declaration
-                            if t(func) == EnumToken::MathFunctionTokenType && arena.string_equals_ignore_case(arena.string_value.get(func), "calc") && arena.token_count(func) > 0 {
-                                let expression = build_expression(arena, &arena.tokens(func));
-                                arena.set_token_list(func, &[expression]);
+                            // the arguments of calc() are an expression, like in a declaration. the expression is checked
+                            // while its tokens are read: a malformed expression is invalid
+                            if expression && t(func) == EnumToken::MathFunctionTokenType {
+                                if calc_malformed {
+                                    calc_malformed = false;
+                                    success = false;
+                                    errors.push(drop_error(arena, "malformed calc() expression".into(), func, options));
+                                } else {
+                                    let expression = build_expression(arena, &arena.tokens(func));
+                                    arena.set_token_list(func, &[expression]);
+                                }
                             }
                             // looked up once per function name, the children of the syntax are borrowed
                             let syntax = function_syntax(arena, func);
@@ -242,7 +307,7 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
                                 let filtered_names: Vec<u32> = names.iter().copied().filter(|&n| !is_ws(arena, n)).collect();
                                 let name = filtered_names.first().map_or(String::new(), |&n| arena.resolve_string(arena.string_value.get(n)).to_string());
                                 let info = get_mf_info(&name);
-                                if options.compute_calc_expression == Some(true)
+                                if options.has_feature(crate::ast::types::Features::COMPUTE_CALC_EXPRESSION)
                                     && (info.is_none() || !matches!(mf_type(info), Some(MediaFeatureType::KeywordType) | Some(MediaFeatureType::StringType)))
                                 {
                                     evaluate_calc(arena, &mut left);
@@ -297,18 +362,33 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
                             let filtered_names: Vec<u32> = names.iter().copied().filter(|&n| !is_ws(arena, n)).collect();
                             let name = filtered_names.first().map_or(String::new(), |&n| arena.resolve_string(arena.string_value.get(n)).to_string());
                             let info = get_mf_info(&name);
-                            if options.compute_calc_expression == Some(true)
+                            if options.has_feature(crate::ast::types::Features::COMPUTE_CALC_EXPRESSION)
                                 && (info.is_none() || !matches!(mf_type(info), Some(MediaFeatureType::KeywordType) | Some(MediaFeatureType::StringType)))
                             {
                                 evaluate_calc(arena, &mut values);
                             }
-                            let is_range = mFGT.contains(&t(op)) || mFLT.contains(&t(op)) || t(op) == EnumToken::DelimTokenType;
-                            let mf_value = is_mf_value(arena, &name, &values, is_range);
+                            // `<`, `<=`, `>` and `>=` compare the feature with the value: the value is not
+                            // restricted by the range of the feature, `(horizontal-viewport-segments > 0)`
+                            let is_comparison = mFGT.contains(&t(op)) || mFLT.contains(&t(op));
+                            let is_range = is_comparison || t(op) == EnumToken::DelimTokenType;
+                            let mf_value = is_mf_value(arena, &name, &values, is_range, !is_comparison);
                             if !mf_value.success {
                                 success = false;
-                                let message = if mf_value.is_value_allowed == Some(false) { "invalid <mf-name>" } else { "expected <mf-value>" };
+                                let message = if mf_value.is_value_allowed == Some(false) {
+                                    "invalid <mf-name>".to_string()
+                                } else if let Some(range) = mf_value.range {
+                                    let n = crate::utils::number::js_number_to_string;
+                                    match (range.min, range.max) {
+                                        (Some(min), None) => format!("expected <mf-value> >= {}", n(min)),
+                                        (None, Some(max)) => format!("expected <mf-value> <= {}", n(max)),
+                                        (Some(min), Some(max)) => format!("expected <mf-value> in the range [{}, {}]", n(min), n(max)),
+                                        (None, None) => "expected <mf-value> >= undefined".to_string(),
+                                    }
+                                } else {
+                                    "expected <mf-value>".to_string()
+                                };
                                 let node = values.first().copied().unwrap_or(0);
-                                errors.push(drop_error(arena, message.into(), node, options));
+                                errors.push(drop_error(arena, message, node, options));
                                 break 'sw;
                             }
                             if mf_type(info) == Some(MediaFeatureType::RatioType) {

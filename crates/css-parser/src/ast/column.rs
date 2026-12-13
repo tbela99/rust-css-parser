@@ -1,102 +1,140 @@
 //! Interior mutable column of the arena.
 //!
 //! The arena follows the shared mutable model of the typescript implementation: the columns are read and written
-//! through `&self` (visitors written in javascript re-enter the arena while a transformation runs). A column is a
-//! `Vec` in an `UnsafeCell`. Soundness: no reference into the vector ever escapes these methods (values are copied in
-//! and out), and the arena is `!Sync` (single threaded), so a growth never invalidates a live borrow.
+//! through `&self` (visitors written in javascript re-enter the arena while a transformation runs). The columns of an
+//! arena are ranges of a single zeroed allocation (a [`Block`]): one allocation and one free per arena instead of one per
+//! column, and one copy pass when the arena grows. A column is a pointer and a length in the block of its arena.
+//! Soundness: no reference into the block ever escapes these methods (values are copied in and out), the arena is
+//! `!Sync` (single threaded), and a block replaced by a growth is freed only when no javascript view can read it (see
+//! `Arena::resize`).
 
-use std::cell::UnsafeCell;
+use std::alloc::{alloc_zeroed, dealloc, Layout};
+use std::cell::Cell;
+use std::ptr::NonNull;
+
+/// a zeroed allocation that holds the columns of an arena
+pub struct Block {
+    ptr: NonNull<u8>,
+    layout: Layout,
+}
+
+/// the alignment of the columns in a block: the 8 bytes values (`f64`, `u64`) are aligned
+pub const BLOCK_ALIGN: usize = 16;
+
+impl Block {
+    /// a zeroed block of `bytes` bytes: the pages that are not written are not resident
+    pub fn zeroed(bytes: usize) -> Self {
+        let layout = Layout::from_size_align(bytes.max(BLOCK_ALIGN), BLOCK_ALIGN).expect("arena block layout");
+        // SAFETY: the layout has a non zero size
+        let ptr = unsafe { alloc_zeroed(layout) };
+        let Some(ptr) = NonNull::new(ptr) else {
+            std::alloc::handle_alloc_error(layout);
+        };
+        Self { ptr, layout }
+    }
+
+    /// a block that holds nothing: the placeholder of a block taken from its arena (see `Arena::drop`)
+    pub const fn dangling() -> Self {
+        // SAFETY: a zero size layout with a valid alignment. a dangling block is never read nor freed
+        Self { ptr: NonNull::dangling(), layout: unsafe { Layout::from_size_align_unchecked(0, BLOCK_ALIGN) } }
+    }
+
+    #[inline(always)]
+    pub fn as_ptr(&self) -> *mut u8 {
+        self.ptr.as_ptr()
+    }
+
+    /// size in bytes
+    pub fn size(&self) -> usize {
+        self.layout.size()
+    }
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        // a dangling block is not allocated (see `Block::dangling`), the other blocks have a non zero size
+        if self.layout.size() != 0 {
+            // SAFETY: allocated with this layout
+            unsafe { dealloc(self.ptr.as_ptr(), self.layout) }
+        }
+    }
+}
 
 pub struct Column<T: Copy + Default> {
-    data: UnsafeCell<Vec<T>>,
-    /// the buffers replaced by a growth: the javascript typed array views of a column keep reading valid memory until
-    /// they are refreshed (like a typed array replaced by a larger one). dropped with the column
-    retired: UnsafeCell<Vec<Vec<T>>>,
+    ptr: Cell<*mut T>,
+    len: Cell<usize>,
 }
 
 impl<T: Copy + Default> Column<T> {
-    pub fn new(size: usize) -> Self {
-        Self { data: UnsafeCell::new(vec![T::default(); size]), retired: UnsafeCell::new(Vec::new()) }
+    /// an unbound column, see [`Column::bind`]
+    pub const fn unbound() -> Self {
+        Self { ptr: Cell::new(std::ptr::null_mut()), len: Cell::new(0) }
     }
 
-    pub fn from_vec(data: Vec<T>) -> Self {
-        Self { data: UnsafeCell::new(data), retired: UnsafeCell::new(Vec::new()) }
-    }
-
-    #[inline(always)]
-    fn vec(&self) -> &Vec<T> {
-        // SAFETY: see the module documentation
-        unsafe { &*self.data.get() }
-    }
-
-    #[inline(always)]
-    #[allow(clippy::mut_from_ref)]
-    fn vec_mut(&self) -> &mut Vec<T> {
-        // SAFETY: see the module documentation
-        unsafe { &mut *self.data.get() }
+    /// point the column to `len` elements at `ptr`, in the block of its arena
+    ///
+    /// # Safety
+    /// `ptr` is aligned for `T`, valid for `len` elements and outlives the column or its next `bind`
+    #[inline]
+    pub unsafe fn bind(&self, ptr: *mut u8, len: usize) {
+        self.ptr.set(ptr as *mut T);
+        self.len.set(len);
     }
 
     /// value of a slot (`column[id]`). out of range reads return the default value (`undefined` -> 0)
     #[inline(always)]
     pub fn get(&self, id: u32) -> T {
-        self.vec().get(id as usize).copied().unwrap_or_default()
+        let id = id as usize;
+        if id < self.len.get() {
+            // SAFETY: in bounds of the bound range
+            unsafe { *self.ptr.get().add(id) }
+        } else {
+            T::default()
+        }
     }
 
     /// write a slot (`column[id] = value`). out of range writes are ignored, like typed arrays
     #[inline(always)]
     pub fn set(&self, id: u32, value: T) {
-        if let Some(slot) = self.vec_mut().get_mut(id as usize) {
-            *slot = value;
+        let id = id as usize;
+        if id < self.len.get() {
+            // SAFETY: in bounds of the bound range
+            unsafe { *self.ptr.get().add(id) = value }
         }
     }
 
     #[inline(always)]
     pub fn len(&self) -> usize {
-        self.vec().len()
+        self.len.get()
     }
 
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
-        self.vec().is_empty()
+        self.len.get() == 0
     }
 
-    /// grow the column, the new slots are zeroed. `retire`: javascript may hold views of the column, the previous
-    /// buffer is kept until the column is dropped. otherwise it is freed
-    pub fn resize(&self, size: usize, retire: bool) {
-        let vec = self.vec_mut();
-        if size <= vec.capacity() {
-            vec.resize(size, T::default());
-            return;
+    /// the values
+    #[inline]
+    pub fn as_slice(&self) -> &[T] {
+        if self.len.get() == 0 {
+            return &[];
         }
-        // a zeroed allocation (the default values are zeros): the pages that are not written are not resident. the
-        // values are copied, the free slots are not written
-        let mut grown = vec![T::default(); size];
-        grown[..vec.len()].copy_from_slice(vec);
-        let previous = std::mem::replace(vec, grown);
-        if retire {
-            // the javascript views may still point to the previous buffer
-            // SAFETY: see the module documentation
-            unsafe { (*self.retired.get()).push(previous) };
-        }
-    }
-
-    /// replace the data
-    pub fn replace(&self, data: Vec<T>) -> Vec<T> {
-        std::mem::replace(self.vec_mut(), data)
+        // SAFETY: see the module documentation, the slice is not kept across a growth
+        unsafe { std::slice::from_raw_parts(self.ptr.get(), self.len.get()) }
     }
 
     /// copy of the data
     pub fn to_vec(&self) -> Vec<T> {
-        self.vec().clone()
+        self.as_slice().to_vec()
     }
 
-    /// pointer to the data, for the javascript typed array views. valid until the next resize / replace
+    /// pointer to the data, for the javascript typed array views. valid until the next growth
     pub fn as_ptr(&self) -> *const T {
-        self.vec().as_ptr()
+        self.ptr.get()
     }
 
     /// mutable pointer to the data, for the javascript typed array views
     pub fn as_mut_ptr(&self) -> *mut T {
-        self.vec_mut().as_mut_ptr()
+        self.ptr.get()
     }
 }

@@ -7,6 +7,7 @@
 //! alive while their variables are resolved.
 
 use super::custom_function::FunctionRegistry;
+use crate::parser::utils::text::lowercase;
 use crate::ast::arena::{AstArena, TokenValue};
 use crate::ast::types::{EnumAstNodeStatus, EnumToken};
 use crate::options::{ConvertColor, ParserOptions};
@@ -452,7 +453,7 @@ fn is_unresolved_value(value: &str) -> bool {
         "var", "env", "attr", "if", "calc", "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
         "hypot", "log", "exp", "abs", "sign", "calc-size", "progress", "random",
     ];
-    let lower = value.to_ascii_lowercase();
+    let lower = lowercase(value);
     let bytes = lower.as_bytes();
     NAMES.iter().any(|name| {
         let pattern = format!("{}(", name);
@@ -487,7 +488,7 @@ pub fn matches_type(arena: &AstArena, syntax: Option<&str>, value: &str, options
         return true;
     };
     // the value is parsed as a declaration value: the math functions are parsed into expressions
-    let (_, nodes) = parse_declarations(&format!("--value:{}", value), Some(arena.rc()));
+    let (_, nodes) = parse_declarations(Some(arena.rc()), &format!("--value:{}", value));
     let Some(declaration) = nodes.into_iter().find(|&n| arena.data_types.get(n) == EnumToken::DeclarationNodeType) else {
         return false;
     };

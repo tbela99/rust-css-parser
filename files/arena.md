@@ -1,5 +1,6 @@
 ---
 title: Arena Memory
+description: "Arena memory in the CSS parser: what the arena stores, string interning, capacity and growth, compaction, and disposing arenas."
 group: Documents
 category: Guides
 ---
@@ -97,7 +98,7 @@ not necessarily a string object: the string table stores where its code units ar
 | `parse()`                                                 | the nodes and the tokens of the tree. statement tokens are recycled            |
 | minification                                              | the rules created when rules are merged or split, the shorthand declarations. the replaced nodes are detached, not freed |
 | `render()`                                                | the tokens created by the color conversion and the gradient minification. identical colors and values are rendered once per render: a render allocates few nodes |
-| `render()` with `withParents` or `expandNestingRules`     | a copy of the rendered node (and of its parents), under a temporary stylesheet node that is detached after the render |
+| `render()` with `withParents` or `Features.EXPAND_NESTING_RULES`     | a copy of the rendered node (and of its parents), under a temporary stylesheet node that is detached after the render |
 | visitors, `arena.create*()`, `arena.clone()`              | the created nodes                                                               |
 | `arena.detach()`, `arena.replaceChild()`, ...             | nothing: the detached node keeps its memory                                    |
 
@@ -140,7 +141,7 @@ node = mapping[node]; // 0 if the node has been dropped
 
 #### When to compact
 
-- a long lived arena that is rendered many times with `withParents` or `expandNestingRules`: every render allocates a
+- a long lived arena that is rendered many times with `withParents` or `Features.EXPAND_NESTING_RULES`: every render allocates a
   copy of the rendered nodes
 - after removing a large part of the tree
 - before sending the arena to a worker (see [Transferring an arena to a worker](./ast.md)): only the reachable nodes are
@@ -150,7 +151,40 @@ node = mapping[node]; // 0 if the node has been dropped
   [benchmark](https://tbela99.github.io/css-parser/benchmark/index.html)
 
 An arena that is not used anymore does not need to be compacted: drop every reference to the arena (and to the result
-of `parse()` / `transform()`) and its memory is reclaimed by the garbage collector.
+of `parse()` / `transform()`) and its memory is reclaimed by the garbage collector, or dispose it (see below).
+
+#### Disposing an arena
+
+The memory of an arena is released when the garbage collector collects the arena, which can happen long after its last
+use. `arena.dispose()` releases it at once. The arenas and the results of `parse()`, `parseSync()`, `transform()` and
+`transformSync()` are also disposed at the end of a block when they are declared with `using`:
+
+```javascript
+import {transform, transformSync} from '@tbela99/rust-css-parser-napi';
+
+const result = await transform(css);
+
+// ... read result.code, walk result.arena
+result.arena.dispose();
+
+// or
+{
+    using result = transformSync(css);
+
+    console.log(result.code);
+} // result.arena is disposed here
+```
+
+- a disposed arena can no longer be used: its methods, its nodes (`arena.toObject()`) and `render()` throw
+  `the arena was disposed`. its column views (`arena.dataTypes`, ...) no longer read the arena: do not keep them
+- disposing an arena twice does nothing
+- the memory of a disposed (or collected) arena of up to 8 MB of columns is reused by the next arenas: a parse after a
+  dispose does not allocate its columns. the reused memory is not cleared at once: the slot of a node is cleared when
+  the node is allocated, so an arena that uses 100,000 slots of a block of 1,000,000 slots clears 100,000 slots
+- the memory of an arena transferred to a worker (`AstArena.toTransferableArenaObject()`) belongs to JavaScript, it is not
+  reused
+- `using` requires a runtime that supports explicit resource management (`Symbol.dispose`: node 24 and later, recent
+  browsers). `arena.dispose()` works everywhere
 
 #### Example
 
@@ -159,10 +193,10 @@ report the same values:
 
 | step                                         | `getCapacity()` | `getLastId()` | `getStringCount()` | columns |
 |----------------------------------------------|----------------:|--------------:|-------------------:|--------:|
-| after `transformSync()`                      |         596,129 |       291,782 |             35,874 | 35.2 MB |
-| after 10 more `render()`                     |         596,129 |       293,782 |             35,874 | 35.2 MB |
-| after a `render()` with `expandNestingRules` |         596,129 |       524,665 |             36,868 | 35.2 MB |
-| after `arena.compact()`                      |         225,625 |       218,787 |             27,556 | 13.3 MB |
+| after `transformSync()`                          |         595,169 |       288,750 |             35,873 | 35.2 MB |
+| after 10 more `render()`                     |         595,169 |       288,750 |             35,873 | 35.2 MB |
+| after a `render()` with `Features.EXPAND_NESTING_RULES` |         595,169 |       519,355 |             36,866 | 35.2 MB |
+| after `arena.compact()`                      |         225,552 |       218,717 |             27,555 | 13.3 MB |
 
 ### Caches and compaction
 

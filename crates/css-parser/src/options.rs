@@ -91,19 +91,25 @@ pub enum ConvertColor {
 pub struct ParserOptions {
     // MinifyOptions
     pub minify: Option<bool>,
+    /// deprecated: `Features::MINIFY_AST`, see `resolve_features()`
     pub minify_ast: Option<bool>,
     pub parse_color: Option<bool>,
+    /// deprecated: the inverse of `Features::EXPAND_NESTING_RULES`, see `resolve_features()`
     pub nesting_rules: Option<bool>,
+    /// the boolean values are deprecated: `Features::REMOVE_DUPLICATE_DECLARATIONS`, see `resolve_features()`. the
+    /// names are the properties whose duplicate declarations are kept
     pub remove_duplicate_declarations: Option<RemoveDuplicateDeclarations>,
     pub compute_shorthand: Option<bool>,
     pub compute_transform: Option<bool>,
     pub compute_calc_expression: Option<bool>,
     pub inline_css_variables: Option<bool>,
     pub evaluate_mixins: Option<bool>,
+    /// deprecated: `Features::KEEP_MIXINS`, see `resolve_features()`
     pub keep_mixins: Option<bool>,
+    /// deprecated: `Features::REMOVE_EMPTY`, see `resolve_features()`
     pub remove_empty: Option<bool>,
     pub remove_prefix: Option<bool>,
-    /// optimize the selectors (reduce, factor with `:is()`): `None` is `true`
+    /// deprecated: `Features::OPTIMIZE_SELECTORS`, see `resolve_features()`
     pub optimize_selectors: Option<bool>,
     /// `mergeRules?: boolean | MergeRulesEnum`: a `MergeRulesEnum` value (`true` is `All`, `false` is `None`). `None`
     /// (unset): `All` when the ast is minified, no merge otherwise
@@ -133,6 +139,7 @@ pub struct ParserOptions {
     pub source: Option<Rc<SourceFile>>,
     // ParserSyncOptions
     pub src: Option<String>,
+    /// deprecated: `Features::REMOVE_CHARSET`, see `resolve_features()`
     pub remove_charset: Option<bool>,
     pub cwd: Option<String>,
     pub expand_nesting_rules: Option<bool>,
@@ -162,6 +169,11 @@ pub struct ParserOptions {
     pub convert_color: Option<ConvertColor>,
     pub with_parents: Option<bool>,
     pub output: Option<String>,
+    /// `features?: Features`: the flags of the features, `Features::DEFAULT` when it is not set. the deprecated
+    /// boolean options set or clear their flag, see `resolve_features()`
+    pub features: Option<u32>,
+    /// `hdrColorType?: ColorType`: the color type the hdr colors are converted to (`Features::HDR_COLORS`)
+    pub hdr_color_type: Option<u8>,
 }
 
 impl ParserOptions {
@@ -173,6 +185,12 @@ impl ParserOptions {
     /// `options.validation` is truthy
     pub fn validation(&self) -> bool {
         self.validation == Some(true)
+    }
+
+    /// `(options.features ?? Features.DEFAULT) & flag`
+    #[inline]
+    pub fn has_feature(&self, flag: u32) -> bool {
+        self.features.unwrap_or(crate::ast::types::Features::DEFAULT) & flag != 0
     }
 }
 
@@ -314,11 +332,15 @@ impl ParserOptions {
                 "convertColor" => {
                     o.convert_color = Some(match &value {
                         HostDef::Number(n) => ConvertColor::Type(*n as u8),
-                        HostDef::Str(name) => ConvertColor::Type(crate::ast::types::ColorType::value(&name.to_uppercase().replace('-', "_")).unwrap_or(0)),
+                        HostDef::Str(name) => ConvertColor::Type(
+                            crate::syntax::color::utils::color_type::color_type_of(name).unwrap_or(crate::ast::types::ColorType::HEX),
+                        ),
                         other => ConvertColor::Bool(truthy(other)),
                     })
                 }
                 "withParents" => o.with_parents = b(),
+                "features" => o.features = n().map(|n| n as u32),
+                "hdrColorType" => o.hdr_color_type = n().map(|n| n as u8),
                 "output" => o.output = s(),
                 _ => {}
             }

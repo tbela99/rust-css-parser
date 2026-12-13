@@ -3,14 +3,15 @@
 //! The typescript records (`Record<RelativeColorTypes, Token>`) are insertion ordered: `Vec<(key, token)>`. A missing
 //! token (`undefined`) is 0.
 
-use super::color::{convert_color, get_number};
+use super::color::{convert_color, get_angle, get_number};
+use crate::syntax::color::utils::color_type::color_type_key;
 use super::utils::components::get_color_components;
 use crate::ast::arena::{AstArena, TokenValue};
 use crate::ast::math::expression::{evaluate, evaluate_func};
 use crate::ast::types::{ColorType, EnumToken};
 use crate::ast::walk::{ValueWalker, WalkerValueOptions};
-use crate::parser::utils::text::equals_ignore_case;
-use crate::syntax::constants::{color_range, COLORS_FUNC, COLOR_FUNC_COLOR_SPACE, MATH_FUNCS};
+use crate::parser::utils::text::{equals_ignore_case, lowercase};
+use crate::syntax::constants::{color_range, predefined_rgb_color_spaces, COLORS_FUNC, COLOR_FUNC_COLOR_SPACE, MATH_FUNCS};
 
 /// ordered record of the relative color components
 pub type Components = Vec<(String, u32)>;
@@ -57,7 +58,7 @@ pub fn parse_relative_color_components(
     // colorFuncColorSpace x,y,z or r,g,b
     let names: String = if relative_keys.starts_with("xyz") {
         "xyz".into()
-    } else if ["srgb", "srgb-linear", "display-p3", "a98-rgb", "prophoto-rgb", "rec2020", "rgb"].iter().any(|t| equals_ignore_case(t, relative_keys)) {
+    } else if std::iter::once("rgb").chain(predefined_rgb_color_spaces().iter().copied()).any(|t| equals_ignore_case(t, relative_keys)) {
         "rgb".into()
     } else {
         let chars: Vec<char> = relative_keys.chars().collect();
@@ -65,7 +66,9 @@ pub fn parse_relative_color_components(
     };
     let names: Vec<String> = names.chars().map(|c| c.to_string()).collect();
     let mut all_components: Vec<u32> = if a_exp == 0 { vec![r_exp, g_exp, b_exp] } else { vec![r_exp, g_exp, b_exp, a_exp] };
-    if let Some(components) = get_color_components(arena, original) {
+    // the channel keywords of a relative origin are the keywords of its own color space, they are checked when the
+    // origin is converted: `oklch(from rgb(from red r g b) l c h)`
+    if let Some(components) = if arena.string_equals(arena.unit.get(original), "rel") { None } else { get_color_components(arena, original) } {
         all_components.extend(components);
     }
     let valid_key = |val: &str| names.iter().any(|n| n == val);
@@ -78,8 +81,8 @@ pub fn parse_relative_color_components(
             let val = s(component);
             if !is_math_constant(&val)
                 && !KEYWORDS.iter().any(|k| equals_ignore_case(&val, k))
-                && !COLORS_FUNC.iter().any(|t| equals_ignore_case(t, &val))
-                && !COLOR_FUNC_COLOR_SPACE.contains(&val.as_str())
+                && !COLORS_FUNC().iter().any(|t| equals_ignore_case(t, &val))
+                && !COLOR_FUNC_COLOR_SPACE().contains(&val.as_str())
                 && !valid_key(&val)
             {
                 return None;
@@ -91,11 +94,11 @@ pub fn parse_relative_color_components(
             let mut walker = ValueWalker::of_tokens(&tokens, WalkerValueOptions::default(), false);
             while let Some(value) = walker.next(arena) {
                 if arena.data_types.get(value) == EnumToken::IdenTokenType {
-                    let val = s(value).to_lowercase();
+                    let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(value)));
                     if !is_math_constant(&val)
                         && !KEYWORDS.contains(&val.as_str())
-                        && !COLORS_FUNC.contains(&val.as_str())
-                        && !COLOR_FUNC_COLOR_SPACE.contains(&val.as_str())
+                        && !COLORS_FUNC().contains(&val.as_str())
+                        && !COLOR_FUNC_COLOR_SPACE().contains(&val.as_str())
                         && !valid_key(&val)
                     {
                         return None;
@@ -115,7 +118,7 @@ pub fn parse_relative_color_components(
     let child = |i: usize| children.get(i).copied().unwrap_or(0);
     let (r, g, b, alpha) = (child(0), child(1), child(2), child(3));
     let is_none = |t: u32| arena.data_types.get(t) == EnumToken::IdenTokenType && s(t) == "none";
-    let values: Components = vec![
+    let mut values: Components = vec![
         (names[0].clone(), get_value(arena, r, Some(converted), &names[0])),
         (names[1].clone(), get_value(arena, g, Some(converted), &names[1])),
         (names[2].clone(), get_value(arena, b, Some(converted), &names[2])),
@@ -132,6 +135,20 @@ pub fn parse_relative_color_components(
             },
         ),
     ];
+    // the channel keyword `h` is a number: the hue of the origin in degrees, without its unit.
+    // `oklch(from oklch(52.6% .115 44.6deg) l c calc(h + 90))` is `calc(44.6 + 90)`. a new token: the origin is not
+    // modified
+    if let Some(entry) = values.iter_mut().find(|(k, _)| k == "h") {
+        let hue = entry.1;
+        if hue != 0 && arena.data_types.get(hue) == EnumToken::AngleTokenType {
+            let degrees = if lowercase(&arena.resolve_string(arena.unit.get(hue))) == "deg" {
+                get_number(arena, hue)
+            } else {
+                get_angle(arena, hue) * 360.0
+            };
+            entry.1 = number_token(arena, degrees, hue);
+        }
+    }
     let keys: Components = vec![
         (names[0].clone(), get_value(arena, r_exp, Some(converted), &names[0])),
         (names[1].clone(), get_value(arena, g_exp, Some(converted), &names[1])),
@@ -172,7 +189,7 @@ fn get_value(arena: &AstArena, t: u32, converted: Option<u32>, component: &str) 
     if arena.data_types.get(t) == EnumToken::PercentageTokenType {
         let mut value = get_number(arena, t);
         if let Some(converted) = converted {
-            let color_space = ColorType::name(arena.color_type.get(converted)).unwrap_or("").to_lowercase();
+            let color_space = color_type_key(arena.color_type.get(converted));
             if let Some(range) = color_range(&color_space, component) {
                 value *= range[1];
             }
@@ -184,17 +201,6 @@ fn get_value(arena: &AstArena, t: u32, converted: Option<u32>, component: &str) 
 
 fn compute_component_value(arena: &AstArena, mut expr: Components, values: &Components) -> Components {
     let s = |t: u32| arena.resolve_string(arena.string_value.get(t)).to_string();
-    for object in [values, &expr] {
-        if let Some(h) = record_get(object, "h") {
-            // normalize hue
-            let mut walker = ValueWalker::of_tokens(&[h], WalkerValueOptions::default(), false);
-            while let Some(k) = walker.next(arena) {
-                if arena.data_types.get(k) == EnumToken::AngleTokenType && &*arena.resolve_string(arena.unit.get(k)) == "deg" {
-                    arena.data_types.set(k, EnumToken::NumberTokenType);
-                }
-            }
-        }
-    }
     for index in 0..expr.len() {
         let exp = expr[index].1;
         let typ = arena.data_types.get(exp);

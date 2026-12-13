@@ -1,27 +1,33 @@
 # @tbela99/rust-css-parser-wasm
 
-CSS parser, validator, minifier and renderer for Node.js, Deno, Bun and the browsers, with a WebAssembly module: the Rust port of
-[@tbela99/css-parser](https://github.com/tbela99/css-parser), with the same JavaScript API.
+A fast CSS parser, validator, minifier and formatter for Node.js, Deno, Bun and the browser.
+
+It is the Rust version of [@tbela99/css-parser](https://github.com/tbela99/css-parser) and has the same API.
+
+## Install
 
 ```shell
 npm install @tbela99/rust-css-parser-wasm
-# or
-npx jsr add @tbela99/rust-css-parser-wasm
 ```
 
+Everything is included in the package, so you don't need to install Rust.
+
+## Usage
+
 ```js
-import { transform, ColorType } from "@tbela99/rust-css-parser-wasm";       // node, deno, bun
-// import { transform, ColorType } from "@tbela99/rust-css-parser-wasm/web"; // browsers
+import { transform } from "@tbela99/rust-css-parser-wasm";
 
 const result = await transform(".a { color: rgb(255 0 0); width: calc(1px + 2px) }", {
     beautify: true,
-    convertColor: ColorType.SRGB,
 });
 
 console.log(result.code);
 ```
 
-See the [guides](https://tbela99.github.io/css-parser/docs/documents/Guide.WebAssembly_build.html) for the API.
+In the browser, import from `@tbela99/rust-css-parser-wasm/web` instead.
+
+See the [documentation](https://tbela99.github.io/css-parser/docs/documents/Guide.WebAssembly_build.html) for all the
+options.
 
 ## License
 

@@ -18,7 +18,7 @@ use crate::plain::Plain;
 use crate::printer::render::{do_render, RenderMapping};
 use crate::printer::result::RenderResult;
 use crate::types::ErrorDescription;
-use crate::utils::time::{format_ms, now};
+use crate::utils::time::{now, Millis};
 use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
@@ -63,6 +63,12 @@ fn opt_id(id: Option<u32>) -> Val {
     id.map_or(Val::Null, |id| Val::Num(id as f64))
 }
 
+/// a duration of the statistics: the number of milliseconds, formatted by javascript (`formatStats()`), `0ms` when it
+/// is not measured
+fn millis_val(ms: Millis) -> Val {
+    ms.ms().map_or_else(|| Val::str("0ms"), Val::Num)
+}
+
 fn stats_val(stats: &ParseResultStats) -> Val {
     let mut entries = vec![
         ("src", Val::str(&stats.src)),
@@ -71,13 +77,13 @@ fn stats_val(stats: &ParseResultStats) -> Val {
         ("tokensCount", Val::Num(stats.tokens_count as f64)),
         ("importedBytesIn", Val::Num(stats.imported_bytes_in as f64)),
         ("tokenize", Val::str(&stats.tokenize)),
-        ("parse", Val::str(&stats.parse)),
-        ("minify", Val::str(&stats.minify)),
-        ("total", Val::str(&stats.total)),
+        ("parse", millis_val(stats.parse)),
+        ("minify", millis_val(stats.minify)),
+        ("total", millis_val(stats.total)),
         ("imports", Val::Array(stats.imports.iter().map(stats_val).collect())),
     ];
     if let Some(module) = &stats.module {
-        entries.push(("module", Val::str(module)));
+        entries.push(("module", millis_val(*module)));
     }
     Val::object(entries)
 }
@@ -119,7 +125,7 @@ fn render_result_val(result: RenderResult) -> Val {
     let mut entries = vec![
         ("write", super::give_output(result.bytes)),
         ("errors", errors_val(&result.errors)),
-        ("stats", Val::object(vec![("total", Val::str(&result.total))])),
+        ("stats", Val::object(vec![("total", millis_val(result.total))])),
         ("codeLength", Val::Num(result.code_length as f64)),
     ];
     if let Some(map) = result.map {
@@ -236,14 +242,11 @@ fn transform_options(options: &Val) -> Val {
     };
     // the fast mode sets the default value of minify (see fastModeOptions)
     let fast_mode = entries.iter().any(|(k, v)| &**k == "fastMode" && v.truthy());
-    for key in ["minify", "removeEmpty", "removeCharset"] {
-        if fast_mode && key == "minify" {
-            continue;
-        }
-        match entries.iter_mut().find(|(k, _)| &**k == key) {
+    if !fast_mode {
+        match entries.iter_mut().find(|(k, _)| &**k == "minify") {
             Some((_, v)) if v.is_nullish() => *v = Val::Bool(true),
             Some(_) => {}
-            None => entries.push((Rc::from(key), Val::Bool(true))),
+            None => entries.push((Rc::from("minify"), Val::Bool(true))),
         }
     }
     Val::Object(entries)
@@ -251,7 +254,8 @@ fn transform_options(options: &Val) -> Val {
 
 /// the transform result: the parse result, the render result and the stats
 fn transform_result(result: &ParseResult, options: &ParserOptions, start: f64) -> Val {
-    let render_options = ParserOptions { expand_nesting_rules: Some(false), ..options.clone() };
+    // ast already expanded by parse
+    let render_options = crate::parser::feature_options::render_features(options);
     let mapping = mapping_of(result, options);
     // the input source map is set by the parse result before the render
     let parse = finish_parse(result, options);
@@ -264,10 +268,10 @@ fn transform_result(result: &ParseResult, options: &ParserOptions, start: f64) -
         _ => Vec::new(),
     };
     stats.insert(0, (Rc::from("bytesOut"), Val::Num(code_length as f64)));
-    stats.push((Rc::from("render"), Val::str(&total)));
+    stats.push((Rc::from("render"), millis_val(total)));
     match stats.iter_mut().find(|(k, _)| &**k == "total") {
-        Some((_, v)) => *v = Val::str(&format_ms(now() - start)),
-        None => stats.push((Rc::from("total"), Val::str(&format_ms(now() - start)))),
+        Some((_, v)) => *v = Val::Num(now() - start),
+        None => stats.push((Rc::from("total"), Val::Num(now() - start))),
     }
     Val::object(vec![("parse", parse), ("render", render), ("stats", Val::Object(stats))])
 }
@@ -454,8 +458,9 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             };
             if arg(a, 4).truthy() {
                 // a memo given by the caller: its statistics are returned
-                let mut memo = crate::printer::render::RenderMemo::default();
-                let result = crate::printer::render::do_render_with(&arena, id_arg(a, 1), &options, mapping.as_ref(), Some(&mut memo));
+                let memo: Rc<RefCell<crate::printer::render::RenderMemo>> = Rc::default();
+                let result = crate::printer::render::do_render_with(&arena, id_arg(a, 1), &options, mapping.as_ref(), Some(memo.clone()));
+                let memo = memo.borrow();
                 let stats = |m: &crate::ast::cache::StructuralMemo<Rc<str>>| Val::object(vec![("size", Val::Num(m.size as f64)), ("hits", Val::Num(m.hits as f64))]);
                 let memo_val = Val::object(vec![("declarations", stats(&memo.declarations)), ("constructs", stats(&memo.constructs))]);
                 match render_result_val(result) {
@@ -475,19 +480,27 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             Val::str(&crate::printer::render::render_value(&arena, id_arg(a, 1), &options))
         }
         "parseString" => {
-            let arena = arena_arg(a, 0)?;
-            let options = match arg(a, 2) {
-                Val::Object(_) => Some(ParserOptions::from_host(&arg(a, 2).to_def())),
-                _ => None,
+            // `parseString(arena, src, options?)`, `parseString(null, src, options?)`: the tokens are allocated in a new
+            // arena. the colors are parsed when the options are not set. the parse errors are returned to the binding
+            let arena = match arg(a, 0) {
+                Val::Arena(h) => arena_of(*h)?,
+                _ => AstArena::shared(4096),
             };
-            ids(crate::parser::parse::parse_string_with(&arena, &str_arg(a, 1), options.as_ref(), None))
+            let options = match arg(a, 2) {
+                Val::Object(_) => ParserOptions::from_host(&arg(a, 2).to_def()),
+                _ => ParserOptions { parse_color: Some(true), ..Default::default() },
+            };
+            let mut errors = Vec::new();
+            let tokens = crate::parser::parse::parse_string_with(&arena, &str_arg(a, 1), Some(&options), Some(&mut errors));
+            Val::object(vec![("arena", Val::Arena(arena_handle(&arena))), ("tokens", ids(tokens)), ("errors", errors_val(&errors))])
         }
         "parseDeclarations" => {
-            let arena = match arg(a, 1) {
+            // `parseDeclarations(arena, declaration)`: the deprecated order is swapped by the binding
+            let arena = match arg(a, 0) {
                 Val::Arena(h) => Some(arena_of(*h)?),
                 _ => None,
             };
-            let (arena, nodes) = crate::parser::parse::parse_declarations(&str_arg(a, 0), arena);
+            let (arena, nodes) = crate::parser::parse::parse_declarations(arena, &str_arg(a, 1));
             Val::object(vec![("arena", Val::Arena(arena_handle(&arena))), ("nodes", ids(nodes))])
         }
         "minify" => {
@@ -495,16 +508,127 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             let options = ParserOptions::from_host(&arg(a, 2).to_def());
             let mut errors = Vec::new();
             let ast = crate::ast::minify::minify(&arena, id_arg(a, 1), &options, arg(a, 3).truthy(), Some(&mut errors), arg(a, 5).truthy());
-            Val::Num(ast as f64)
+            Val::object(vec![("ast", Val::Num(ast as f64)), ("errors", errors_val(&errors))])
         }
+        "resolveFeatures" => {
+            // the deprecated options that are set are removed by the caller: `delete options[option]`. a string or an array
+            // of `removeDuplicateDeclarations` is not deprecated
+            let mut options = ParserOptions::from_host(&arg(a, 0).to_def());
+            let warnings = crate::parser::feature_options::resolve_features(&mut options);
+            let removed: Vec<Val> = crate::parser::feature_options::DEPRECATED_OPTION_NAMES
+                .iter()
+                .filter(|key| {
+                    let value = arg(a, 0).get(key);
+                    !value.is_nullish() && !(**key == "removeDuplicateDeclarations" && matches!(value, Val::Str(_) | Val::Array(_)))
+                })
+                .map(|key| Val::str(key))
+                .collect();
+            Val::object(vec![
+                ("features", Val::Num(options.features.unwrap_or(crate::ast::types::Features::DEFAULT) as f64)),
+                ("removed", Val::Array(removed)),
+                ("warnings", errors_val(&warnings)),
+            ])
+        }
+        "propertySet" => {
+            // `new PropertySet(arena, properties[shorthand])`, its declarations added, iterated
+            let arena = arena_arg(a, 0)?;
+            let config = crate::parser::utils::config::ConfigIndex::get(&crate::parser::utils::config::config_index().properties, &str_arg(a, 1));
+            let mut set = crate::parser::declaration::set::PropertySet::new(config);
+            set.minify = arg(a, 4).truthy();
+            if arg(a, 3).truthy() {
+                set.close();
+            }
+            if let Val::Array(items) = arg(a, 2) {
+                for item in items {
+                    let id = match item {
+                        Val::Node(_, id) => *id,
+                        v => v.u32(),
+                    };
+                    set.add(&arena, id);
+                }
+            }
+            ids(set.iterate(&arena))
+        }
+        "lowerHdrColors" => {
+            let arena = arena_arg(a, 0)?;
+            let to = if arg(a, 2).is_nullish() { None } else { Some(arg(a, 2).u32() as u8) };
+            crate::parser::lowering::lower_hdr_colors(&arena, id_arg(a, 1), to);
+            Val::Undefined
+        }
+        "convertValues" => {
+            let values: Vec<f64> = match arg(a, 2) {
+                Val::Array(items) => items.iter().map(|v| v.num()).collect(),
+                _ => Vec::new(),
+            };
+            crate::syntax::color::hub::convert_values(arg(a, 0).u32() as u8, arg(a, 1).u32() as u8, &values)
+                .map_or(Val::Null, |values| Val::Array(values.into_iter().map(Val::Num).collect()))
+        }
+        "isConvertibleColorType" => Val::Bool(crate::syntax::color::hub::is_convertible_color_type(arg(a, 0).u32() as u8)),
+        "colorValues" => {
+            let arena = arena_arg(a, 0)?;
+            crate::syntax::color::color::color_values(&arena, id_arg(a, 1)).map_or(Val::Null, |color| {
+                Val::object(vec![
+                    ("type", Val::Num(color.kind as f64)),
+                    ("values", Val::Array(color.values.into_iter().map(Val::Num).collect())),
+                    ("alpha", color.alpha.map_or(Val::Null, Val::Num)),
+                ])
+            })
+        }
+        "valuesToken" => {
+            let arena = arena_arg(a, 0)?;
+            let values: Vec<f64> = match arg(a, 2) {
+                Val::Array(items) => items.iter().map(|v| v.num()).collect(),
+                _ => Vec::new(),
+            };
+            let alpha = if arg(a, 3).is_nullish() { None } else { Some(arg(a, 3).num()) };
+            opt_id(crate::syntax::color::color::values_token(&arena, arg(a, 1).u32() as u8, &values, alpha, arg(a, 4).truthy()))
+        }
+        "colorTypeOf" => crate::syntax::color::utils::color_type::color_type_of(&str_arg(a, 0)).map_or(Val::Null, |t| Val::Num(t as f64)),
+        "isHdrColor" => {
+            let arena = arena_arg(a, 0)?;
+            Val::Bool(crate::syntax::color::utils::color_type::is_hdr_color(&arena, id_arg(a, 1)))
+        }
+        "aliasColorSpace" => {
+            let arena = arena_arg(a, 0)?;
+            crate::syntax::color::utils::color_type::alias_color_space(&arena, id_arg(a, 1));
+            Val::Undefined
+        }
+        "colorConstants" => Val::object(vec![
+            ("epsilon", Val::Num(crate::syntax::constants::epsilon)),
+            ("colorPrecision", Val::Num(crate::syntax::constants::colorPrecision as f64)),
+            ("hdrColorPrecision", Val::Num(crate::syntax::constants::hdrColorPrecision as f64)),
+            ("hdrColorTypes", Val::Array(crate::syntax::constants::HDR_COLOR_TYPES.iter().map(|&t| Val::Num(t as f64)).collect())),
+            ("hdrConversionColorType", Val::Num(crate::syntax::constants::hdrConversionColorType as f64)),
+        ]),
+        "propertiesConfig" => Val::from_plain(&Plain::from_json(crate::parser::utils::config::get_config())),
         "convertColor" => {
             let arena = arena_arg(a, 0)?;
             opt_id(crate::syntax::color::color::convert_color(&arena, id_arg(a, 1), arg(a, 2).u32() as u8))
+        }
+        "isColor" | "isValidColor" => {
+            let arena = arena_arg(a, 0)?;
+            let mut errors = Vec::new();
+            let collect = arg(a, 2).truthy();
+            let result = if method == "isColor" {
+                crate::syntax::syntax::is_color(&arena, id_arg(a, 1), if collect { Some(&mut errors) } else { None })
+            } else {
+                crate::syntax::syntax::is_valid_color(&arena, id_arg(a, 1), if collect { Some(&mut errors) } else { None })
+            };
+            Val::object(vec![("result", Val::Bool(result)), ("errors", errors_val(&errors))])
         }
         "isOkLabClose" => {
             let arena = arena_arg(a, 0)?;
             let threshold = if arg(a, 3).is_nullish() { crate::syntax::constants::colorDistancePrecision } else { arg(a, 3).num() };
             Val::Bool(crate::syntax::color::utils::distance::is_ok_lab_close_with(&arena, id_arg(a, 1), id_arg(a, 2), threshold))
+        }
+        "isHDR1ColorClose" => {
+            let arena = arena_arg(a, 0)?;
+            let threshold = if arg(a, 3).is_nullish() { 1.0 } else { arg(a, 3).num() };
+            Val::Bool(crate::syntax::color::utils::distance::is_hdr1_color_close_with(&arena, id_arg(a, 1), id_arg(a, 2), threshold))
+        }
+        "hdr1ColorDistance" => {
+            let arena = arena_arg(a, 0)?;
+            crate::syntax::color::utils::distance::hdr1_color_distance(&arena, id_arg(a, 1), id_arg(a, 2)).map_or(Val::Null, Val::Num)
         }
         "okLabDistance" => {
             let arena = arena_arg(a, 0)?;
@@ -529,16 +653,6 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
         "sourceMapUrl" => {
             let json = Plain::from_json(&serde_json::from_str(&str_arg(a, 0)).unwrap_or(serde_json::Value::Null)).to_json();
             Val::str(&format!("data:application/json;charset=utf-8;base64,{}", crate::parser::utils::base64::to_base64(&json)))
-        }
-        "propertyList" => {
-            // `new PropertyList(arena, options)`, `addDeclaration()` for each declaration, then the iteration
-            let arena = arena_arg(a, 0)?;
-            let options = ParserOptions::from_host(&arg(a, 1).to_def());
-            let mut list = crate::parser::declaration::list::PropertyList::new(&options, None, None, true);
-            for declaration in arg(a, 2).ids() {
-                list.add_declaration(&arena, declaration);
-            }
-            ids(list.iterate(&arena))
         }
         "getParsedSyntax" => parsed_syntax(&str_arg(a, 0), &str_arg(a, 1)),
         "matchingAlternatives" => {

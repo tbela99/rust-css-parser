@@ -68,7 +68,7 @@ fn js_sign(n: f64) -> f64 {
 }
 
 /// minify the an+b expression of a pseudo class function
-fn minify_nth_expression(arena: &AstArena, func: u32) {
+pub fn minify_nth_expression(arena: &AstArena, func: u32) {
     let t = |x: u32| arena.data_types.get(x);
     // pooled buffers: no allocation per selector function
     let mut chi = PooledVec::new();
@@ -357,6 +357,11 @@ pub fn parse_selector(arena: &AstArena, tokens: &mut Vec<u32>, context: Option<u
                         rules.iter().any(|r| r.typ == ValidationTokenEnum::PropertyType && matches!(r.val_str(), "block-contents" | "rule-list"))
                     })
             });
+            // the content of an unknown at-rule is not known: its rules are preserved in lenient mode
+            // (`@unknown { .a { color: red } }`), the at-rule is rejected otherwise
+            if !allowed && options.lenient != Some(false) && arena.flags.get(context.unwrap()) & EnumAstNodeStatus::Unknown != 0 {
+                allowed = true;
+            }
         }
     }
     let mut parent = context.unwrap_or(0);
@@ -374,6 +379,24 @@ pub fn parse_selector(arena: &AstArena, tokens: &mut Vec<u32>, context: Option<u
     // a pooled buffer: it is swapped with the tokens, the buffer of the tokens returns to the pool
     let mut all = PooledVec::new();
     all.reserve(tokens.len());
+    // the first pseudo class or pseudo element that is not known (see is_known_pseudo()): `b:foo`. 0 if none
+    let mut unknown_pseudo = 0u32;
+    // the first known pseudo written in a form that is not defined (see pseudo_status()): `:hover()`. 0 if none
+    let mut invalid_pseudo = 0u32;
+    // record the first unknown pseudo and the first invalid pseudo
+    let mut check_pseudo = |token: u32, is_function: bool| {
+        if unknown_pseudo != 0 && invalid_pseudo != 0 {
+            return;
+        }
+        let status = pseudo_status(arena, token, is_function);
+        if status == EnumAstNodeStatus::Unknown {
+            if unknown_pseudo == 0 {
+                unknown_pseudo = token;
+            }
+        } else if status == EnumAstNodeStatus::Invalid && invalid_pseudo == 0 {
+            invalid_pseudo = token;
+        }
+    };
     let mut read = 0;
     while read < tokens.len() {
         let token = tokens[read];
@@ -390,6 +413,7 @@ pub fn parse_selector(arena: &AstArena, tokens: &mut Vec<u32>, context: Option<u
                 });
                 arena.string_value.set(token, id);
                 arena.span_location(token, token, next);
+                check_pseudo(token, false);
                 all.push(token);
                 read += 2;
                 continue;
@@ -402,12 +426,10 @@ pub fn parse_selector(arena: &AstArena, tokens: &mut Vec<u32>, context: Option<u
                     arena.intern_builder(b)
                 });
                 arena.string_value.set(token, id);
-                // `:name()` is a selector function: looked up once per name
-                arena.data_types.set(
-                    token,
-                    if selector_function_syntax(arena, token).is_some() { EnumToken::PseudoClassFunctionTokenDefType } else { t(next) },
-                );
+                // the arguments of a pseudo function that has no syntax are not validated: `:foo(1)`
+                arena.data_types.set(token, EnumToken::PseudoClassFunctionTokenDefType);
                 arena.span_location(token, token, next);
+                check_pseudo(token, true);
                 all.push(token);
                 read += 2;
                 continue;
@@ -428,6 +450,7 @@ pub fn parse_selector(arena: &AstArena, tokens: &mut Vec<u32>, context: Option<u
                 });
                 arena.string_value.set(token, id);
                 arena.span_location(token, token, next);
+                check_pseudo(token, false);
                 all.push(token);
                 read += 2;
                 continue;
@@ -440,11 +463,10 @@ pub fn parse_selector(arena: &AstArena, tokens: &mut Vec<u32>, context: Option<u
                     arena.intern_builder(b)
                 });
                 arena.string_value.set(token, id);
-                arena.data_types.set(
-                    token,
-                    if selector_function_syntax(arena, token).is_some() { EnumToken::PseudoClassFunctionTokenDefType } else { EnumToken::FunctionTokenDefType },
-                );
+                // the arguments of a pseudo function that has no syntax are not validated: `::foo(1)`
+                arena.data_types.set(token, EnumToken::PseudoClassFunctionTokenDefType);
                 arena.span_location(token, token, next);
+                check_pseudo(token, true);
                 all.push(token);
                 read += 2;
                 continue;
@@ -483,7 +505,39 @@ pub fn parse_selector(arena: &AstArena, tokens: &mut Vec<u32>, context: Option<u
         while (i as usize) < tokens.len() {
             let token = tokens[i as usize];
             match t(token) {
-                EnumToken::AttrStartTokenType | EnumToken::PseudoClassFunctionTokenDefType => stack.push(token),
+                EnumToken::AttrStartTokenType => stack.push(token),
+                EnumToken::PseudoClassFunctionTokenDefType => {
+                    // the arguments of a pseudo function that has no syntax are not validated, they are kept as they
+                    // are: `:foo(a(b) c)`
+                    if selector_function_syntax(arena, token).is_none() {
+                        let iu = i as usize;
+                        let mut depth = 1;
+                        let mut end = iu;
+                        while depth > 0 {
+                            end += 1;
+                            if end >= tokens.len() {
+                                break;
+                            }
+                            let typ = t(tokens[end]);
+                            if is_function_def_type(typ) || typ == EnumToken::StartParensTokenType {
+                                depth += 1;
+                            } else if typ == EnumToken::EndParensTokenType {
+                                depth -= 1;
+                            }
+                        }
+                        // the parentheses are balanced, see match_selector_syntax()
+                        if depth == 0 {
+                            arena.span_location(token, token, tokens[end]);
+                            tokens.remove(end);
+                            arena.data_types.set(token, tokens_func_def_map(t(token)).unwrap_or(0));
+                            let mut inner: Vec<u32> = tokens.drain(iu + 1..end).collect();
+                            trim_array(arena, &mut inner);
+                            arena.set_token_list(token, &inner);
+                        }
+                    } else {
+                        stack.push(token);
+                    }
+                }
                 EnumToken::AttrEndTokenType => {
                     if stack.last().is_some_and(|&s| t(s) == EnumToken::AttrStartTokenType) {
                         let attr = *stack.last().unwrap();
@@ -533,14 +587,41 @@ pub fn parse_selector(arena: &AstArena, tokens: &mut Vec<u32>, context: Option<u
         }
     }
     let sel = if simple { render_simple_selector(arena, tokens) } else { render_selector(arena, tokens) };
-    let state = if success && allowed {
-        EnumAstNodeStatus::Validated
-    } else if allowed {
-        EnumAstNodeStatus::Invalid
-    } else {
+    let mut state = if !allowed {
         EnumAstNodeStatus::Disallowed
+    } else if success {
+        EnumAstNodeStatus::Validated
+    } else {
+        EnumAstNodeStatus::Invalid
     };
-    let node = arena.create_rule(EnumToken::RuleNodeType, StrOrId::Id(sel), Some(tokens), state, Some(if success { Vec::new() } else { result_errors }));
+    let mut node_errors = if success { Vec::new() } else { result_errors };
+    // a known pseudo written in a form that is not defined is invalid: `:hover()`, `:-webkit-any-link()`, `:not`. the
+    // rule is always dropped
+    if invalid_pseudo != 0 && state == EnumAstNodeStatus::Validated {
+        let name = arena.resolve_string(arena.string_value.get(invalid_pseudo));
+        let message = if matches!(t(invalid_pseudo), EnumToken::PseudoClassFunctionTokenDefType | EnumToken::PseudoClassFuncTokenType) {
+            format!("unexpected arguments: {} is not a pseudo function", name)
+        } else {
+            format!("missing arguments: {}() is a pseudo function", name)
+        };
+        let error = crate::validation::match_::drop_error(arena, message, invalid_pseudo, options);
+        state = EnumAstNodeStatus::Invalid;
+        node_errors = vec![error.clone()];
+        errors.push(error);
+    }
+    // a selector that contains an unknown pseudo class or pseudo element is preserved in lenient mode, the rule is
+    // rejected otherwise (`lenient: false`), whatever the value of `validation`. a malformed selector is always dropped
+    if unknown_pseudo != 0 && state == EnumAstNodeStatus::Validated {
+        let message = if arena.resolve_string(arena.string_value.get(unknown_pseudo)).starts_with("::") { "unknown pseudo-element" } else { "unknown pseudo-class" };
+        let mut error = if options.lenient == Some(false) { ErrorDescription::drop(message) } else { ErrorDescription::ignore(message) }.with_node(unknown_pseudo);
+        error.location = crate::validation::match_::token_location(arena, unknown_pseudo, options);
+        state = EnumAstNodeStatus::Unknown;
+        node_errors = vec![error.clone()];
+        if options.lenient == Some(false) {
+            errors.push(error);
+        }
+    }
+    let node = arena.create_rule(EnumToken::RuleNodeType, StrOrId::Id(sel), Some(tokens), state, Some(node_errors));
     locate(arena, node, tokens);
     node
 }
@@ -790,4 +871,57 @@ pub fn render_selector(arena: &AstArena, tokens: &[u32]) -> u32 {
 #[allow(dead_code)]
 fn _unused(a: &str, b: &str) -> bool {
     equals_ignore_case(a, b)
+}
+
+/// the pseudo is known as a pseudo class or a pseudo element: `:hover`, see [`known_pseudo`]
+const KNOWN_PSEUDO: u32 = 1;
+
+/// the pseudo is known as a pseudo function: `:not()`, see [`known_pseudo`]
+const KNOWN_PSEUDO_FUNCTION: u32 = 2;
+
+/// true if a pseudo class or a pseudo element is known, ignoring the case: it is defined by the syntaxes (`selectors`),
+/// it is a vendor prefixed alias of a standard pseudo (`pseudo_alias_map()`: `::-webkit-input-placeholder`), or its name
+/// without the vendor prefix is defined (`::-moz-selection` is `::selection`). an unknown pseudo is preserved in lenient
+/// mode (`lenient: true`), the rule that contains it is rejected otherwise. `name`: the pseudo, with its colons: `:hover`,
+/// `::before`, `:not()` for a pseudo function
+pub fn is_known_pseudo(name: &str) -> bool {
+    let key = crate::parser::utils::text::lowercase(name);
+    let selectors = &crate::validation::config::get_syntax_config()["selectors"];
+    if !selectors[&*key].is_null() || crate::syntax::syntax::pseudo_alias_map(&key).is_some() {
+        return true;
+    }
+    // the vendor prefixed pseudo of a known pseudo: `::-moz-selection` (`/^(::?)-[a-z]+-(.+)$/`)
+    let colons = if key.starts_with("::") { 2 } else if key.starts_with(':') { 1 } else { return false };
+    let rest = &key[colons..];
+    let Some(rest) = rest.strip_prefix('-') else {
+        return false;
+    };
+    let vendor = rest.bytes().take_while(|b| b.is_ascii_lowercase()).count();
+    if vendor == 0 || rest.as_bytes().get(vendor) != Some(&b'-') || rest.len() <= vendor + 1 {
+        return false;
+    }
+    !selectors[format!("{}{}", &key[..colons], &rest[vendor + 1..]).as_str()].is_null()
+}
+
+/// the known forms of a pseudo name (`:name`), see [`KNOWN_PSEUDO`] and [`KNOWN_PSEUDO_FUNCTION`]
+fn known_pseudo(arena: &AstArena, id: u32) -> u32 {
+    let name = arena.resolve_string(id);
+    (if is_known_pseudo(&name) { KNOWN_PSEUDO } else { 0 }) | (if is_known_pseudo(&format!("{}()", name)) { KNOWN_PSEUDO_FUNCTION } else { 0 })
+}
+
+/// the status of a pseudo class, a pseudo element or a pseudo function (see [`is_known_pseudo`]), computed once per
+/// name:
+/// - `Validated`: the pseudo is known in the form it is written
+/// - `Invalid`: the pseudo is known in the other form only, with or without arguments: `:hover()`, `:not`. the rule is
+///   always dropped
+/// - `Unknown`: the pseudo is not known. the rule is preserved in lenient mode
+fn pseudo_status(arena: &AstArena, token: u32, is_function: bool) -> u32 {
+    let known: u32 = arena.string_derived(arena.string_value.get(token), StringDerived::KnownPseudo, |id| known_pseudo(arena, id));
+    if known & if is_function { KNOWN_PSEUDO_FUNCTION } else { KNOWN_PSEUDO } != 0 {
+        EnumAstNodeStatus::Validated
+    } else if known == 0 {
+        EnumAstNodeStatus::Unknown
+    } else {
+        EnumAstNodeStatus::Invalid
+    }
 }

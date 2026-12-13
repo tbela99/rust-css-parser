@@ -7,7 +7,7 @@
 //! The columns are interior mutable ([`Column`]): every method takes `&self`, like the typescript implementation
 //! where the arena is a shared mutable object (visitors re-enter the arena while it is transformed).
 
-use super::column::Column;
+use super::column::{Block, Column, BLOCK_ALIGN};
 use super::strings::SharedStr;
 use super::strings::{StringBuilder, StringDerived, StringFlag, StringTable, StringTableData};
 use super::types::{EnumAstNodeStatus, EnumToken};
@@ -176,6 +176,8 @@ pub const SKIP_STATES: u32 = EnumAstNodeStatus::Invalid
 pub struct Arena {
     /// interned strings
     string_table: UnsafeCell<StringTable>,
+    /// identity of the node ids, see [`Arena::node_epoch`]
+    node_identity: Cell<u64>,
     /// root node
     pub root: u32,
     /// last allocated node id. 0 is never allocated: it means "no node"
@@ -199,6 +201,10 @@ pub struct Arena {
     pub spans: Column<u64>,
     /// validation errors by node id
     pub errors: RefCell<HashMap<u32, Vec<ErrorDescription>>>,
+    /// 1 for the ids that have an entry in `errors`: a recycled id is removed from the errors only when it has errors,
+    /// the map is not read for the other ids. a mark may be kept after the errors are removed: the id is then removed
+    /// from the map again when it is recycled
+    error_marks: RefCell<Vec<u8>>,
     /// head of the list of recycled node ids, linked through `next_sibling`
     free_list: Cell<u32>,
     /// incremented when the columns are reallocated: the javascript views are recreated
@@ -207,25 +213,93 @@ pub struct Arena {
     transferred: Cell<bool>,
     /// javascript has views of the columns (see [`Arena::column_raw`]): the buffers replaced by a growth are kept
     viewed: Cell<bool>,
+    /// the allocation of the columns
+    block: UnsafeCell<Block>,
+    /// the blocks replaced by a growth while javascript had views of the columns: the views keep reading valid memory
+    /// until they are refreshed (like a typed array replaced by a larger one). dropped with the arena
+    retired: UnsafeCell<Vec<Block>>,
+    /// the slots below this id may hold the values of the arena that used the block before (a recycled block, see
+    /// [`BLOCKS`]): a slot is cleared when it is allocated, like the new length of a resizable array buffer. the block
+    /// is not cleared when it is recycled
+    dirty: Cell<u32>,
 }
 
-macro_rules! for_each_column {
-    ($self:ident, $m:ident $(, $arg:expr)*) => {{
-        $self.data_types.$m($($arg),*);
-        $self.parents.$m($($arg),*);
-        $self.next_sibling.$m($($arg),*);
-        $self.previous_sibling.$m($($arg),*);
-        $self.first_token.$m($($arg),*);
-        $self.last_token.$m($($arg),*);
-        $self.first_child.$m($($arg),*);
-        $self.last_child.$m($($arg),*);
-        $self.name.$m($($arg),*);
-        $self.string_value.$m($($arg),*);
-        $self.numeric_value.$m($($arg),*);
-        $self.unit.$m($($arg),*);
-        $self.flags.$m($($arg),*);
-        $self.color_type.$m($($arg),*);
-        $self.spans.$m($($arg),*);
+/// the largest block that is recycled, in bytes: the blocks of the small and medium stylesheets
+const RECYCLED_BLOCK_SIZE: usize = 8 << 20;
+
+/// the number of blocks kept for the next arenas
+const RECYCLED_BLOCKS: usize = 4;
+
+thread_local! {
+    /// the blocks of the dropped arenas, kept for the next arenas: their size in slots and their dirty slots (see
+    /// `Arena::dirty`). a block that was transferred is not recycled
+    static BLOCKS: RefCell<Vec<(Block, usize, u32)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// a recycled block of at least `size` slots and at most 4 times more: the block, its size and its dirty slots
+fn recycled_block(size: usize) -> Option<(Block, usize, u32)> {
+    BLOCKS.with(|blocks| {
+        let mut blocks = blocks.borrow_mut();
+        let index = blocks.iter().position(|(_, slots, _)| *slots >= size && *slots <= size.saturating_mul(4))?;
+        Some(blocks.swap_remove(index))
+    })
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        // a transferred block belongs to javascript. a viewed block is recycled: the arena of javascript is dropped when
+        // its wrapper is collected or disposed, its views are no longer read (a view kept by the user reads memory that
+        // is no longer the arena's, as when the block is freed)
+        if self.transferred.get() {
+            return;
+        }
+        let block = self.block.get_mut();
+        if block.size() == 0 || block.size() > RECYCLED_BLOCK_SIZE {
+            return;
+        }
+        let slots = self.data_types.len();
+        let dirty = self.dirty.get().max(self.current.get() + 1);
+        BLOCKS.with(|blocks| {
+            let mut blocks = blocks.borrow_mut();
+            if blocks.len() < RECYCLED_BLOCKS {
+                blocks.push((std::mem::replace(block, Block::dangling()), slots, dirty));
+            }
+        });
+    }
+}
+
+/// the element sizes of the columns, in the order of `each_column_indexed!`
+const COLUMN_SIZES: [usize; 15] = [1, 4, 4, 4, 4, 4, 4, 4, 4, 4, 8, 4, 4, 1, 8];
+
+/// the byte offsets of the columns in a block of `size` slots, and the size of the block
+fn column_offsets(size: usize) -> ([usize; 15], usize) {
+    let mut offsets = [0usize; 15];
+    let mut total = 0;
+    for (i, element) in COLUMN_SIZES.iter().enumerate() {
+        offsets[i] = total;
+        total += (element * size).div_ceil(BLOCK_ALIGN) * BLOCK_ALIGN;
+    }
+    (offsets, total)
+}
+
+/// apply `$f!(column, index)` to every column, in the order of `COLUMN_SIZES`
+macro_rules! each_column_indexed {
+    ($self:ident, $f:ident) => {{
+        $f!($self.data_types, 0);
+        $f!($self.parents, 1);
+        $f!($self.next_sibling, 2);
+        $f!($self.previous_sibling, 3);
+        $f!($self.first_token, 4);
+        $f!($self.last_token, 5);
+        $f!($self.first_child, 6);
+        $f!($self.last_child, 7);
+        $f!($self.name, 8);
+        $f!($self.string_value, 9);
+        $f!($self.numeric_value, 10);
+        $f!($self.unit, 11);
+        $f!($self.flags, 12);
+        $f!($self.color_type, 13);
+        $f!($self.spans, 14);
     }};
 }
 
@@ -239,29 +313,49 @@ impl Arena {
     pub fn new(size: usize) -> Self {
         let arena = Self {
             string_table: UnsafeCell::new(StringTable::new()),
+            node_identity: Cell::new(crate::ast::strings::next_epoch()),
             root: 1,
             current: Cell::new(1),
-            data_types: Column::new(size),
-            parents: Column::new(size),
-            next_sibling: Column::new(size),
-            previous_sibling: Column::new(size),
-            first_token: Column::new(size),
-            last_token: Column::new(size),
-            first_child: Column::new(size),
-            last_child: Column::new(size),
-            name: Column::new(size),
-            string_value: Column::new(size),
-            numeric_value: Column::new(size),
-            unit: Column::new(size),
-            flags: Column::new(size),
-            color_type: Column::new(size),
-            spans: Column::new(size),
+            data_types: Column::unbound(),
+            parents: Column::unbound(),
+            next_sibling: Column::unbound(),
+            previous_sibling: Column::unbound(),
+            first_token: Column::unbound(),
+            last_token: Column::unbound(),
+            first_child: Column::unbound(),
+            last_child: Column::unbound(),
+            name: Column::unbound(),
+            string_value: Column::unbound(),
+            numeric_value: Column::unbound(),
+            unit: Column::unbound(),
+            flags: Column::unbound(),
+            color_type: Column::unbound(),
+            spans: Column::unbound(),
             errors: RefCell::new(HashMap::default()),
+            error_marks: RefCell::new(Vec::new()),
             free_list: Cell::new(0),
             generation: Cell::new(0),
             transferred: Cell::new(false),
             viewed: Cell::new(false),
+            block: UnsafeCell::new(Block::dangling()),
+            retired: UnsafeCell::new(Vec::new()),
+            dirty: Cell::new(0),
         };
+        // the block of a dropped arena: it is not cleared, its slots are cleared when they are allocated
+        match recycled_block(size) {
+            Some((block, slots, dirty)) => {
+                unsafe { *arena.block.get() = block };
+                arena.bind_columns(slots);
+                arena.dirty.set(dirty);
+                // the null node and the root are not allocated
+                arena.clear_record(0);
+                arena.clear_record(1);
+            }
+            None => {
+                unsafe { *arena.block.get() = Block::zeroed(column_offsets(size).1) };
+                arena.bind_columns(size);
+            }
+        }
         arena.data_types.set(1, EnumToken::StyleSheetNodeType);
         arena
     }
@@ -280,6 +374,11 @@ impl Arena {
     }
 
     pub fn set_current(&self, current: u32) {
+        // the slots that are skipped are allocated: clear those of a recycled block, see `dirty`
+        let end = current.saturating_add(1).min(self.dirty.get());
+        for id in self.current.get() + 1..end {
+            self.clear_record(id);
+        }
         self.current.set(current);
     }
 
@@ -337,7 +436,48 @@ impl Arena {
         if id as usize >= self.data_types.len() {
             self.resize((self.data_types.len() * 2).max(16));
         }
+        // a slot of a recycled block that was used by another arena
+        if id < self.dirty.get() {
+            self.clear_record(id);
+        }
         id
+    }
+
+    /// clear the values of a slot of a recycled block, see `dirty`
+    fn clear_record(&self, id: u32) {
+        macro_rules! clear {
+            ($c:expr, $i:expr) => {
+                $c.set(id, Default::default())
+            };
+        }
+        each_column_indexed!(self, clear);
+    }
+
+    /// store the errors of an id and mark it, see `error_marks`
+    fn set_error_list(&self, id: u32, errors: Vec<ErrorDescription>) {
+        {
+            let mut marks = self.error_marks.borrow_mut();
+            let index = id as usize;
+            if index >= marks.len() {
+                let size = (index + 1).max(marks.len() * 2).max(1024);
+                marks.resize(size, 0);
+            }
+            marks[index] = 1;
+        }
+        self.errors.borrow_mut().insert(id, errors);
+    }
+
+    /// mark every id of `errors`: the map is replaced
+    fn mark_all_errors(&self) {
+        let mut marks = self.error_marks.borrow_mut();
+        marks.clear();
+        for &id in self.errors.borrow().keys() {
+            let index = id as usize;
+            if index >= marks.len() {
+                marks.resize((index + 1).max(1024), 0);
+            }
+            marks[index] = 1;
+        }
     }
 
     /// recycle a detached leaf node that is no longer referenced: its id is reused by the next allocation
@@ -350,8 +490,14 @@ impl Arena {
         self.flags.set(id, 0);
         self.color_type.set(id, 0);
         self.spans.set(id, 0);
-        if !self.errors.borrow().is_empty() {
-            self.errors.borrow_mut().remove(&id);
+        {
+            let mut marks = self.error_marks.borrow_mut();
+            if let Some(mark) = marks.get_mut(id as usize) {
+                if *mark != 0 {
+                    *mark = 0;
+                    self.errors.borrow_mut().remove(&id);
+                }
+            }
         }
         self.next_sibling.set(id, self.free_list.get());
         self.free_list.set(id);
@@ -496,6 +642,12 @@ impl Arena {
     /// identity of the string ids: changed when the strings are renumbered
     pub fn string_epoch(&self) -> u64 {
         self.strings().epoch
+    }
+
+    /// identity of the node ids: changed when the nodes are renumbered ([`Arena::compact`], an import of exported
+    /// columns). the caches that hold node ids (detached template tokens) use it as a key
+    pub fn node_epoch(&self) -> u64 {
+        self.node_identity.get()
     }
 
     /// run a function with an interned string. ascii ranges of a source are borrowed: no string is created
@@ -1382,13 +1534,47 @@ impl Arena {
         self.strings().starts_with(id, string)
     }
 
-    /// grow the columns
+    /// point the columns to their ranges in the block, `size` slots each
+    fn bind_columns(&self, size: usize) {
+        let (offsets, _) = column_offsets(size);
+        // SAFETY: the block holds `size` slots of every column at these offsets, aligned (see `column_offsets`)
+        let base = unsafe { (*self.block.get()).as_ptr() };
+        macro_rules! bind {
+            ($c:expr, $i:expr) => {
+                unsafe { $c.bind(base.add(offsets[$i]), size) }
+            };
+        }
+        each_column_indexed!(self, bind);
+    }
+
+    /// replace the block: the previous block is kept while javascript may hold views of it
+    fn replace_block(&self, block: Block, size: usize) {
+        // SAFETY: no reference into the block is held (see the documentation of `Column`)
+        let previous = unsafe { std::mem::replace(&mut *self.block.get(), block) };
+        self.bind_columns(size);
+        if self.viewed.get() {
+            unsafe { (*self.retired.get()).push(previous) };
+        }
+        self.generation.set(self.generation.get() + 1);
+    }
+
+    /// grow the columns: one zeroed block, the values are copied in one pass, the free slots are not written
     pub fn resize(&self, new_size: usize) {
-        if new_size <= self.data_types.len() {
+        let size = self.data_types.len();
+        if new_size <= size {
             return;
         }
-        for_each_column!(self, resize, new_size, self.viewed.get());
-        self.generation.set(self.generation.get() + 1);
+        let (offsets, bytes) = column_offsets(new_size);
+        let block = Block::zeroed(bytes);
+        let base = block.as_ptr();
+        macro_rules! copy {
+            ($c:expr, $i:expr) => {
+                // SAFETY: the new range is larger than the column, the blocks do not overlap
+                unsafe { std::ptr::copy_nonoverlapping($c.as_ptr() as *const u8, base.add(offsets[$i]), size * COLUMN_SIZES[$i]) }
+            };
+        }
+        each_column_indexed!(self, copy);
+        self.replace_block(block, new_size);
     }
 
     /// drop the interned strings that are no longer referenced by any node
@@ -1519,29 +1705,46 @@ impl Arena {
         }
         self.import_columns(t);
         *self.errors.borrow_mut() = node_errors;
+        self.mark_all_errors();
         self.current.set(next as u32 - 1);
         self.free_list.set(0);
+        self.node_identity.set(crate::ast::strings::next_epoch());
         mapping
     }
 
-    /// replace the columns
+    /// replace the columns: the size of the arena is the size of the first column, the columns are copied into a new
+    /// block
     pub fn import_columns(&self, t: ArenaTransferables) {
-        self.data_types.replace(t.data_types);
-        self.parents.replace(t.parents);
-        self.next_sibling.replace(t.next_sibling);
-        self.previous_sibling.replace(t.previous_sibling);
-        self.first_token.replace(t.first_token);
-        self.last_token.replace(t.last_token);
-        self.first_child.replace(t.first_child);
-        self.last_child.replace(t.last_child);
-        self.name.replace(t.name);
-        self.string_value.replace(t.string_value);
-        self.numeric_value.replace(t.numeric_value);
-        self.unit.replace(t.unit);
-        self.flags.replace(t.flags);
-        self.color_type.replace(t.color_type);
-        self.spans.replace(t.spans);
-        self.generation.set(self.generation.get() + 1);
+        // every slot of the new block is written or zeroed
+        self.dirty.set(0);
+        let size = t.data_types.len();
+        let (offsets, bytes) = column_offsets(size);
+        let block = Block::zeroed(bytes);
+        let base = block.as_ptr();
+        fn copy<T: Copy>(values: &[T], to: *mut u8, size: usize) {
+            let n = values.len().min(size);
+            // SAFETY: the range of the column in the new block holds `size` values
+            unsafe { std::ptr::copy_nonoverlapping(values.as_ptr() as *const u8, to, n * std::mem::size_of::<T>()) }
+        }
+        // SAFETY: the offsets are in the block
+        unsafe {
+            copy(&t.data_types, base.add(offsets[0]), size);
+            copy(&t.parents, base.add(offsets[1]), size);
+            copy(&t.next_sibling, base.add(offsets[2]), size);
+            copy(&t.previous_sibling, base.add(offsets[3]), size);
+            copy(&t.first_token, base.add(offsets[4]), size);
+            copy(&t.last_token, base.add(offsets[5]), size);
+            copy(&t.first_child, base.add(offsets[6]), size);
+            copy(&t.last_child, base.add(offsets[7]), size);
+            copy(&t.name, base.add(offsets[8]), size);
+            copy(&t.string_value, base.add(offsets[9]), size);
+            copy(&t.numeric_value, base.add(offsets[10]), size);
+            copy(&t.unit, base.add(offsets[11]), size);
+            copy(&t.flags, base.add(offsets[12]), size);
+            copy(&t.color_type, base.add(offsets[13]), size);
+            copy(&t.spans, base.add(offsets[14]), size);
+        }
+        self.replace_block(block, size);
     }
 
     /// mark nodes to be released or trimmed later
@@ -1603,7 +1806,7 @@ impl Arena {
     pub fn set_errors(&self, id: u32, errors: Option<Vec<ErrorDescription>>) {
         match errors {
             Some(errors) if !errors.is_empty() => {
-                self.errors.borrow_mut().insert(id, errors);
+                self.set_error_list(id, errors);
             }
             _ => {
                 self.errors.borrow_mut().remove(&id);
@@ -1653,27 +1856,12 @@ impl Arena {
         }
     }
 
-    /// move the columns out (transfer): the arena can no longer be used
+    /// move the columns out (transfer): the arena can no longer be used. the columns are copied out of the block, the
+    /// block is replaced by an empty one
     pub fn take_transferables(&self) -> ArenaTransferables {
-        let t = ArenaTransferables {
-            data_types: self.data_types.replace(Vec::new()),
-            parents: self.parents.replace(Vec::new()),
-            next_sibling: self.next_sibling.replace(Vec::new()),
-            previous_sibling: self.previous_sibling.replace(Vec::new()),
-            first_token: self.first_token.replace(Vec::new()),
-            last_token: self.last_token.replace(Vec::new()),
-            first_child: self.first_child.replace(Vec::new()),
-            last_child: self.last_child.replace(Vec::new()),
-            name: self.name.replace(Vec::new()),
-            string_value: self.string_value.replace(Vec::new()),
-            numeric_value: self.numeric_value.replace(Vec::new()),
-            unit: self.unit.replace(Vec::new()),
-            flags: self.flags.replace(Vec::new()),
-            color_type: self.color_type.replace(Vec::new()),
-            spans: self.spans.replace(Vec::new()),
-        };
+        let t = self.export_transferables();
+        self.replace_block(Block::zeroed(0), 0);
         self.transferred.set(true);
-        self.generation.set(self.generation.get() + 1);
         t
     }
 
@@ -1681,8 +1869,12 @@ impl Arena {
     pub fn import_properties(&self, properties: &ArenaProperties, transferables: ArenaTransferables) {
         self.import_columns(transferables);
         self.current.set(properties.current);
+        // the exported columns hold the whole capacity: the slots past the last node may come from a recycled block
+        self.dirty.set(self.data_types.len() as u32);
+        self.node_identity.set(crate::ast::strings::next_epoch());
         self.strings().import(&properties.strings);
         *self.errors.borrow_mut() = properties.errors.iter().cloned().collect();
+        self.mark_all_errors();
         self.transferred.set(false);
     }
 
@@ -1827,12 +2019,15 @@ pub struct AstArena {
     pub first_parts: RefCell<(u64, HashMap<u32, Option<Rc<[u16]>>>)>,
     /// vendor prefixes of a selector string (minification cache), by string id, see `first_parts`
     pub selector_prefixes: RefCell<(u64, HashMap<u32, Rc<[String]>>)>,
+    /// the memos of the arena, shared by the parser, the minifier, the shorthands, the validation and the renderer (see
+    /// [`ArenaMemos`](crate::ast::cache::ArenaMemos))
+    pub(crate) memos: RefCell<crate::ast::cache::ArenaMemos>,
     /// source ids. `spans` store the index in this table (8 bits)
     pub sources: RefCell<Vec<u32>>,
     /// length of the css parsed into a stylesheet, by stylesheet id
     pub input_lengths: RefCell<HashMap<u32, u32>>,
     /// the shared handle of the arena when it is created by [`AstArena::shared`]: the functions that receive a
-    /// reference can parse into the arena (`parseDeclarations(css, arena)`)
+    /// reference can parse into the arena (`parseDeclarations(arena, css)`)
     this: RefCell<std::rc::Weak<AstArena>>,
 }
 
@@ -1875,6 +2070,7 @@ impl AstArena {
             optimized: RefCell::new(HashMap::default()),
             first_parts: RefCell::new((0, HashMap::default())),
             selector_prefixes: RefCell::new((0, HashMap::default())),
+            memos: RefCell::new(crate::ast::cache::ArenaMemos::default()),
             sources: RefCell::new(Vec::new()),
             input_lengths: RefCell::new(HashMap::default()),
             this: RefCell::new(std::rc::Weak::new()),
@@ -2034,7 +2230,7 @@ impl AstArena {
             self.append_token_list(id, tokens);
         }
         if let Some(errors) = errors.filter(|e| !e.is_empty()) {
-            self.errors.borrow_mut().insert(id, errors);
+            self.set_error_list(id, errors);
         }
         id
     }
@@ -2058,7 +2254,7 @@ impl AstArena {
             self.append_token_list(id, tokens);
         }
         if let Some(errors) = errors.filter(|e| !e.is_empty()) {
-            self.errors.borrow_mut().insert(id, errors);
+            self.set_error_list(id, errors);
         }
         id
     }
@@ -2072,7 +2268,7 @@ impl AstArena {
             self.append_token_list(id, val);
         }
         if let Some(errors) = errors.filter(|e| !e.is_empty()) {
-            self.errors.borrow_mut().insert(id, errors);
+            self.set_error_list(id, errors);
         }
         id
     }
@@ -2419,7 +2615,7 @@ impl AstArena {
         self.copy_span(target, id);
         let errors = self.errors.borrow().get(&id).cloned();
         if let Some(errors) = errors {
-            self.errors.borrow_mut().insert(target, errors);
+            self.set_error_list(target, errors);
         }
         target
     }
@@ -2450,7 +2646,7 @@ impl AstArena {
         }
         let errors = self.errors.borrow().get(&id).cloned();
         if let Some(errors) = errors {
-            self.errors.borrow_mut().insert(target, errors);
+            self.set_error_list(target, errors);
         }
         let is_node = flags & (EnumAstNodeStatus::HasChildren | EnumAstNodeStatus::HasValues) != 0;
         if !is_node || deep || flags & EnumAstNodeStatus::HasValues == 0 {
@@ -2501,7 +2697,7 @@ impl AstArena {
             self.set_location(target, Some(source.get_source(id)), Some(source.get_span_start(id)), Some(source.get_span_end(id)));
         }
         if let Some(errors) = source.errors.borrow().get(&id) {
-            self.errors.borrow_mut().insert(target, errors.clone());
+            self.set_error_list(target, errors.clone());
         }
         let mut token = source.first_token.get(id);
         while token != 0 {
@@ -2742,7 +2938,7 @@ impl AstArena {
             self.set_location(id, plain_u32(loc.get("srcId")), plain_u32(loc.get("sta")), plain_u32(loc.get("end")));
         }
         if let Some(errors) = node.get("errors").as_array().filter(|e| !e.is_empty()) {
-            self.errors.borrow_mut().insert(id, errors.iter().map(ErrorDescription::from_plain).collect());
+            self.set_error_list(id, errors.iter().map(ErrorDescription::from_plain).collect());
         }
         if let Some(children) = node.get("chi").as_array() {
             if self.flags.get(id) & EnumAstNodeStatus::HasChildren != 0 {

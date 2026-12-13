@@ -14,3 +14,8 @@ doctest = false
 
 [dependencies]
 rust-css-parser.workspace = true
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+# disable_initial_exec_tls: the addon is loaded with dlopen. jemalloc's default initial-exec TLS model needs a slot in
+# the static TLS block of glibc, which may be full ("cannot allocate memory in static TLS block")
+tikv-jemallocator = { version = "0.6", features = ["disable_initial_exec_tls"] }

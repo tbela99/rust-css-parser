@@ -1,3 +1,4 @@
+import { Features } from "#dist/ast/types.js";
 export function run(
     describe,
     expect,
@@ -55,7 +56,7 @@ export function run(
     width: calc(var(--preferred-width) + 5px);
 }
 `,
-                { inlineCssVariables: true },
+                { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES },
             ).then((result) => expect(result.code).equals(`.foo-bar{width:25px}`));
         });
 
@@ -71,7 +72,7 @@ export function run(
     height: calc(100% / 4);
 }
 `,
-                { inlineCssVariables: true },
+                { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES },
             ).then((result) => expect(result.code).equals(`.foo-bar{width:12px;height:25%}`));
         });
 
@@ -108,6 +109,26 @@ export function run(
         height: calc(100px * 2/ 15 - 5% - 1px/3);
 }
 `).then((result) => expect(result.code).equals(`.foo{height:calc(13px - 5%)}`));
+        });
+
+        it("choose the shorter quotient or fraction after calc evaluation", function () {
+            const cases = [
+                ["flex-grow:calc(100/3)", "flex-grow:calc(100/3)"],
+                ["flex-grow:min(100/3,50)", "flex-grow:calc(100/3)"],
+                ["flex-grow:min(40.857657/6,10)", "flex-grow:calc(40.857657/6)"],
+                ["width:calc(10px/3)", "width:calc(10px/3)"],
+                ["flex-grow:calc(100/4)", "flex-grow:25"],
+                ["flex-grow:calc(2.5/0.5)", "flex-grow:5"],
+                ["flex-grow:calc(1.2/0.5)", "flex-grow:2.4"],
+                ["flex-grow:calc(3/6)", "flex-grow:.5"],
+                ["line-height:calc(1/8)", "line-height:.125"],
+                ["width:calc(1px/8)", "width:.125px"],
+                ["flex-grow:min(1/8,2)", "flex-grow:.125"],
+            ];
+
+            for (const [input, output] of cases) {
+                expect(transformSync(`.a{${input}}`).code, input).equals(`.a{${output}}`);
+            }
         });
 
         it("calc() #9", function () {
@@ -242,7 +263,7 @@ scale: rem(10 * 2, 1.7);
 }
 
 `,
-                { inlineCssVariables: true, removeComments: false, beautify: true },
+                { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES, removeComments: false, beautify: true },
             ).then((result) =>
                 expect(result.code).equals(`:root {
  /* --size-0: 100px */
@@ -377,7 +398,7 @@ width: calc(-2px *sign(-1);}
 .foo-bar {
     width: calc(calc(var(--preferred-width) + 2px) / 3 + 5/2px);
 `,
-                { inlineCssVariables: true, beautify: true },
+                { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES, beautify: true },
             ).then((result) =>
                 expect(result.code).equals(`.foo-bar {
  width: calc(22px/3 + 5/2px)
@@ -395,7 +416,7 @@ width: calc(-2px *sign(-1);}
 .foo-bar {
     width: calc(calc(var(--preferred-width) + 2px) / 3 + 5px/2 - 5px/6);
 `,
-                { inlineCssVariables: true, beautify: true },
+                { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES, beautify: true },
             ).then((result) =>
                 expect(result.code).equals(`.foo-bar {
  width: 9px
@@ -413,7 +434,7 @@ width: calc(-2px *sign(-1);}
 .foo-bar {
     width: calc(calc(var(--preferred-width) + 2px) / (10/3px));
 `,
-                { inlineCssVariables: true, beautify: true },
+                { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES, beautify: true },
             ).then((result) =>
                 expect(result.code).equals(`.foo-bar {
  width: calc(22px/(10/3px))
@@ -431,7 +452,7 @@ width: calc(-2px *sign(-1);}
 .foo-bar {
     width: max(calc(calc(var(--preferred-width) + 2px) / (10/3px)), 200px);
 `,
-                { inlineCssVariables: true, beautify: true },
+                { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES, beautify: true },
             ).then((result) =>
                 expect(result.code).equals(`.foo-bar {
  width: max(22px/(10/3px),200px)
@@ -449,7 +470,7 @@ width: calc(-2px *sign(-1);}
 .foo-bar {
     width: max(calc(calc(var(--preferred-width) + 2px) / (10/3px)), 200px);
 `,
-                { inlineCssVariables: true, beautify: true },
+                { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES, beautify: true },
             ).then((result) =>
                 expect(result.code).equals(`.foo-bar {
  width: max(22px/(10/3px),200px)
@@ -467,7 +488,7 @@ width: calc(-2px *sign(-1);}
 .foo-bar {
     width: max(calc(calc(var(--preferred-width) + 2px) / (10/3px)), 200px);
 `,
-                { inlineCssVariables: true, beautify: true },
+                { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES, beautify: true },
             ).then((result) =>
                 expect(result.code).equals(`.foo-bar {
  width: max(672px/(10/3px),200px)
@@ -502,7 +523,7 @@ width: calc(-2px *sign(-1);}
 }
 
 `,
-                { inlineCssVariables: true, removeComments: false, beautify: true },
+                { features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES, removeComments: false, beautify: true },
             ).then((result) =>
                 expect(result.code).equals(`:root {
  /* --size-0: 100px */
@@ -600,7 +621,7 @@ a {
 `,
                 {
                     beautify: true,
-                    nestingRules: false,
+                    features: Features.DEFAULT | Features.EXPAND_NESTING_RULES,
                     removeDuplicateDeclarations: ["opacity"],
                 },
             ).then((result) =>
@@ -721,8 +742,8 @@ body {
  left: -45deg
 }
 p {
- font-size: 23.140693rem;
- color: #ff000080
+ color: #ff000080;
+ font-size: 23.140693rem
 }
 @container (width>=700px) {
  .container {
@@ -1109,6 +1130,71 @@ p {
 
             for (const [input, output] of cases) {
                 expect(transformSync(input).code, input).equals(output);
+            }
+        });
+
+        // a zero dimension or a zero percentage is dropped from a sum when it can be added to the other terms: the
+        // same type (`0px + 1em`), or a percentage and a dimension (`0% + 1px`). the terms that cannot be added are
+        // kept, the sum is invalid
+        it("zero terms of a sum #59", function () {
+            const cases = [
+                ["calc(0% + 1px)", "1px"],
+                ["calc(1px + 0%)", "1px"],
+                ["calc(0% + 1rem)", "1rem"],
+                ["calc(1rem + 0%)", "1rem"],
+                ["calc(1% + 0rem)", "1%"],
+                ["calc(0rem + 1%)", "1%"],
+                ["calc(0px + 1em)", "1em"],
+                ["calc(1em + 0px)", "1em"],
+                ["calc(1em - 0px)", "1em"],
+                ["calc(0px - 1em)", "-1em"],
+                ["calc(-0px + 1em)", "1em"],
+                ["calc(1vw - 0%)", "1vw"],
+                ["calc(0px + 1em + 1px)", "calc(1em + 1px)"],
+                ["calc(1em + 0px + 1vw)", "calc(1em + 1vw)"],
+                ["calc((0px + 1em) * 2)", "2em"],
+                ["calc(2 * (0px + 1em))", "2em"],
+                ["min(0px + 1em, 2px)", "min(1em,2px)"],
+                ["calc(0px + 0em)", "0"],
+                ["calc(0px - var(--a))", "calc(-1*var(--a))"],
+                // the terms that cannot be added are kept
+                ["calc(0px + 1s)", "calc(0px + 1s)"],
+                ["calc(0 + 1px)", "calc(0 + 1px)"],
+                ["calc(1px - 0)", "calc(1px - 0)"],
+                ["calc(0s + 3% + 10px)", "calc(0s + 3% + 10px)"],
+                ["calc(3% + 0s - 0rem)", "calc(3% + 0s - 0rem)"],
+                ["calc(1px - 0%)", "1px"],
+            ];
+
+            for (const [input, output] of cases) {
+                expect(transformSync(`.a{width:${input}}`).code, input).equals(`.a{width:${output}}`);
+            }
+
+            expect(transformSync(".a{transition-delay:calc(0px + 1s)}").code).equals(
+                ".a{transition-delay:calc(0px + 1s)}",
+            );
+            expect(transformSync(".a{transition-delay:calc(0s + 1ms)}").code).equals(".a{transition-delay:1ms}");
+            expect(transformSync(".a{rotate:calc(0deg + 1turn)}").code).equals(".a{rotate:1turn}");
+        });
+
+        // the arguments of several values are not calculations: they are kept as they are written
+        it("arguments of several values #60", function () {
+            const cases = [
+                ["grid-template-columns:repeat(2, 1fr 2fr)", "grid-template-columns:repeat(2,1fr 2fr)"],
+                ["grid-template-columns:repeat(2, [a] 1fr [b])", "grid-template-columns:repeat(2,[a] 1fr [b])"],
+                ["grid-template-columns:repeat(auto-fill, minmax(100px, 1fr) 2fr)", "grid-template-columns:repeat(auto-fill,minmax(100px,1fr) 2fr)"],
+                ["top:anchor(--a right)", "top:anchor(--a right)"],
+                ["top:anchor(--a right, 10px)", "top:anchor(--a right,10px)"],
+                ["grid-template-columns:repeat(2, calc(1px + 2px))", "grid-template-columns:repeat(2,3px)"],
+                // the math functions of an argument of several values are computed
+                ["grid-template-columns:repeat(2, calc(1px + 2px) 1fr)", "grid-template-columns:repeat(2,3px 1fr)"],
+                ["grid-template:repeat(2, calc(1px + 2px) 1fr) / auto", "grid-template:repeat(2,3px 1fr)/auto"],
+                ["grid-template-columns:repeat(2, calc(1px + var(--a)) 1fr)", "grid-template-columns:repeat(2,calc(1px + var(--a)) 1fr)"],
+                ["width:min(1px + 2px, 10px)", "width:3px"],
+            ];
+
+            for (const [input, output] of cases) {
+                expect(transformSync(`.a{${input}}`).code, input).equals(`.a{${output}}`);
             }
         });
 

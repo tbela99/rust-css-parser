@@ -5,13 +5,14 @@
 //! options (`options.cache`) lives in the context: both belong to one `minify()` call.
 
 use super::arena::{AstArena, OptimizedSelector, RawSelector, RawSelectorTokens, TokenValue};
+use crate::parser::utils::text::lowercase;
 use super::features::r#type::FeatureWalkMode;
 use super::features::{register_features, FeatureResult, SharedFeature};
 use super::mixins::utils::move_result;
 use super::strings::StringFlag;
 use super::types::{EnumAstNodeStatus, EnumToken};
 use super::walk::{ValueWalker, WalkerValueOptions};
-use crate::ast::types::MergeRulesEnum;
+use crate::ast::types::{Features, MergeRulesEnum};
 use crate::options::ParserOptions;
 use crate::parser::parse::parse_string;
 use crate::parser::utils::eq::eq_token;
@@ -35,10 +36,14 @@ pub struct MinifyContext {
     pub cache: Option<HashMap<u32, usize>>,
     /// renderer of the rule sizes
     pub renderer: Option<NodeRenderer>,
-    /// state of the features (`context.declarations`, `context.lookup`, ...), by key
+    /// state of the features (`context.lookup`, ...), by key
     pub data: HashMap<&'static str, Box<dyn Any>>,
     /// merge only (see `merge_rules()`): the style rules are merged, the other nodes are only visited
     pub merge_only: bool,
+    /// the errors reported by the features (`context.errors`): the colors that are invalid after the variables are
+    /// inlined. `None` when the caller does not collect the errors. they are moved to the errors of [`minify_with`]
+    /// after the features run
+    pub errors: Option<Vec<ErrorDescription>>,
 }
 
 impl MinifyContext {
@@ -102,10 +107,12 @@ pub fn minify_with(
     let features = match features {
         Some(features) => features,
         None => {
-            options2.remove_duplicate_declarations.get_or_insert(crate::options::RemoveDuplicateDeclarations::Bool(true));
-            options2.compute_shorthand.get_or_insert(true);
-            options2.compute_calc_expression.get_or_insert(true);
-            options2.remove_prefix.get_or_insert(false);
+            options2.features.get_or_insert(crate::ast::types::Features::DEFAULT);
+            // the deprecated options of the features set their flag, see Features
+            let deprecations = crate::parser::feature_options::resolve_features(&mut options2);
+            if let Some(errors) = errors.as_deref_mut() {
+                errors.extend(deprecations);
+            }
             let mut features = Vec::new();
             register_features(&options2, &mut features);
             // stable sort, like the typescript sort
@@ -121,6 +128,10 @@ pub fn minify_with(
         if mode & FeatureWalkMode::Post != 0 {
             postprocess = true;
         }
+    }
+    // the features report their errors: the colors that are invalid after the variables are inlined
+    if errors.is_some() && context.errors.is_none() {
+        context.errors = Some(Vec::new());
     }
     let run_features = |mode: u32, context: &mut MinifyContext| {
         // breadth first traversal
@@ -172,12 +183,20 @@ pub fn minify_with(
             }
         }
     };
+    // the errors reported by the features
+    let collect = |context: &mut MinifyContext, errors: &mut Option<&mut Vec<ErrorDescription>>| {
+        if let (Some(errors), Some(reported)) = (errors.as_deref_mut(), context.errors.as_mut()) {
+            errors.append(reported);
+        }
+    };
     if preprocess {
         run_features(FeatureWalkMode::Pre, context);
+        collect(context, &mut errors);
     }
     do_minify(arena, ast, &options2, recursive, errors.as_deref_mut(), nesting_content, context);
     if postprocess {
         run_features(FeatureWalkMode::Post, context);
+        collect(context, &mut errors);
     }
     ast
 }
@@ -274,12 +293,12 @@ fn reduce_join(selectors: &mut [Vec<String>]) -> String {
 
 /// true if the selector part is a simple selector that can be moved into `:is()`
 fn is_compound_part(part: &str) -> bool {
-    let lower = part.to_lowercase();
+    let lower = lowercase(part);
     !part.trim().is_empty()
         && part != "&"
         && !is_combinator(part)
         && !part.starts_with("::")
-        && !matches!(lower.as_str(), ":before" | ":after" | ":first-line" | ":first-letter")
+        && !matches!(&*lower, ":before" | ":after" | ":first-line" | ":first-letter")
 }
 
 /// factor the common prefix of the selectors of a rule into `:is()`. `None` when the selectors cannot be factored
@@ -367,7 +386,11 @@ fn reducible_selector(arena: &AstArena, node: u32, optimized: &Rc<RefCell<Optimi
 /// the same name and prelude (not `@font-face`) and, depending on `mergeRules`, the rules that share declarations are
 /// merged. of the `@keyframes` that have the same name, the last one is kept. the other minifications are not applied
 pub fn merge_rules(arena: &AstArena, ast: u32, options: &ParserOptions) -> u32 {
-    let options = ParserOptions { nesting_rules: Some(false), optimize_selectors: Some(false), ..options.clone() };
+    let options = ParserOptions {
+        // the rules are not nested
+        features: Some((options.features.unwrap_or(Features::DEFAULT) | Features::EXPAND_NESTING_RULES) & !Features::OPTIMIZE_SELECTORS),
+        ..options.clone()
+    };
     let mut context = MinifyContext { merge_only: true, ..Default::default() };
     do_minify(arena, ast, &options, true, None, false, &mut context)
 }
@@ -389,7 +412,9 @@ fn do_minify(
         return ast;
     }
     let t = |x: u32| arena.data_types.get(x);
-    let nesting_content = nesting_content || (options.nesting_rules == Some(true) && t(ast) == EnumToken::RuleNodeType);
+    // the rules are nested unless the nested rules are expanded
+    let nesting_rules = !options.has_feature(Features::EXPAND_NESTING_RULES);
+    let nesting_content = nesting_content || (nesting_rules && t(ast) == EnumToken::RuleNodeType);
     let opt = |x: u32| if x == 0 { None } else { Some(x) };
     // the children list is modified while it is visited: every branch sets the next child to visit
     let mut cursor = arena.first_child.get(ast);
@@ -576,12 +601,12 @@ fn do_minify(
             continue;
         } else if node_type == EnumToken::RuleNodeType {
             // a single selector that does not end with a combinator is not reduced (see is_simple_selector())
-            // the nesting reads the reduced selectors: optimizeSelectors only applies without it
-            if (options.optimize_selectors != Some(false) || options.nesting_rules == Some(true)) && !is_simple_selector(arena, arena.name.get(n)) {
+            // the nesting reads the reduced selectors: OPTIMIZE_SELECTORS only applies without it
+            if (options.has_feature(Features::OPTIMIZE_SELECTORS) || nesting_rules) && !is_simple_selector(arena, arena.name.get(n)) {
                 reduce_rule_selector(arena, n);
             }
             let mut wrapper: Option<u32> = None;
-            if options.nesting_rules == Some(true) {
+            if nesting_rules {
                 // the rules that apply a mixin are not merged
                 if let Some(p) = previous {
                     if previous_type == Some(EnumToken::RuleNodeType) && !has_at_rule_statement(arena, p) && !has_at_rule_statement(arena, n) {
@@ -1217,6 +1242,11 @@ fn wrap_nodes(arena: &AstArena, previous: u32, node: u32, mut m: MatchedSelector
     let p_sel = reduce_join(&mut m.selector1);
     let n_sel = reduce_join(&mut m.selector2);
     let wrapper = arena.clone_node(previous);
+    // the selector of the wrapper is the common part of both selectors: it has no unknown pseudo (see diff()) when one
+    // of the selectors has none
+    if arena.flags.get(node) & EnumAstNodeStatus::Unknown == 0 {
+        arena.flags.set(wrapper, arena.flags.get(wrapper) & !EnumAstNodeStatus::Unknown);
+    }
     let mut match_copy = m.match_.clone();
     set_selector(arena, wrapper, &reduce_join(&mut match_copy));
     // the matched selector is moved: reduce_join() modified its copy
@@ -1455,6 +1485,12 @@ fn diff(arena: &AstArena, n1: u32, n2: u32, options: &ParserOptions, context: &m
     if has_at_rule_statement(arena, n1) || has_at_rule_statement(arena, n2) {
         return None;
     }
+    // a rule whose selector contains an unknown pseudo class or pseudo element (preserved in lenient mode) is not
+    // merged: a browser that does not support the pseudo drops the whole selector list, the merged rule would not
+    // apply to the selectors of the other rule. `.a{color:red} b:foo{color:red}` is not `.a,b:foo{color:red}`
+    if (arena.flags.get(n1) | arena.flags.get(n2)) & EnumAstNodeStatus::Unknown != 0 {
+        return None;
+    }
     // only the rules that have the same declarations are merged: the rules that have a different number of
     // declarations are not compared
     if options.merge_rules == Some(MergeRulesEnum::Identical) && declaration_count(arena, n1) != declaration_count(arena, n2) {
@@ -1602,7 +1638,7 @@ fn diff(arena: &AstArena, n1: u32, n2: u32, options: &ParserOptions, context: &m
     // the raw and optimized selectors are not copied by cloneNode()
     arena.raw.borrow_mut().remove(&result);
     arena.optimized.borrow_mut().remove(&result);
-    let optimized = if options.optimize_selectors == Some(false) {
+    let optimized = if !options.has_feature(Features::OPTIMIZE_SELECTORS) {
         None
     } else {
         optimize_selector(&split_rule(&arena.resolve_string(arena.name.get(result))))

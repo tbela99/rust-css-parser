@@ -1,49 +1,44 @@
 # @tbela99/rust-css-parser-napi-musl
 
-CSS parser, validator, minifier and renderer for Node.js on Linux systems that use musl libc (Alpine Linux), with a
-native N-API addon: the Rust port of [@tbela99/css-parser](https://github.com/tbela99/css-parser), with the same
-JavaScript API. On the other systems (glibc Linux, macOS, Windows), use
-[@tbela99/rust-css-parser-napi](https://www.npmjs.com/package/@tbela99/rust-css-parser-napi).
+A fast CSS parser, validator, minifier and formatter for Node.js on Alpine Linux and other Linux systems that use musl.
+
+It is the Rust version of [@tbela99/css-parser](https://github.com/tbela99/css-parser) and has the same API.
+
+## Install
 
 ```shell
 npm install @tbela99/rust-css-parser-napi-musl
-# or
-npx jsr add @tbela99/rust-css-parser-napi-musl
 ```
 
-The addon is built on install from the Rust sources of the package, linked dynamically to the musl libc of the
-system: it requires the Rust toolchain (cargo) and a C linker. On Alpine Linux:
+Prebuilt binaries are available for these platforms, so you don't need to install Rust:
 
-```shell
-apk add build-base rust cargo
-# or the toolchain of rustup (https://rustup.rs), with build-base
-```
+- Linux (musl, e.g. Alpine Linux): x64, arm64
 
-The build takes about a minute. npm versions that block install scripts need an approval first:
+This package is for Linux only. On Windows, macOS and other Linux systems, use
+[@tbela99/rust-css-parser-napi](https://www.npmjs.com/package/@tbela99/rust-css-parser-napi).
 
-```shell
-npm install-scripts approve @tbela99/rust-css-parser-napi-musl
-npm rebuild @tbela99/rust-css-parser-napi-musl
-```
-
-JSR does not run install scripts: after `npx jsr add`, build the addon with
-`node node_modules/@tbela99/rust-css-parser-napi-musl/install.js`.
-
-The addon can also be built by hand: `node install.js` in the package directory. Without a Rust toolchain, use
-[@tbela99/rust-css-parser-wasm](https://www.npmjs.com/package/@tbela99/rust-css-parser-wasm).
+## Usage
 
 ```js
-import { transform, ColorType } from "@tbela99/rust-css-parser-napi-musl";
+import { transform } from "@tbela99/rust-css-parser-napi-musl";
 
 const result = await transform(".a { color: rgb(255 0 0); width: calc(1px + 2px) }", {
     beautify: true,
-    convertColor: ColorType.SRGB,
 });
 
 console.log(result.code);
 ```
 
-See the [guides](https://tbela99.github.io/css-parser/docs/documents/Guide.Native_build_(N-API).html) for the API.
+See the [documentation](https://tbela99.github.io/css-parser/docs/documents/Guide.Native_build_(N-API).html) for all
+the options.
+
+## Troubleshooting
+
+If the install can't download the binary (for example, with no internet access), you can:
+
+- use [@tbela99/rust-css-parser-wasm](https://www.npmjs.com/package/@tbela99/rust-css-parser-wasm) instead, or
+- build it yourself: install [Rust](https://rustup.rs) and `build-base` (`apk add build-base`), then run
+  `node install.js --build` in the package folder.
 
 ## License
 

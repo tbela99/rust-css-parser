@@ -10,7 +10,8 @@ use crate::syntax::color::utils::colorspace::get_color_space;
 use crate::syntax::color::utils::components::get_color_components;
 use crate::syntax::color::utils::distance::is_ok_lab_close;
 use crate::syntax::color::utils::validate::{
-    check_color_arguments, check_color_mix_item, has_checked_arguments, has_wild_card, invalid_color, ColorStatus,
+    check_color_arguments, check_color_mix_item, has_checked_arguments, has_wild_card, invalid_color_at,
+    ColorStatus,
 };
 use crate::syntax::constants::{
     anglePrecision, colorPrecision, hdrColorPrecision, color_name_to_hex, epsilon, is_substitution_type, non_standard_colors, validation_units, COLORS_FUNC,
@@ -424,10 +425,10 @@ pub fn get_color_status(arena: &AstArena, token: u32, mut errors: Option<&mut Ve
         let raw = arena.resolve_string(arena.string_value.get(token));
         let name = lowercase(&raw);
         // a color that contains an invalid color is invalid: `color-mix(in srgb, red, rgb(1 2))`
-        if arena.token_iter(token).any(|child| {
+        if let Some(child) = arena.token_iter(token).find(|&child| {
             arena.data_types.get(child) == EnumToken::ColorTokenType && arena.flags.get(child) & EnumAstNodeStatus::ValidationFailed != 0
         }) {
-            invalid_color(arena, token, format!("invalid color in {}()", name), errors);
+            invalid_color_at(arena, token, format!("invalid color in {}()", name), errors, Some(child));
             return ColorStatus::Invalid;
         }
         // rgb(), rgba(), hsl(), hsla(), hwb(), lab(), lch(), oklab(), oklch(), device-cmyk() and color(): the commas,

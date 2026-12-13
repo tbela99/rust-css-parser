@@ -4,7 +4,7 @@ export { minify } from "./ast/minify.js";
 export { parseDeclarations, parseString } from "./parser/parse.js";
 export { renderValue } from "./printer/render.js";
 export { convertColor } from "./syntax/color/color.js";
-export { isOkLabClose, okLabDistance } from "./syntax/color/utils/distance.js";
+export { hdr1ColorDistance, isHDR1ColorClose, isOkLabClose, okLabDistance } from "./syntax/color/utils/distance.js";
 export { Arena, AstArena, TokenField, arenaColumns } from "./ast/arena.js";
 export { ARENA, ARENAID, AstArenaNode } from "./ast/arena-node.js";
 export { ColorType, EnumAstNodeStatus, EnumToken, Features, MergeRulesEnum, ModuleCaseTransformEnum, ModuleScopeEnumOptions, WalkerEvent, WalkerOptionEnum } from "./ast/types.js";

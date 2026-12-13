@@ -625,8 +625,19 @@ pub fn parse_at_rule(
             let mut tokens: Vec<u32> = stream.iter().skip(1).copied().collect();
             trim_array(arena, &mut tokens);
             let filtered: Vec<u32> = stream.iter().copied().filter(|&x| !matches!(t(x), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType)).collect();
-            if filtered.len() != 1 || !matches!(t(filtered[0]), EnumToken::IdenTokenType | EnumToken::StringTokenType | EnumToken::DashedIdenTokenType) {
-                errors.push(drop_error(arena, "expected <keyframe-name>".into(), at_rule, options));
+            let valid_name = !filtered.is_empty()
+                && matches!(t(filtered[0]), EnumToken::IdenTokenType | EnumToken::StringTokenType | EnumToken::DashedIdenTokenType);
+            if filtered.len() != 1 || !valid_name {
+                // the token that is not expected: the name, or the token that follows it. the at-rule when the name is
+                // missing
+                let node = if filtered.is_empty() {
+                    at_rule
+                } else if valid_name {
+                    filtered[1]
+                } else {
+                    filtered[0]
+                };
+                errors.push(drop_error(arena, "expected <keyframe-name>".into(), node, options));
                 success = false;
             }
             let options = no_color(options);

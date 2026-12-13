@@ -31,6 +31,13 @@ pub fn gcd(x: f64, y: f64) -> f64 {
 }
 
 /// compute an arithmetic operation. fractions are returned when shorter than the decimal value
+/// the fraction with the shortest rendered value, the reduced one when the lengths are equal
+fn shortest_fraction(original: (f64, f64), reduced: (f64, f64)) -> (f64, f64) {
+    let original_length = minify_number(original.0).len() + minify_number(original.1).len();
+    let reduced_length = minify_number(reduced.0).len() + minify_number(reduced.1).len();
+    if original_length < reduced_length { original } else { reduced }
+}
+
 pub fn compute(a: NumOrFraction, b: NumOrFraction, op: u8) -> NumOrFraction {
     // NaN and the infinities are not fractions
     if matches!(a, NumOrFraction::Num(n) if !n.is_finite()) || matches!(b, NumOrFraction::Num(n) if !n.is_finite()) {
@@ -56,9 +63,18 @@ pub fn compute(a: NumOrFraction, b: NumOrFraction, op: u8) -> NumOrFraction {
                 if r.1 == 1.0 {
                     return NumOrFraction::Num(r.0);
                 }
-                let result = a / b;
-                let r2 = format!("{}/{}", minify_number(r.0), minify_number(r.1));
-                return if minify_number(result).len() < r2.len() { NumOrFraction::Num(result) } else { NumOrFraction::Fraction(r.0, r.1) };
+                let k = r.0 / r.1;
+                let val = shortest_fraction((a, b), r);
+                let quotient = minify_number(k);
+                // the shortest value: the number is used when it is rendered without rounding (see minify_number()),
+                // `1/8` is `.125`, `1/3` is kept
+                return if quotient.parse::<f64>().ok() == Some(k)
+                    && quotient.len() <= minify_number(val.0).len() + 1 + minify_number(val.1).len()
+                {
+                    NumOrFraction::Num(k)
+                } else {
+                    NumOrFraction::Fraction(val.0, val.1)
+                };
             }
         }
     }

@@ -1,18 +1,11 @@
 //! Port of `src/syntax/color/ictp.ts`
+use super::color::{color_values, convert_color};
+use super::hub::convert_values;
 use super::utils::pq::{multiply_matrix, pq_decode, pq_encode, PQ_EXPONENT};
-
-pub const XYZ_TO_LMS_ICTCP: [[f64; 3]; 3] = [
-    [0.359283259012122, 0.697605114777950, -0.035891593232029],
-    [-0.192080846370499, 1.100476797037432, 0.075374865851912],
-    [0.007079784460748, 0.074839666218637, 0.843326545389877],
-];
-
-/// the inverse of [`XYZ_TO_LMS_ICTCP`]
-pub const LMS_TO_XYZ_ICTCP: [[f64; 3]; 3] = [
-    [2.070152218389422, -1.3263473389671558, 0.20665104762940548],
-    [0.3647385209748065, 0.6805660249472277, -0.04530454592203482],
-    [-0.049747207535812826, -0.049260966696613666, 1.1880659249923036],
-];
+use crate::ast::arena::AstArena;
+use crate::ast::types::ColorType;
+use crate::syntax::constants::color_name_to_hex;
+use crate::syntax::syntax::is_color;
 
 const LMS_PQ_TO_ICTCP: [[f64; 3]; 3] = [
     [0.500000000000000, 0.500000000000000, 0.000000000000000],
@@ -38,4 +31,29 @@ pub fn ictcp_to_lms(ictcp: [f64; 3]) -> [f64; 3] {
     let lms_pq = multiply_matrix(&ICTCP_TO_LMS_PQ, ictcp);
 
     lms_pq.map(|v| pq_decode(v, 10000.0, PQ_EXPONENT))
+}
+
+/// the ICtCp values of a color (css-color-hdr-1): the color is converted from the values of its color space, without
+/// rounding. the colors that do not have values (`color-mix()`, relative colors) are converted to `xyz-d65` first.
+/// returns the I, Ct and Cp values, and the alpha when it is written (`#ff000080`, `rgb(255 0 0 / 50%)`). `None` if
+/// the color cannot be converted (`currentcolor`, the system colors, `var()`)
+pub fn ictcp_values(arena: &AstArena, token: u32) -> Option<Vec<f64>> {
+    let kind = arena.color_type.get(token);
+    // the value of `currentcolor`, of the system colors and of `var()` is not known
+    if !is_color(arena, token, None)
+        || kind == ColorType::SYS
+        || kind == ColorType::DPSYS
+        || (kind == ColorType::LIT && color_name_to_hex(&arena.resolve_string(arena.lower_string_id(arena.string_value.get(token)))).is_none())
+    {
+        return None;
+    }
+    let color = match color_values(arena, token) {
+        Some(color) => color,
+        None => color_values(arena, convert_color(arena, token, ColorType::XYZ_D65)?)?,
+    };
+    let mut values = convert_values(color.kind, ColorType::ICTCP, &color.values)?;
+    if let Some(alpha) = color.alpha {
+        values.push(alpha);
+    }
+    Some(values)
 }

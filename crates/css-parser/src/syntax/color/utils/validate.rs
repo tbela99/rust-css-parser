@@ -1,6 +1,8 @@
 //! Port of `src/syntax/color/utils/validate.ts`: the arguments of the color functions.
 
-use crate::ast::arena::AstArena;
+use std::cell::Cell;
+
+use crate::ast::arena::{AstArena, TokenField};
 use crate::ast::types::{EnumAstNodeStatus, EnumToken};
 use crate::parser::utils::text::lowercase;
 use crate::syntax::constants::{is_substitution_type, COLOR_FUNC_COLOR_SPACE};
@@ -116,7 +118,7 @@ fn is_math(typ: u8) -> bool {
 
 /// true if the token is a valid channel: a number, a percentage (an angle for a hue), `none`, a math function or a
 /// function that may be substituted by any value (see [`is_wild_card`]). a channel of a relative color may be a channel
-/// keyword of its color space or `alpha`
+/// keyword of its color space or `alpha`. the type of a math function is checked, see [`math_type`]
 ///
 /// `keywords`: the channel keywords, when the color is relative
 fn is_channel(arena: &AstArena, token: u32, hue: bool, keywords: Option<&[&str]>) -> bool {
@@ -130,7 +132,310 @@ fn is_channel(arena: &AstArena, token: u32, hue: bool, keywords: Option<&[&str]>
             let value = lowercase(&value);
             value == "none" || keywords.is_some_and(|keywords| value == "alpha" || keywords.contains(&&*value))
         }
-        _ => is_math(typ) || is_substitution_type(typ),
+        // a hue is a number or an angle, the other channels a number or a percentage
+        _ if is_math(typ) => {
+            let result = math_type(arena, token, keywords);
+            result == MathType::ANY
+                || result == EnumToken::NumberTokenType as i32
+                || result == if hue { EnumToken::AngleTokenType } else { EnumToken::PercentageTokenType } as i32
+        }
+        _ => is_substitution_type(typ),
+    }
+}
+
+/// an error in the arguments of a color, see [`check_color_arguments`]
+struct ArgumentError {
+    message: &'static str,
+    /// the token that is not valid: an argument, the operand of a math function whose type is incompatible, the first
+    /// argument in excess. `None` (the color) when an argument is missing
+    node: Option<u32>,
+}
+
+impl ArgumentError {
+    fn new(message: &'static str, node: Option<u32>) -> Option<Self> {
+        Some(Self { message, node })
+    }
+}
+
+/// the error of an invalid channel, see [`is_channel`]: a math function whose operands have incompatible types points
+/// to the operand
+///
+/// `keywords`: the channel keywords, when the color is relative
+fn channel_error(arena: &AstArena, token: u32, keywords: Option<&[&str]>) -> ArgumentError {
+    if is_math(arena.data_types.get(token)) {
+        let error = Cell::new(0u32);
+        if math_type_at(arena, token, keywords, Some(&error)) == MathType::INVALID {
+            let node = match leaf_operand(arena, error.get()) {
+                0 => token,
+                node => node,
+            };
+            return ArgumentError { message: "incompatible types in math function", node: Some(node) };
+        }
+    }
+    ArgumentError { message: "invalid argument", node: Some(token) }
+}
+
+/// the type of a math expression that is not a token type, see [`math_type`]
+#[allow(non_snake_case)]
+pub mod MathType {
+    /// the operands have incompatible types: `min(h, 10deg)`, `calc(l + 10%)`
+    pub const INVALID: i32 = -1;
+    /// the type is not known: a substitution function (`var()`), an identifier that is not a channel keyword (the
+    /// rounding strategy of `round()`)
+    pub const ANY: i32 = -2;
+}
+
+/// the math functions whose result is a number: the type of their arguments is checked, it does not propagate
+const NUMBER_MATH_FUNCTIONS: [&str; 8] = ["sin", "cos", "tan", "exp", "log", "pow", "sqrt", "sign"];
+
+/// the math functions whose result is an angle
+const ANGLE_MATH_FUNCTIONS: [&str; 4] = ["asin", "acos", "atan", "atan2"];
+
+/// the math constants, they are numbers
+const MATH_CONSTANTS: [&str; 5] = ["pi", "e", "infinity", "-infinity", "nan"];
+
+/// the type of a math expression (https://drafts.csswg.org/css-values-4/#calc-type-checking): the token type of its
+/// result (number, percentage, angle, length, ...), [`MathType::INVALID`] when the operands of an addition, a
+/// subtraction or a comparison function (`min()`, `max()`, `clamp()`, ...) have incompatible types, or
+/// [`MathType::ANY`] when it is not known.
+///
+/// the channel keywords of a relative color and `alpha` are numbers: `lch(from red l c min(h, 10deg))` and
+/// `lch(from red calc(l + 10%) c h)` are invalid, a percentage is not resolved against a number in a color
+///
+/// `keywords`: the channel keywords, when the color is relative
+pub fn math_type(arena: &AstArena, token: u32, keywords: Option<&[&str]>) -> i32 {
+    math_type_at(arena, token, keywords, None)
+}
+
+/// [`math_type`], `error` receives the operand where the type becomes invalid: `10deg` in `min(h, 10deg)` (0 when the
+/// type is valid)
+pub fn math_type_at(arena: &AstArena, token: u32, keywords: Option<&[&str]>, error: Option<&Cell<u32>>) -> i32 {
+    let typ = arena.data_types.get(token);
+    match typ {
+        EnumToken::NumberTokenType
+        | EnumToken::PercentageTokenType
+        | EnumToken::LengthTokenType
+        | EnumToken::AngleTokenType
+        | EnumToken::TimeTokenType
+        | EnumToken::FrequencyTokenType
+        | EnumToken::ResolutionTokenType
+        | EnumToken::FlexTokenType
+        | EnumToken::DimensionTokenType => typ as i32,
+        EnumToken::IdenTokenType => {
+            let value = arena.resolve_string(arena.string_value.get(token));
+            let value = lowercase(&value);
+            if MATH_CONSTANTS.contains(&&*value) {
+                return EnumToken::NumberTokenType as i32;
+            }
+            // `calc(-h * 2)`
+            let value = value.strip_prefix(['-', '+']).unwrap_or(&value);
+            if keywords.is_some_and(|keywords| value == "alpha" || keywords.contains(&value)) {
+                EnumToken::NumberTokenType as i32
+            } else {
+                MathType::ANY
+            }
+        }
+        EnumToken::BinaryExpressionTokenType => {
+            let right = arena.field_tokens(token, TokenField::R);
+            let typ = combine_math_types(
+                arena.numeric_value.get(token) as u8,
+                math_list_type(arena, &arena.field_tokens(token, TokenField::L), keywords, error),
+                math_list_type(arena, &right, keywords, error),
+            );
+            invalid_operand(error, first_operand(arena, &right), typ)
+        }
+        EnumToken::FractionTokenType => {
+            let typ = combine_math_types(
+                EnumToken::Div,
+                math_type_at(arena, arena.first_child.get(token), keywords, error),
+                math_type_at(arena, arena.last_child.get(token), keywords, error),
+            );
+            invalid_operand(error, arena.last_child.get(token), typ)
+        }
+        EnumToken::UnaryExpressionTokenType => match arena.first_child.get(token) {
+            0 => MathType::ANY,
+            child => math_type_at(arena, child, keywords, error),
+        },
+        EnumToken::ParensTokenType => math_list_type(arena, &arena.tokens(token), keywords, error),
+        EnumToken::MathFunctionTokenType => math_function_type(arena, token, keywords, error),
+        _ => MathType::ANY,
+    }
+}
+
+/// record the operand where the type of an expression becomes invalid, see [`math_type_at`]. the operand found by a
+/// nested expression is kept: it is more precise. returns the type
+fn invalid_operand(error: Option<&Cell<u32>>, operand: u32, typ: i32) -> i32 {
+    if let Some(error) = error {
+        if typ == MathType::INVALID && error.get() == 0 {
+            error.set(operand);
+        }
+    }
+    typ
+}
+
+/// the first operand of a list of tokens: whitespace, comments and operators are skipped
+fn first_operand(arena: &AstArena, tokens: &[u32]) -> u32 {
+    tokens
+        .iter()
+        .copied()
+        .find(|&token| {
+            !matches!(
+                arena.data_types.get(token),
+                EnumToken::WhitespaceTokenType
+                    | EnumToken::CommentTokenType
+                    | EnumToken::Add
+                    | EnumToken::Sub
+                    | EnumToken::Mul
+                    | EnumToken::Div
+            )
+        })
+        .unwrap_or(0)
+}
+
+/// the first leaf operand of an expression: `10%` in `10% * 2`
+pub fn leaf_operand(arena: &AstArena, mut token: u32) -> u32 {
+    while token != 0 && arena.data_types.get(token) == EnumToken::BinaryExpressionTokenType {
+        let left = first_operand(arena, &arena.field_tokens(token, TokenField::L));
+        if left == 0 {
+            break;
+        }
+        token = left;
+    }
+    token
+}
+
+/// the type of a math function: its arguments are separated by commas, see [`math_type`]
+fn math_function_type(arena: &AstArena, token: u32, keywords: Option<&[&str]>, error: Option<&Cell<u32>>) -> i32 {
+    let mut args: Vec<u32> = Vec::new();
+    let mut result = MathType::ANY;
+    let mut child = arena.first_token.get(token);
+    loop {
+        if child != 0 && arena.data_types.get(child) != EnumToken::CommaTokenType {
+            args.push(child);
+            child = arena.next_sibling.get(child);
+            continue;
+        }
+        let typ = math_list_type(arena, &args, keywords, error);
+        if typ == MathType::INVALID {
+            return MathType::INVALID;
+        }
+        // the arguments of the comparison functions (min(), max(), clamp(), round(), mod(), rem(), hypot(), atan2())
+        // have the same type
+        result = invalid_operand(error, first_operand(arena, &args), combine_math_types(EnumToken::Add, result, typ));
+        if result == MathType::INVALID {
+            return MathType::INVALID;
+        }
+        if child == 0 {
+            break;
+        }
+        args.clear();
+        child = arena.next_sibling.get(child);
+    }
+    let name = arena.resolve_string(arena.string_value.get(token));
+    let name = lowercase(&name);
+    if NUMBER_MATH_FUNCTIONS.contains(&&*name) {
+        return EnumToken::NumberTokenType as i32;
+    }
+    if ANGLE_MATH_FUNCTIONS.contains(&&*name) {
+        return EnumToken::AngleTokenType as i32;
+    }
+    result
+}
+
+/// the type of a list of tokens: operands separated by operators (`h + 10deg`), whitespace and comments. the
+/// multiplications and the divisions are computed before the additions and the subtractions
+fn math_list_type(arena: &AstArena, tokens: &[u32], keywords: Option<&[&str]>, error: Option<&Cell<u32>>) -> i32 {
+    // the type of the sum and of the current product, the first operand of the current product
+    let mut sum = MathType::ANY;
+    let mut product: Option<i32> = None;
+    let mut product_start = 0u32;
+    let mut operator = EnumToken::Mul;
+    let mut empty = true;
+    for &token in tokens {
+        let typ = arena.data_types.get(token);
+        match typ {
+            EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType => continue,
+            EnumToken::Add | EnumToken::Sub => {
+                if let Some(product) = product.take() {
+                    sum = invalid_operand(error, product_start, combine_math_types(EnumToken::Add, sum, product));
+                    if sum == MathType::INVALID {
+                        return MathType::INVALID;
+                    }
+                }
+                operator = EnumToken::Mul;
+                continue;
+            }
+            EnumToken::Mul | EnumToken::Div => {
+                operator = typ;
+                continue;
+            }
+            _ => {}
+        }
+        let operand = math_type_at(arena, token, keywords, error);
+        empty = false;
+        let value = match product {
+            None => {
+                product_start = token;
+                operand
+            }
+            Some(product) => combine_math_types(operator, product, operand),
+        };
+        if invalid_operand(error, token, value) == MathType::INVALID {
+            return MathType::INVALID;
+        }
+        product = Some(value);
+    }
+    if let Some(product) = product {
+        sum = invalid_operand(error, product_start, combine_math_types(EnumToken::Add, sum, product));
+    }
+    if empty { MathType::ANY } else { sum }
+}
+
+/// the type of the result of an operation, see [`math_type`]
+///
+/// `operator`: [`EnumToken::Add`], [`EnumToken::Sub`], [`EnumToken::Mul`] or [`EnumToken::Div`]
+fn combine_math_types(operator: u8, left: i32, right: i32) -> i32 {
+    if left == MathType::INVALID || right == MathType::INVALID {
+        return MathType::INVALID;
+    }
+    let number = EnumToken::NumberTokenType as i32;
+    match operator {
+        EnumToken::Add | EnumToken::Sub => {
+            if left == MathType::ANY {
+                right
+            } else if right == MathType::ANY || left == right {
+                left
+            } else {
+                MathType::INVALID
+            }
+        }
+        EnumToken::Mul => {
+            if left == number {
+                right
+            } else if right == number {
+                left
+            }
+            // the product of two dimensions is not a valid channel: `calc(1deg * 1deg)`
+            else if left == MathType::ANY || right == MathType::ANY {
+                MathType::ANY
+            } else {
+                MathType::INVALID
+            }
+        }
+        EnumToken::Div => {
+            if right == number {
+                left
+            }
+            // `calc(10deg / 1deg)` is a number
+            else if left == right && left != MathType::ANY {
+                number
+            } else if left == MathType::ANY || right == MathType::ANY {
+                MathType::ANY
+            } else {
+                MathType::INVALID
+            }
+        }
+        _ => MathType::ANY,
     }
 }
 
@@ -220,12 +525,19 @@ pub fn check_color_arguments(
 
     // the color is written with the modern syntax: the commas come from an inlined variable.
     // `rgba(var(--rgb) .5)` is `rgba(0, 0, 0 .5)` with `--rgb: 0, 0, 0`
+    // the first comma
+    let comma: Option<u32> = if commas > 0 {
+        args.iter().copied().find(|&arg| arena.data_types.get(arg) == EnumToken::CommaTokenType)
+    } else {
+        None
+    };
     if commas > 0 && arena.flags.get(token) & EnumAstNodeStatus::ModernColorSyntax != 0 {
-        return invalid_color(
+        return invalid_color_at(
             arena,
             token,
             format!("comma separated arguments are not allowed in {}() written with space separated arguments", name),
             errors,
+            comma,
         );
     }
     if commas > 0 && (relative || !is_comma_color_function(name)) {
@@ -234,16 +546,28 @@ pub fn check_color_arguments(
         } else {
             format!("comma separated arguments are not allowed in {}()", name)
         };
-        return invalid_color(arena, token, message, errors);
+        return invalid_color_at(arena, token, message, errors, comma);
     }
     let mut start = 0usize;
     // rgb(from <color> r g b)
     if relative {
         if name == "device-cmyk" {
-            return invalid_color(arena, token, format!("relative color syntax is not allowed in {}()", name), errors);
+            return invalid_color_at(
+                arena,
+                token,
+                format!("relative color syntax is not allowed in {}()", name),
+                errors,
+                Some(args[0]),
+            );
         }
         if args.len() < 2 || !is_color_value(args[1]) {
-            return invalid_color(arena, token, format!("invalid origin color in {}()", name), errors);
+            return invalid_color_at(
+                arena,
+                token,
+                format!("invalid origin color in {}()", name),
+                errors,
+                args.get(1).copied(),
+            );
         }
         start = 2;
     }
@@ -255,19 +579,27 @@ pub fn check_color_arguments(
             start += 1;
             match syntax {
                 Ok(syntax) => syntax,
-                Err(()) => return invalid_color(arena, token, format!("invalid color space in {}()", name), errors),
+                Err(()) => {
+                    return invalid_color_at(
+                        arena,
+                        token,
+                        format!("invalid color space in {}()", name),
+                        errors,
+                        args.get(start - 1).copied(),
+                    )
+                }
             }
         }
     };
-    let message = if commas > 0 {
+    let error = if commas > 0 {
         // the color functions that accept commas have a syntax
         check_comma_arguments(arena, &args, syntax.as_ref().unwrap_or(&RGB_SYNTAX))
     } else {
         check_space_arguments(arena, &args, start, syntax.as_ref(), relative)
     };
-    match message {
+    match error {
         None => true,
-        Some(message) => invalid_color(arena, token, format!("{} in {}()", message, name), errors),
+        Some(error) => invalid_color_at(arena, token, format!("{} in {}()", error.message, name), errors, error.node),
     }
 }
 
@@ -291,7 +623,13 @@ fn record_color_syntax(arena: &AstArena, token: u32, args: &[u32], commas: usize
 ///
 /// `start`: the index of the first channel. `syntax`: `None` when the color space of `color()` is a substitution
 /// function. `relative`: the channels may be channel keywords. returns the error, `None` when the arguments are valid
-fn check_space_arguments(arena: &AstArena, args: &[u32], start: usize, syntax: Option<&ChannelSyntax>, relative: bool) -> Option<&'static str> {
+fn check_space_arguments(
+    arena: &AstArena,
+    args: &[u32],
+    start: usize,
+    syntax: Option<&ChannelSyntax>,
+    relative: bool,
+) -> Option<ArgumentError> {
     let slash: Option<usize> = args.iter().enumerate().position(|(index, &arg)| index >= start && is_slash(arena, arg));
     let end = slash.unwrap_or(args.len());
     // the channel keywords of a custom color space are not known
@@ -311,17 +649,17 @@ fn check_space_arguments(arena: &AstArena, args: &[u32], start: usize, syntax: O
         if !(relative && unknown_keywords && arena.data_types.get(arg) == EnumToken::IdenTokenType)
             && !is_channel(arena, arg, hue, keywords)
         {
-            return Some("invalid argument");
+            return Some(channel_error(arena, arg, keywords));
         }
         // a substitution function after the `/` is the alpha, it is not replaced with channels: `rgb(/ var(--a))`
         if i < end {
             wild_card = wild_card || is_wild_card(arena, arg);
         }
     }
-    // the alpha: exactly one value after the `/`
+    // the alpha: exactly one value after the `/`. the `/` when the alpha is missing, the value in excess
     if let Some(slash) = slash {
         if args.len() - slash - 1 != 1 {
-            return Some("invalid number of arguments");
+            return ArgumentError::new("invalid number of arguments", Some(*args.get(slash + 2).unwrap_or(&args[slash])));
         }
     }
     // the color space of color() is a substitution function: the number of channels is not known
@@ -331,55 +669,82 @@ fn check_space_arguments(arena: &AstArena, args: &[u32], start: usize, syntax: O
     if wild_card {
         // at least one and at most the channels and the alpha: the substitution function may be replaced with several
         // channels, the `/` and the alpha. the values after the `/` are the alpha
-        if channels < 1
-            || (!syntax.variadic
-                && (count > syntax.channels as isize + 1 || (slash.is_some() && channels > syntax.channels as isize)))
+        if channels < 1 {
+            return ArgumentError::new("invalid number of arguments", args.get(start).copied());
+        }
+        if !syntax.variadic
+            && (count > syntax.channels as isize + 1 || (slash.is_some() && channels > syntax.channels as isize))
         {
-            return Some("invalid number of arguments");
+            let node = if slash.is_some() && channels > syntax.channels as isize {
+                args[start + syntax.channels]
+            } else {
+                args[args.len() - 1]
+            };
+            return ArgumentError::new("invalid number of arguments", Some(node));
         }
         return None;
     }
     if if syntax.variadic { channels < syntax.channels as isize } else { channels != syntax.channels as isize } {
-        return Some("invalid number of arguments");
+        // the first channel in excess, the color when a channel is missing
+        let node = if channels > syntax.channels as isize { Some(args[start + syntax.channels]) } else { None };
+        return ArgumentError::new("invalid number of arguments", node);
     }
     None
 }
 
 /// check the comma separated arguments of a color: the channels and an optional alpha. returns the error, `None` when
 /// the arguments are valid
-fn check_comma_arguments(arena: &AstArena, args: &[u32], syntax: &ChannelSyntax) -> Option<&'static str> {
+fn check_comma_arguments(arena: &AstArena, args: &[u32], syntax: &ChannelSyntax) -> Option<ArgumentError> {
     // the comma separated values are visited in place: `index` is the index of the value, `length` the number of
     // arguments of the current value
     let mut index = 0isize;
     let mut length = 0usize;
     let mut count = 0usize;
     let mut wild_card = false;
-    let mut multiple = false;
+    // the last comma, the first token of the first value in excess, the second token of the first value that has
+    // several tokens
+    let mut comma = 0u32;
+    let mut excess = 0u32;
+    let mut second = 0u32;
     for &arg in args {
         if arena.data_types.get(arg) == EnumToken::CommaTokenType {
             // a leading or a repeated comma
             if length == 0 {
-                return Some("invalid number of arguments");
+                return ArgumentError::new("invalid number of arguments", Some(arg));
             }
             index += 1;
             length = 0;
+            comma = arg;
             continue;
         }
         if !is_channel(arena, arg, index == syntax.hue, None) {
-            return Some("invalid argument");
+            return Some(channel_error(arena, arg, None));
         }
         wild_card = wild_card || is_wild_card(arena, arg);
         count += 1;
         length += 1;
-        multiple = multiple || length > 1;
+        if length == 1 && index == syntax.channels as isize + 1 && excess == 0 {
+            excess = arg;
+        }
+        if length == 2 && second == 0 {
+            second = arg;
+        }
     }
     // a trailing comma
     if length == 0 {
-        return Some("invalid number of arguments");
+        return ArgumentError::new("invalid number of arguments", Some(comma));
     }
     // a value is a single argument, unless a substitution function is used: rgba(var(--rgb), .5)
-    if count > syntax.channels + 1 || (!wild_card && (count < syntax.channels || multiple)) {
-        return Some("invalid number of arguments");
+    if count > syntax.channels + 1 {
+        return ArgumentError::new("invalid number of arguments", if excess == 0 { None } else { Some(excess) });
+    }
+    if !wild_card {
+        if second != 0 {
+            return ArgumentError::new("invalid number of arguments", Some(second));
+        }
+        if count < syntax.channels {
+            return ArgumentError::new("invalid number of arguments", None);
+        }
     }
     None
 }
@@ -409,14 +774,37 @@ pub fn check_color_mix_item(
             item.len() == 2
                 && ((is_color_value(item[0]) && is_percentage(item[1])) || (is_percentage(item[0]) && is_color_value(item[1])))
         };
-    valid || invalid_color(arena, token, "invalid argument in color-mix()".to_string(), errors)
+    if valid {
+        return true;
+    }
+    // the token that is not valid: the token in excess, a token that is neither a color nor a percentage
+    let node = match item.len() {
+        0 => None,
+        1 => Some(item[0]),
+        2 if is_color_value(item[0]) || is_percentage(item[0]) => Some(item[1]),
+        2 => Some(item[0]),
+        _ => Some(item[2]),
+    };
+    invalid_color_at(arena, token, "invalid argument in color-mix()".to_string(), errors, node)
 }
 
 /// mark a color as invalid, see [`check_color_arguments`]. returns false
 pub fn invalid_color(arena: &AstArena, token: u32, message: String, errors: Option<&mut Vec<ErrorDescription>>) -> bool {
+    invalid_color_at(arena, token, message, errors, None)
+}
+
+/// [`invalid_color`], the error points to `node`: the token of the color that is not valid (an argument, the operand
+/// of a math function). the color when it is `None`
+pub fn invalid_color_at(
+    arena: &AstArena,
+    token: u32,
+    message: String,
+    errors: Option<&mut Vec<ErrorDescription>>,
+    node: Option<u32>,
+) -> bool {
     arena.flags.set(token, arena.flags.get(token) | EnumAstNodeStatus::ValidationFailed);
     if let Some(errors) = errors {
-        errors.push(ErrorDescription::drop(message).with_node(token));
+        errors.push(ErrorDescription::drop(message).with_node(node.filter(|&node| node != 0).unwrap_or(token)));
     }
     false
 }

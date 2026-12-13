@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use super::cmyk::srgb2cmykvalues;
 use super::hsl::srgb2hslvalues;
 use super::hwb::srgb2hwb;
-use super::ictp::{ictcp_to_lms, lms_to_ictcp, LMS_TO_XYZ_ICTCP, XYZ_TO_LMS_ICTCP};
+use super::ictp::{ictcp_to_lms, lms_to_ictcp};
 use super::jzazbz::{jzazbz_to_lms, lms_to_jzazbz, JZ_PARAMS, LMS_TO_XYZ_JZ, XYZ_TO_LMS_JZ};
 use super::rec2100::{hlg_to_linear, linear_to_hlg, linear_to_pq, pq_to_linear, REC2100_TO_XYZ_D65, XYZ_D65_TO_REC2100};
 use super::srgb::{hslvalues2srgbvalues, hwb2srgb};
@@ -600,6 +600,20 @@ struct Hub {
     /// the conversion matrix between two anchors (`from × anchors + to`), `None` for the identity
     anchor_conversions: Vec<Option<Matrix>>,
 }
+
+/// the absolute xyz-d65 (cd/m²) to the lms of ictcp (ITU-R BT.2100, with the crosstalk matrix), see `ictp.rs`
+const XYZ_TO_LMS_ICTCP: [[f64; 3]; 3] = [
+    [0.359283259012122, 0.697605114777950, -0.035891593232029],
+    [-0.192080846370499, 1.100476797037432, 0.075374865851912],
+    [0.007079784460748, 0.074839666218637, 0.843326545389877],
+];
+
+/// the inverse of [`XYZ_TO_LMS_ICTCP`]
+const LMS_TO_XYZ_ICTCP: [[f64; 3]; 3] = [
+    [2.070152218389422, -1.3263473389671558, 0.20665104762940548],
+    [0.3647385209748065, 0.6805660249472277, -0.04530454592203482],
+    [-0.049747207535812826, -0.049260966696613666, 1.1880659249923036],
+];
 
 /// the matrices of the anchors: their values to xyz-d65 and xyz-d65 to their values, by anchor index
 fn anchor_matrices() -> [(Matrix, Matrix); ANCHORS] {

@@ -111,6 +111,26 @@ export function run(
 `).then((result) => expect(result.code).equals(`.foo{height:calc(13px - 5%)}`));
         });
 
+        it("choose the shorter quotient or fraction after calc evaluation", function () {
+            const cases = [
+                ["flex-grow:calc(100/3)", "flex-grow:calc(100/3)"],
+                ["flex-grow:min(100/3,50)", "flex-grow:calc(100/3)"],
+                ["flex-grow:min(40.857657/6,10)", "flex-grow:calc(40.857657/6)"],
+                ["width:calc(10px/3)", "width:calc(10px/3)"],
+                ["flex-grow:calc(100/4)", "flex-grow:25"],
+                ["flex-grow:calc(2.5/0.5)", "flex-grow:5"],
+                ["flex-grow:calc(1.2/0.5)", "flex-grow:2.4"],
+                ["flex-grow:calc(3/6)", "flex-grow:.5"],
+                ["line-height:calc(1/8)", "line-height:.125"],
+                ["width:calc(1px/8)", "width:.125px"],
+                ["flex-grow:min(1/8,2)", "flex-grow:.125"],
+            ];
+
+            for (const [input, output] of cases) {
+                expect(transformSync(`.a{${input}}`).code, input).equals(`.a{${output}}`);
+            }
+        });
+
         it("calc() #9", function () {
             return transform(`
 

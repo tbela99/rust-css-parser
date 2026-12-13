@@ -10,7 +10,7 @@ use crate::syntax::constants::{
     color_name_to_hex, is_function_def_type, is_substitution_type, non_standard_colors, tokens_func_def_map, tokens_map, trim_token_space,
     DEPRECATED_SYSTEM_COLORS, SYSTEM_COLORS,
 };
-use crate::syntax::color::utils::validate::ColorStatus;
+use crate::syntax::color::utils::validate::{leaf_operand, math_type_at, ColorStatus, MathType};
 use crate::syntax::color::utils::color_type::{alias_color_space, is_hdr_color};
 use crate::syntax::syntax::{find_unknown_unit, get_color_status, is_color, is_color_name, is_valid_color, is_white_space, parse_color, renamed_standard_properties};
 use crate::types::ErrorDescription;
@@ -184,6 +184,77 @@ fn location_error(arena: &AstArena, message: &str, node: u32, options: &ParserOp
     let mut error = ErrorDescription::drop(message).with_node(node);
     error.location = token_location(arena, node, options);
     error
+}
+
+/// the token that makes an invalid color invalid (see [`get_color_status`]), the color when it is valid. the color is
+/// checked again: the check of a color marked as invalid stops at its flag, the flags are restored. a color that
+/// contains an invalid color points to the token that makes that color invalid
+pub fn color_error_node(arena: &AstArena, mut color: u32) -> u32 {
+    while arena.data_types.get(color) == EnumToken::ColorTokenType
+        && arena.flags.get(color) & EnumAstNodeStatus::ValidationFailed != 0
+    {
+        let flags = arena.flags.get(color);
+        let mut errors: Vec<ErrorDescription> = Vec::new();
+        arena.flags.set(color, flags & !EnumAstNodeStatus::ValidationFailed);
+        get_color_status(arena, color, Some(&mut errors), true);
+        arena.flags.set(color, flags);
+        match errors.last().and_then(|error| error.node) {
+            Some(node) if node != color && node != 0 => color = node,
+            _ => break,
+        }
+    }
+    color
+}
+
+/// the token an error points to (`ErrorDescription::node`): the token of an invalid color that makes it invalid (see
+/// [`color_error_node`]), the operand of a math function whose operands have incompatible types: `2deg` in
+/// `min(1px, 2deg)`. other tokens are returned as they are
+pub fn error_node(arena: &AstArena, node: u32) -> u32 {
+    if node == 0 {
+        return node;
+    }
+    if arena.data_types.get(node) == EnumToken::ColorTokenType
+        && arena.flags.get(node) & EnumAstNodeStatus::ValidationFailed != 0
+    {
+        return color_error_node(arena, node);
+    }
+    if arena.data_types.get(node) == EnumToken::MathFunctionTokenType {
+        let error = std::cell::Cell::new(0u32);
+        if math_type_at(arena, node, None, Some(&error)) == MathType::INVALID && error.get() != 0 {
+            return leaf_operand(arena, error.get());
+        }
+    }
+    node
+}
+
+/// the location of an error: the location of the token, of the closest of its parents that has one when it has none.
+/// `None` when there is no source
+pub fn error_location(arena: &AstArena, options: &ParserOptions, mut node: u32) -> Option<(Option<Rc<str>>, u32, u32)> {
+    while node != 0 && arena.flags.get(node) & EnumAstNodeStatus::HasLocation == 0 {
+        node = arena.parents.get(node);
+    }
+    if node == 0 {
+        return None;
+    }
+    token_location(arena, node, options)
+}
+
+/// point an error of the validation to the token that is not valid, with its location, see [`error_node`]. an error
+/// without a token (a value that ends before a mandatory syntax) is located at the last token of the value
+pub fn precise_error(arena: &AstArena, options: &ParserOptions, error: &mut ErrorDescription, tokens: &[u32]) {
+    let node = error.node.filter(|&node| node != 0).map(|node| error_node(arena, node));
+    match node {
+        Some(node) if Some(node) != error.node => {
+            error.node = Some(node);
+            if let Some(location) = error_location(arena, options, node) {
+                error.location = Some(location);
+            }
+        }
+        _ if error.location.is_none() => {
+            error.location = error_location(arena, options, node.or(tokens.last().copied()).unwrap_or(0));
+        }
+        _ => {}
+    }
 }
 
 /// the syntax of a declaration: the syntax of the property, or of the descriptor of the at-rule that contains it. None
@@ -494,7 +565,12 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
                             if t(name) != EnumToken::DashedIdenTokenType {
                                 invalid_value = true;
                                 let message = check.message.as_deref().unwrap_or("invalid color");
-                                errors.push(location_error(arena, message, func, options));
+                                // the token that makes the color invalid: `50%` in
+                                // `hsl(from red h s l / max(alpha, 50%))`, located at the color when it has no location
+                                let node = color_error_node(arena, func);
+                                let mut error = location_error(arena, message, node, options);
+                                error.location = error_location(arena, options, node);
+                                errors.push(error);
                             }
                         }
                         // `light-dark()` is a color or an image, it is validated with its definition
@@ -575,6 +651,19 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
         }
         i += 1;
     }
+    // the errors of the validation point to the token that is not valid, now that the math functions are parsed and the
+    // colors are checked: the operand of a math function, the token that makes a color invalid
+    if !result_success {
+        if let Some(result_errors) = result_errors.as_mut() {
+            for error in result_errors.iter_mut() {
+                precise_error(arena, options, error, &tokens);
+            }
+            // the errors reported for the declaration are copies of the errors of the validation
+            if !malformed_value && validation_end <= errors.len() && validation_end - validation_start == result_errors.len() {
+                errors[validation_start..validation_end].clone_from_slice(result_errors);
+            }
+        }
+    }
     if let Some(&top) = stack.last() {
         errors.push(location_error(arena, "unbalanced token", top, options));
         if let Some(&last) = tokens.last() {
@@ -627,7 +716,8 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
         let state = if malformed_value {
             EnumAstNodeStatus::Malformed
         } else if invalid_value {
-            EnumAstNodeStatus::Invalid
+            // lenient mode: the declaration is preserved
+            if options.lenient == Some(true) { EnumAstNodeStatus::ValidationFailed } else { EnumAstNodeStatus::Invalid }
         } else {
             EnumAstNodeStatus::Unknown
         }
@@ -684,12 +774,13 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
     let mut state = if malformed_value {
         EnumAstNodeStatus::Malformed
     } else if invalid_value {
-        EnumAstNodeStatus::Invalid
+        // lenient mode: the declaration is preserved
+        if options.lenient == Some(true) { EnumAstNodeStatus::ValidationFailed } else { EnumAstNodeStatus::Invalid }
     } else if success {
         if has_result { EnumAstNodeStatus::Validated } else { EnumAstNodeStatus::Unvalidated }
-    } else if validate {
+    } else if validate && options.lenient != Some(true) {
         // a declaration that does not match its syntax is invalid when the declarations are validated (`validation:
-        // true`): it is dropped, like the error says. a visitor may preserve it with the state `ValidationFailed`
+        // true`) and lenient is false: it is dropped, like the error says. a visitor may preserve it with the state `ValidationFailed`
         EnumAstNodeStatus::Invalid
     } else {
         EnumAstNodeStatus::ValidationFailed

@@ -480,12 +480,19 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             Val::str(&crate::printer::render::render_value(&arena, id_arg(a, 1), &options))
         }
         "parseString" => {
-            let arena = arena_arg(a, 0)?;
-            let options = match arg(a, 2) {
-                Val::Object(_) => Some(ParserOptions::from_host(&arg(a, 2).to_def())),
-                _ => None,
+            // `parseString(arena, src, options?)`, `parseString(null, src, options?)`: the tokens are allocated in a new
+            // arena. the colors are parsed when the options are not set. the parse errors are returned to the binding
+            let arena = match arg(a, 0) {
+                Val::Arena(h) => arena_of(*h)?,
+                _ => AstArena::shared(4096),
             };
-            ids(crate::parser::parse::parse_string_with(&arena, &str_arg(a, 1), options.as_ref(), None))
+            let options = match arg(a, 2) {
+                Val::Object(_) => ParserOptions::from_host(&arg(a, 2).to_def()),
+                _ => ParserOptions { parse_color: Some(true), ..Default::default() },
+            };
+            let mut errors = Vec::new();
+            let tokens = crate::parser::parse::parse_string_with(&arena, &str_arg(a, 1), Some(&options), Some(&mut errors));
+            Val::object(vec![("arena", Val::Arena(arena_handle(&arena))), ("tokens", ids(tokens)), ("errors", errors_val(&errors))])
         }
         "parseDeclarations" => {
             // `parseDeclarations(arena, declaration)`: the deprecated order is swapped by the binding
@@ -613,6 +620,15 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             let arena = arena_arg(a, 0)?;
             let threshold = if arg(a, 3).is_nullish() { crate::syntax::constants::colorDistancePrecision } else { arg(a, 3).num() };
             Val::Bool(crate::syntax::color::utils::distance::is_ok_lab_close_with(&arena, id_arg(a, 1), id_arg(a, 2), threshold))
+        }
+        "isHDR1ColorClose" => {
+            let arena = arena_arg(a, 0)?;
+            let threshold = if arg(a, 3).is_nullish() { 1.0 } else { arg(a, 3).num() };
+            Val::Bool(crate::syntax::color::utils::distance::is_hdr1_color_close_with(&arena, id_arg(a, 1), id_arg(a, 2), threshold))
+        }
+        "hdr1ColorDistance" => {
+            let arena = arena_arg(a, 0)?;
+            crate::syntax::color::utils::distance::hdr1_color_distance(&arena, id_arg(a, 1), id_arg(a, 2)).map_or(Val::Null, Val::Num)
         }
         "okLabDistance" => {
             let arena = arena_arg(a, 0)?;

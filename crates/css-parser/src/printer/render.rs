@@ -1991,8 +1991,10 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
             let denominator = arena.last_child.get(token);
             let fraction = format!("{}/{}", render_value_default(arena, numerator), render_value_default(arena, denominator));
             if arena.numeric_value.get(denominator) != 0.0 {
-                let value = minify_number(arena.numeric_value.get(numerator) / arena.numeric_value.get(denominator));
-                if value.len() <= fraction.len() {
+                let quotient = arena.numeric_value.get(numerator) / arena.numeric_value.get(denominator);
+                let value = minify_number(quotient);
+                // the fraction is not rounded: 1/8 is rendered .125, 1/3 is kept
+                if value.parse::<f64>().ok() == Some(quotient) && value.len() <= fraction.len() {
                     return value;
                 }
             }
@@ -2005,13 +2007,17 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
         EnumToken::WrappedValuesTokenType => format!("{{{}}}", render_list(arena, arena.first_token.get(token), options, cache, None)),
         EnumToken::ColorTokenType => {
             // the arguments of the color do not match its syntax: it is rendered as written, it is not converted nor
-            // minified. `rgb(300 0 0 / 2 3)` is not `#12c0000`
+            // minified. `rgb(300 0 0 / 2 3)` is not `#12c0000`. the colors it contains are not converted either: the
+            // origin of `lch(from red l c min(h, 10deg))` is `red`. the reducer renders with its own options: the
+            // arguments are rendered without it, the comments are handled the same way, see render_reduced()
             if is_invalid_color(arena, token) {
-                return format!(
-                    "{}({})",
-                    s(arena.string_value.get(token)),
+                let arguments = if options.convert_color == Some(ConvertColor::Bool(false)) {
                     render_reduced(arena, arena.first_token.get(token), options, cache, reducer)
-                );
+                } else {
+                    let options = RenderOptions { convert_color: Some(ConvertColor::Bool(false)), ..options.clone() };
+                    render_reduced(arena, arena.first_token.get(token), &options, cache, None)
+                };
+                return format!("{}({})", s(arena.string_value.get(token)), arguments);
             }
             if arena.color_type.get(token) == ColorType::LIGHT_DARK
                 || (arena.first_token.get(token) != 0 && options.convert_color == Some(ConvertColor::Bool(false)) && arena.token_count(token) == 2)

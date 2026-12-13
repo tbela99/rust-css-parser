@@ -201,9 +201,9 @@ html, body, div, span, applet, object, iframe,
     border-style: medium;
 }
 `,
-                { minify: false, validation: true },
+                { minify: false, validation: true, lenient: false },
             ).then((result) =>
-                // `border-style: medium` is not valid: it is dropped
+                // `border-style: medium` is not valid: it is dropped (lenient: false)
                 expect(result.code).equals(`.pure-table-bordered tbody>tr:last-child>td {
  border-bottom-width: 0;
  border-top-width: 0;
@@ -780,9 +780,10 @@ html, body, div, span, applet, object, iframe,
                 {
                     beautify: true,
                     validation: true,
+                    lenient: false,
                 },
             ).then((result) =>
-                // `border-style: medium` is not valid: it is dropped
+                // `border-style: medium` is not valid: it is dropped (lenient: false)
                 expect(result.code).equals(`.pure-table-bordered tbody>tr:last-child>td {
  border-width: 0;
  border-color: #34edc7
@@ -1018,7 +1019,7 @@ features: Features.DEFAULT | Features.REMOVE_PREFIXES,
     describe("attr()", function () {
         it("attr() token type #1", function () {
             const arena = new AstArena();
-            const [token] = parseString(arena, "ATTR(data-x type(<length>), 1px)");
+            const [token] = parseString(arena, "ATTR(data-x type(<length>), 1px)").tokens;
 
             expect(arena.dataTypes[token]).equals(EnumToken.AttrFunctionTokenType);
             expect(arena.resolveString(arena.stringValue[token])).equals("attr");
@@ -1077,17 +1078,26 @@ features: Features.DEFAULT | Features.REMOVE_PREFIXES,
         const css = ".a{margin: 1px; margin: foo(1); margin-top: 2px}";
 
         it("a declaration that is not valid is dropped when the declarations are validated #1", async function () {
-            for (const options of [{ validation: true }, { validation: true, lenient: false }]) {
+            // lenient: false, the declaration is dropped. lenient: true (the default), it is preserved
+            // (`EnumAstNodeStatus.ValidationFailed`) like when the declarations are not validated. the error is reported
+            // in both modes
+            for (const [options, expected] of [
+                [{ validation: true, lenient: false }, ".a{margin:2px 1px 1px}"],
+                [{ validation: true }, ".a{margin:1px;margin:foo(1);margin-top:2px}"],
+            ]) {
                 const result = await transform(css, { beautify: false, ...options });
 
-                expect(result.code, JSON.stringify(options)).equals(".a{margin:2px 1px 1px}");
+                expect(result.code, JSON.stringify(options)).equals(expected);
                 expect(result.errors.map((error) => [error.action, error.message])).deep.equals([
                     ["drop", "could not match syntax"],
                 ]);
             }
 
-            expect((await transform(css, { validation: true, minify: false, beautify: false })).code).equals(
+            expect((await transform(css, { validation: true, lenient: false, minify: false, beautify: false })).code).equals(
                 ".a{margin:1px;margin-top:2px}",
+            );
+            expect((await transform(css, { validation: true, minify: false, beautify: false })).code).equals(
+                ".a{margin:1px;margin:foo(1);margin-top:2px}",
             );
         });
 
@@ -1118,6 +1128,48 @@ features: Features.DEFAULT | Features.REMOVE_PREFIXES,
             expect(result.code).equals(".a{margin:1px;margin:foo(1);margin-top:2px}");
         });
 
+        it("the errors point to the token that is not valid, with its location #5", async function () {
+            // the css, the text at the location of each error: the error node starts there
+            for (const [css, expected] of [
+                [".a{color:hsl(from red h s l / max(alpha, 50%))}", ["50%", "50%"]],
+                [".a{color:lch(from red l c min(h,10deg))}", ["10deg", "10deg"]],
+                [".a{color:lch(from red calc(l + 10% * 2) c h)}", ["10%"]],
+                [".a{color:rgb(10px 0 0)}", ["10px", "10px"]],
+                [".a{color:rgb(1 2 3 4)}", ["4", "4"]],
+                [".a{color:rgb(1 2 3 / 4 5)}", ["5", "5"]],
+                [".a{color:lab(1, 2, 3)}", [",", ","]],
+                [".a{color:color-mix(in srgb, red, 10px)}", ["10px", "10px"]],
+                [".a{color:color-mix(in srgb, red, rgb(1 2 3 4))}", ["4", "4", "4"]],
+                // a missing argument: the color
+                [".a{color:rgb(1 2)}", ["rgb(1 2)", "rgb(1 2)"]],
+                [".a{width:red}", ["red"]],
+                [".a{width:calc(1px + 2deg)}", ["2deg"]],
+                [".a{width:min(1px, 2deg)}", ["2deg"]],
+                [".a{width:calc(1px * 2px)}", ["2px"]],
+                [".a{width:calc((1px + 2deg) * 2)}", ["2deg"]],
+                [".a{transition:1s foo bar}", ["bar"]],
+                ["@keyframes a b{}", ["b"]],
+                // the same declaration validated again: the cached errors point to the tokens of the second declaration
+                [".s{width:calc(1px + 2deg)}.m{width:calc(1px + 2deg)}", ["2deg)}.m", "2deg)}"]],
+            ]) {
+                const result = await transform(css, { validation: true, lenient: false, beautify: false });
+
+                expect(
+                    result.errors.map((error) => {
+                        expect(error.location, `${css}: ${error.message}`).not.equals(undefined);
+                        expect(typeof error.node, `${css}: ${error.message}`).equals("number");
+                        // the node starts at the location
+                        expect(result.arena.getSpanStart(error.node) + 1, `${css}: ${error.message}`).equals(
+                            error.location[2],
+                        );
+
+                        return css.slice(error.location[2] - 1);
+                    }),
+                    css,
+                ).satisfies((texts) => texts.length === expected.length && texts.every((text, i) => text.startsWith(expected[i])));
+            }
+        });
+
         it("<any-value> is a sequence of tokens #4", async function () {
             for (const [css, errors] of [
                 // the legacy Microsoft filters: `<-ms-filter-function-legacy>`
@@ -1127,9 +1179,12 @@ features: Features.DEFAULT | Features.REMOVE_PREFIXES,
                 [".a{content:attr(data-x type(<length>),1px 2px)}", []],
                 // a color function is not a color of another property
                 [".a{color:alpha(opacity=50)}", ["could not match syntax", "invalid color"]],
-                [".a{color:hsl(from red h calc(s + 10%) l)}", ["invalid color"]],
+                [".a{color:hsl(from red h calc(s + 10%) l)}", ["incompatible types in math function in hsl()"]],
+                [".a{color:lch(from red l c min(h,10deg))}", ["could not match syntax", "incompatible types in math function in lch()"]],
+                [".a{color:lch(from red l c calc(h + 10deg))}", ["incompatible types in math function in lch()"]],
+                [".a{color:lch(from red calc(l + 10%) c h)}", ["incompatible types in math function in lch()"]],
             ]) {
-                const result = await transform(css, { validation: true, beautify: false });
+                const result = await transform(css, { validation: true, lenient: false, beautify: false });
 
                 expect(
                     result.errors.map((error) => error.message),
@@ -1158,11 +1213,14 @@ features: Features.DEFAULT | Features.REMOVE_PREFIXES,
     describe("validation and lenient options", function () {
         // [css, options, expected code, expected errors]
         const cases = [
-            // validation: the nodes that fail the syntax validation are kept (ValidationFailed) or dropped (Invalid)
+            // validation: the nodes that fail the syntax validation are kept (ValidationFailed, lenient: true) or dropped
+            // (Invalid, lenient: false)
             [".a{border-style:medium;color:red}", {}, ".a{border-style:medium;color:red}", []],
             [".a{border-style:medium;color:red}", { validation: false, lenient: false }, ".a{border-style:medium;color:red}", []],
-            [".a{border-style:medium;color:red}", { validation: true }, ".a{color:red}", ["drop:could not match syntax"]],
-            ["@page{margin:foo(1);size:A4}", { validation: true }, "@page{size:A4}", ["drop:could not match syntax"]],
+            [".a{border-style:medium;color:red}", { validation: true }, ".a{border-style:medium;color:red}", ["drop:could not match syntax"]],
+            [".a{border-style:medium;color:red}", { validation: true, lenient: false }, ".a{color:red}", ["drop:could not match syntax"]],
+            ["@page{margin:foo(1);size:A4}", { validation: true }, "@page{margin:foo(1);size:A4}", ["drop:could not match syntax"]],
+            ["@page{margin:foo(1);size:A4}", { validation: true, lenient: false }, "@page{size:A4}", ["drop:could not match syntax"]],
             // the declarations of a shorthand are always validated: a declaration that is not valid is not merged
             [".a{margin-top:foo(1);margin:0}", {}, ".a{margin-top:foo(1);margin:0}", []],
             // lenient: the unknown declarations and at-rules are kept, or rejected
@@ -1177,9 +1235,12 @@ features: Features.DEFAULT | Features.REMOVE_PREFIXES,
             ["@unknown { .a{color:red} }.b{color:red}", { lenient: false }, ".b{color:red}", ["drop:unknown at-rule"]],
             // a function that is not a color function is not a <color>: `color: foo(1)` fails the validation
             [".s{color:#321;color:foo(1)}", { minify: false }, ".s{color:#321;color:foo(1)}", []],
-            [".s{color:#321;color:foo(1)}", { validation: true, minify: false }, ".s{color:#321}", ["drop:could not match syntax"]],
-            [".s{color:foo(1)}", { validation: true }, "", ["drop:could not match syntax"]],
-            [".s{background-color:foo(1);color:red}", { validation: true }, ".s{color:red}", ["drop:could not match syntax"]],
+            [".s{color:#321;color:foo(1)}", { validation: true, minify: false }, ".s{color:#321;color:foo(1)}", ["drop:could not match syntax"]],
+            [".s{color:#321;color:foo(1)}", { validation: true, minify: false, lenient: false }, ".s{color:#321}", ["drop:could not match syntax"]],
+            [".s{color:foo(1)}", { validation: true }, ".s{color:foo(1)}", ["drop:could not match syntax"]],
+            [".s{color:foo(1)}", { validation: true, lenient: false }, "", ["drop:could not match syntax"]],
+            [".s{background-color:foo(1);color:red}", { validation: true }, ".s{background-color:foo(1);color:red}", ["drop:could not match syntax"]],
+            [".s{background-color:foo(1);color:red}", { validation: true, lenient: false }, ".s{color:red}", ["drop:could not match syntax"]],
             // the color functions and the substituted functions are colors
             [".s{color:rgb(1 2 3)}", { validation: true }, ".s{color:#010203}", []],
             [".s{color:RGB(1 2 3)}", { validation: true }, ".s{color:#010203}", []],
@@ -1190,11 +1251,13 @@ features: Features.DEFAULT | Features.REMOVE_PREFIXES,
             [".s{color:--foo(1)}", { validation: true }, ".s{color:--foo(1)}", []],
             // a declaration that fails the validation never replaces a valid declaration
             [".s{color:#321;color:foo(1)}", {}, ".s{color:#321;color:foo(1)}", []],
-            [".s{color:#321;color:foo(1)}", { validation: true }, ".s{color:#321}", ["drop:could not match syntax"]],
+            [".s{color:#321;color:foo(1)}", { validation: true }, ".s{color:#321;color:foo(1)}", ["drop:could not match syntax"]],
+            [".s{color:#321;color:foo(1)}", { validation: true, lenient: false }, ".s{color:#321}", ["drop:could not match syntax"]],
             [".s{color:#321;color:foo(1)}", { features: Features.DEFAULT & ~Features.COMPUTE_SHORTHAND }, ".s{color:#321;color:foo(1)}", []],
             [".s{color:#321!important;color:foo(1)!important}", {}, ".s{color:#321!important;color:foo(1)!important}", []],
             [".s{color:#321}.s{color:foo(1)}", {}, ".s{color:#321;color:foo(1)}", []],
-            [".s{color:#321}.s{color:foo(1)}", { validation: true }, ".s{color:#321}", ["drop:could not match syntax"]],
+            [".s{color:#321}.s{color:foo(1)}", { validation: true }, ".s{color:#321;color:foo(1)}", ["drop:could not match syntax"]],
+            [".s{color:#321}.s{color:foo(1)}", { validation: true, lenient: false }, ".s{color:#321}", ["drop:could not match syntax"]],
             // a malformed declaration is dropped, whatever the options
             [".a{color:rgb(1 2 3;width:1px}", {}, "", ["drop:unbalanced token"]],
             [".a{color:rgb(1 2 3;width:1px}", { validation: true }, "", ["drop:could not match syntax", "drop:unbalanced token"]],
@@ -1243,6 +1306,12 @@ features: Features.DEFAULT | Features.REMOVE_PREFIXES,
             [
                 ".a{width:2px;width:foo(1);width:1vh;width:bar}",
                 { validation: true },
+                ".a{width:1vh;width:bar}",
+                ["drop:could not match syntax", "drop:could not match syntax"],
+            ],
+            [
+                ".a{width:2px;width:foo(1);width:1vh;width:bar}",
+                { validation: true, lenient: false },
                 ".a{width:1vh}",
                 ["drop:could not match syntax", "drop:could not match syntax"],
             ],

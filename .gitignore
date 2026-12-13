@@ -8,6 +8,9 @@
 /Cargo.lock
 /bun.lock
 /.idea
+/extensions/.DS_Store
+/pnpm-lock.yaml       
+/pnpm-workspace.yaml
 /target
 /node_modules
 /extensions/*/LICENSE.md

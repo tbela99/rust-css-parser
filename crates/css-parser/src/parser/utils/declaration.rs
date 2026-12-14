@@ -17,6 +17,7 @@ use crate::types::ErrorDescription;
 use crate::validation::config::{get_parsed_syntax, get_syntax_rule};
 use crate::validation::match_::{match_declaration_syntax, token_location, trim_array, validation_cache, Syntax};
 use crate::validation::parser::typedef::{ValidationSyntaxGroupEnum, ValidationTokenEnum};
+use crate::validation::parser::types::{ValidationToken, VVal};
 use crate::validation::utils::list::split_token_list;
 use std::rc::Rc;
 use crate::ast::strings::SharedStr;
@@ -148,6 +149,211 @@ fn parse_line_names(arena: &AstArena, tokens: &[u32]) -> Option<Vec<u32>> {
         }
         i += 1;
     }
+    result
+}
+
+/// the kind of the arguments of `light-dark()`, see `light_dark_kind()`
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LightDarkKind {
+    /// an argument is not an image: `light-dark(red, url(a.png))`
+    NotImage,
+    /// the arguments are generic values (`var()`, `env()`, `attr()`, `--fn()`): the context tells whether it is a color
+    /// or an image: `light-dark(var(--a), var(--b))`
+    Generic,
+    /// the arguments are images (`<light-dark-image>`): `url()`, an image function, `none`, `light-dark()` of images, or
+    /// a generic value: `light-dark(var(--a), url(a.png))`
+    Image,
+}
+
+/// the kind of the arguments of `light-dark()`
+fn light_dark_kind(arena: &AstArena, token: u32) -> LightDarkKind {
+    let mut count = 0;
+    let mut image = false;
+    let mut curr = arena.first_token.get(token);
+    while curr != 0 {
+        match arena.data_types.get(curr) {
+            EnumToken::CommaTokenType | EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType => {
+                curr = arena.next_sibling.get(curr);
+                continue;
+            }
+            EnumToken::UrlFunctionTokenType | EnumToken::ImageFunctionTokenType | EnumToken::ImageTokenType => image = true,
+            EnumToken::IdenTokenType => {
+                if !arena.string_equals_ignore_case(arena.string_value.get(curr), "none") {
+                    return LightDarkKind::NotImage;
+                }
+                image = true;
+            }
+            // `light-dark()` of images: `light-dark(light-dark(url(a.png), none), url(b.png))`
+            EnumToken::ColorTokenType => {
+                let kind = if arena.color_type.get(curr) == ColorType::LIGHT_DARK { light_dark_kind(arena, curr) } else { LightDarkKind::NotImage };
+                if kind == LightDarkKind::NotImage {
+                    return kind;
+                }
+                image |= kind == LightDarkKind::Image;
+            }
+            EnumToken::WildCardFunctionTokenType | EnumToken::AttrFunctionTokenType | EnumToken::CustomFunctionTokenType => {}
+            _ => return LightDarkKind::NotImage,
+        }
+        count += 1;
+        curr = arena.next_sibling.get(curr);
+    }
+    if count != 2 {
+        LightDarkKind::NotImage
+    } else if image {
+        LightDarkKind::Image
+    } else {
+        LightDarkKind::Generic
+    }
+}
+
+/// `light-dark()` is an image: its arguments are images, or generic values where the declaration accepts an image and
+/// not a color, see `is_image_context()`
+fn is_light_dark_image(arena: &AstArena, token: u32, lower_nam: &str, is_at_rule: bool, pn: Option<&str>) -> bool {
+    let kind = light_dark_kind(arena, token);
+    if kind != LightDarkKind::Generic {
+        return kind == LightDarkKind::Image;
+    }
+    if lower_nam.starts_with("--") {
+        return false;
+    }
+    get_declaration_syntax(lower_nam, is_at_rule, pn).is_some_and(|syntax| is_image_context(&syntax))
+}
+
+thread_local! {
+    /// `none` is the alternative of `<image>` in the syntax of a declaration, by syntax, see `is_none_image_context()`
+    static NONE_IMAGE_CONTEXTS: std::cell::RefCell<crate::utils::fx::HashMap<usize, bool>> = std::cell::RefCell::new(Default::default());
+}
+
+/// true if `none` is the alternative of `<image>` in the syntax of a declaration (`<bg-image> = <image> | none`), and
+/// nowhere else: `background-image`, `mask-image`, `list-style-image`, `border-image-source`, `background`. `none` is a
+/// constant that matches `<image>` there. `list-style: none` may be `list-style-type: none`, `content: none` is a keyword
+fn is_none_image_context(syntax: &Rc<Vec<Syntax>>) -> bool {
+    // the parsed syntaxes are cached: the address identifies the syntax
+    let key = Rc::as_ptr(syntax) as usize;
+    if let Some(result) = NONE_IMAGE_CONTEXTS.with(|c| c.borrow().get(&key).copied()) {
+        return result;
+    }
+    struct Visitor {
+        // `<image> | none` is found
+        found: bool,
+        // `none` is found elsewhere
+        other: bool,
+        // the types and the properties that are visited
+        visited: std::collections::HashSet<(u8, Rc<str>)>,
+    }
+    fn visit(v: &mut Visitor, tokens: &[Syntax]) {
+        for token in tokens {
+            visit_token(v, token);
+        }
+    }
+    fn visit_token(v: &mut Visitor, token: &ValidationToken) {
+        if token.typ == ValidationTokenEnum::PipeToken {
+            if let Some(alternatives) = &token.chi_list {
+                // the alternatives that are a single token
+                let single = || alternatives.iter().filter(|a| a.len() == 1).map(|a| &a[0]);
+                if single().any(|t| t.typ == ValidationTokenEnum::PropertyType && t.val_str() == "image")
+                    && single().any(|t| t.typ == ValidationTokenEnum::Keyword && t.val_str() == "none")
+                {
+                    v.found = true;
+                    // the other alternatives
+                    for alternative in alternatives {
+                        if !(alternative.len() == 1 && alternative[0].typ == ValidationTokenEnum::Keyword) {
+                            visit(v, alternative);
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+        if token.typ == ValidationTokenEnum::Keyword && token.val_str() == "none" {
+            v.other = true;
+            return;
+        }
+        if token.typ == ValidationTokenEnum::PropertyType || token.typ == ValidationTokenEnum::DeclarationType {
+            if let VVal::Str(val) = &token.val {
+                if &**val != "image" && v.visited.insert((token.typ, val.clone())) {
+                    let group = if token.typ == ValidationTokenEnum::PropertyType { ValidationSyntaxGroupEnum::Syntaxes } else { ValidationSyntaxGroupEnum::Declarations };
+                    if let Some(syntax) = get_parsed_syntax(group, val) {
+                        visit(v, &syntax);
+                    }
+                }
+            }
+        }
+        if let VVal::Token(t) = &token.val {
+            visit_token(v, t);
+        }
+        for list in [&token.chi, &token.l, &token.r, &token.prelude].into_iter().flatten() {
+            visit(v, list);
+        }
+        if let Some(lists) = &token.chi_list {
+            for list in lists {
+                visit(v, list);
+            }
+        }
+    }
+    let mut v = Visitor { found: false, other: false, visited: Default::default() };
+    visit(&mut v, syntax);
+    let result = v.found && !v.other;
+    NONE_IMAGE_CONTEXTS.with(|c| c.borrow_mut().insert(key, result));
+    result
+}
+
+thread_local! {
+    /// the syntax of a declaration accepts `<image>` and does not accept `<color>`, by syntax, see `is_image_context()`
+    static IMAGE_CONTEXTS: std::cell::RefCell<crate::utils::fx::HashMap<usize, bool>> = std::cell::RefCell::new(Default::default());
+}
+
+/// true if the syntax of a declaration accepts `<image>` and does not accept `<color>`: `background-image`,
+/// `mask-image`, `list-style-image`. `light-dark(var(--a), var(--b))` is an image there. `background` accepts both: it
+/// is a color
+fn is_image_context(syntax: &Rc<Vec<Syntax>>) -> bool {
+    // the parsed syntaxes are cached: the address identifies the syntax
+    let key = Rc::as_ptr(syntax) as usize;
+    if let Some(result) = IMAGE_CONTEXTS.with(|c| c.borrow().get(&key).copied()) {
+        return result;
+    }
+    struct Visitor {
+        image: bool,
+        color: bool,
+        // the types and the properties that are visited
+        visited: std::collections::HashSet<(u8, Rc<str>)>,
+    }
+    fn visit(v: &mut Visitor, tokens: &[Syntax]) {
+        for token in tokens {
+            visit_token(v, token);
+        }
+    }
+    fn visit_token(v: &mut Visitor, token: &ValidationToken) {
+        if token.typ == ValidationTokenEnum::PropertyType || token.typ == ValidationTokenEnum::DeclarationType {
+            if let VVal::Str(val) = &token.val {
+                if token.typ == ValidationTokenEnum::PropertyType && &**val == "image" {
+                    v.image = true;
+                } else if token.typ == ValidationTokenEnum::PropertyType && &**val == "color" {
+                    v.color = true;
+                } else if v.visited.insert((token.typ, val.clone())) {
+                    let group = if token.typ == ValidationTokenEnum::PropertyType { ValidationSyntaxGroupEnum::Syntaxes } else { ValidationSyntaxGroupEnum::Declarations };
+                    if let Some(syntax) = get_parsed_syntax(group, val) {
+                        visit(v, &syntax);
+                    }
+                }
+            }
+        }
+        if let VVal::Token(t) = &token.val {
+            visit_token(v, t);
+        }
+        for list in [&token.chi, &token.l, &token.r, &token.prelude].into_iter().flatten() {
+            visit(v, list);
+        }
+        if let Some(lists) = &token.chi_list {
+            for list in lists {
+                visit(v, list);
+            }
+        }
+    }
+    let mut v = Visitor { image: false, color: false, visited: Default::default() };
+    visit(&mut v, syntax);
+    let result = v.image && !v.color;
+    IMAGE_CONTEXTS.with(|c| c.borrow_mut().insert(key, result));
     result
 }
 
@@ -573,6 +779,25 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
                                 errors.push(error);
                             }
                         }
+                        // `light-dark()` whose arguments are images is an image: `light-dark(url(a.png), none)`.
+                        // a query of the images retrieves it, a query of the colors does not
+                        // the arguments are generic values: the syntax of the declaration tells whether it is a color or
+                        // an image. `background-image: light-dark(var(--a), var(--b))` is an image
+                        else if status != ColorStatus::Invalid && arena.color_type.get(func) == ColorType::LIGHT_DARK && is_light_dark_image(arena, func, &lower_nam, is_at_rule, pn) {
+                            arena.color_type.set(func, ColorType::NONE);
+                            arena.unit.set(func, unit);
+                            arena.data_types.set(func, EnumToken::ImageFunctionTokenType);
+                            // `none` is a constant that matches `<image>` (`image(transparent)`), it is not a function, like
+                            // a named color is a color: `light-dark(none, url(a.png))`
+                            let mut curr = arena.first_token.get(func);
+                            while curr != 0 {
+                                if t(curr) == EnumToken::IdenTokenType && arena.string_equals_ignore_case(arena.string_value.get(curr), "none") {
+                                    arena.string_value.set(curr, arena.lower_string_id(arena.string_value.get(curr)));
+                                    arena.data_types.set(curr, EnumToken::ImageTokenType);
+                                }
+                                curr = arena.next_sibling.get(curr);
+                            }
+                        }
                         // `light-dark()` is a color or an image, it is validated with its definition
                         // (`light-dark() = <light-dark-color> | <light-dark-image>`): `light-dark(url(a.png), var(--a))`
                         else if status == ColorStatus::NotColor && !(t(func) == EnumToken::ColorTokenType && arena.color_type.get(func) == ColorType::LIGHT_DARK) {
@@ -674,6 +899,22 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
     // the value contains an hdr color, see EnumAstNodeStatus::HdrColor
     let mut hdr_color = false;
     arena.visit_values(&tokens, |_, v| parse_color_ident(arena, v, &mut hdr_color));
+    // `none` is the alternative of `<image>` (`<image> | none`): it is a constant that matches `<image>`, like in
+    // `light-dark(none, url(a.png))`. `background-image: none`, `mask-image: none`. `content: none` and
+    // `list-style: none` (`list-style-type: none`) are keywords
+    if t(name) == EnumToken::IdenTokenType {
+        let mut syntax: Option<Option<Rc<Vec<Syntax>>>> = None;
+        for &token in tokens.iter() {
+            if t(token) == EnumToken::IdenTokenType && arena.string_equals_ignore_case(arena.string_value.get(token), "none") {
+                let syntax = syntax.get_or_insert_with(|| get_declaration_syntax(&lower_nam, is_at_rule, pn));
+                if !syntax.as_ref().is_some_and(is_none_image_context) {
+                    break;
+                }
+                arena.string_value.set(token, arena.lower_string_id(arena.string_value.get(token)));
+                arena.data_types.set(token, EnumToken::ImageTokenType);
+            }
+        }
+    }
     if matches!(&*nam, "grid" | "grid-template-areas" | "grid-template-rows" | "grid-template-columns") {
         let mut i = 0;
         while i < tokens.len() {

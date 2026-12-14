@@ -1211,6 +1211,8 @@ pub fn render_declaration_value(arena: &AstArena, node: u32, minify_values: bool
         } else if is_function_type(typ)
             && (typ != EnumToken::ColorTokenType || arena.first_token.get(token) != 0)
             && !is_wild_card_type(typ)
+            // `light-dark()` of generic arguments is matched like var(): `light-dark(var(--a), var(--b)) none`
+            && !crate::syntax::constants::is_generic_light_dark(arena, token)
             && arena.next_sibling.get(token) != 0
             && t(arena.next_sibling.get(token)) == EnumToken::WhitespaceTokenType
         {
@@ -2005,12 +2007,17 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
         EnumToken::UniversalSelectorTokenType | EnumToken::Star | EnumToken::Mul => "*".into(),
         EnumToken::Div => "/".into(),
         EnumToken::WrappedValuesTokenType => format!("{{{}}}", render_list(arena, arena.first_token.get(token), options, cache, None)),
-        EnumToken::ColorTokenType => {
+        EnumToken::ColorTokenType | EnumToken::ImageFunctionTokenType
+            if typ == EnumToken::ColorTokenType || arena.string_equals_ignore_case(arena.string_value.get(token), "light-dark") =>
+        {
+            let is_color_token = typ == EnumToken::ColorTokenType;
+            // `light-dark()` of images is an image
+            let is_light_dark = !is_color_token || arena.color_type.get(token) == ColorType::LIGHT_DARK;
             // the arguments of the color do not match its syntax: it is rendered as written, it is not converted nor
             // minified. `rgb(300 0 0 / 2 3)` is not `#12c0000`. the colors it contains are not converted either: the
             // origin of `lch(from red l c min(h, 10deg))` is `red`. the reducer renders with its own options: the
             // arguments are rendered without it, the comments are handled the same way, see render_reduced()
-            if is_invalid_color(arena, token) {
+            if is_color_token && is_invalid_color(arena, token) {
                 let arguments = if options.convert_color == Some(ConvertColor::Bool(false)) {
                     render_reduced(arena, arena.first_token.get(token), options, cache, reducer)
                 } else {
@@ -2019,7 +2026,7 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
                 };
                 return format!("{}({})", s(arena.string_value.get(token)), arguments);
             }
-            if arena.color_type.get(token) == ColorType::LIGHT_DARK
+            if is_light_dark
                 || (arena.first_token.get(token) != 0 && options.convert_color == Some(ConvertColor::Bool(false)) && arena.token_count(token) == 2)
             {
                 let mut result = String::new();
@@ -2040,8 +2047,13 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
                             values.push(value.clone());
                             replaceable &= if is_color(arena, curr, None) { options.convert_color != Some(ConvertColor::Bool(false)) } else { minify_values };
                         }
+                        // `none` is `image(transparent)`: `light-dark(none, none)` is `image(#0000)`
+                        EnumToken::ImageTokenType if minify_values => {
+                            values.push(render_transparent_image(arena, options, cache));
+                        }
                         EnumToken::UrlFunctionTokenType
                         | EnumToken::ImageFunctionTokenType
+                        | EnumToken::ImageTokenType
                         | EnumToken::WildCardFunctionTokenType
                         | EnumToken::AttrFunctionTokenType
                         | EnumToken::CustomFunctionTokenType => {
@@ -2065,7 +2077,7 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
                 // `light-dark(red, #f00)` is `red`, `light-dark(url(a.png), url('a.png'))` is `url(a.png)`,
                 // `light-dark(var(--a), var(--a))` is `var(--a)`. the values are not minified in the conditions of
                 // `@supports` and `supports()`: `light-dark()` is kept
-                if arena.color_type.get(token) == ColorType::LIGHT_DARK && replaceable && values.len() == 2 && values[0] == values[1] {
+                if is_light_dark && replaceable && values.len() == 2 && values[0] == values[1] {
                     return values.swap_remove(0);
                 }
                 return format!("{}({})", s(arena.string_value.get(token)), result);
@@ -2179,6 +2191,8 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
         EnumToken::ImportantTokenType => "!important".into(),
         EnumToken::PipeTokenType => "|".into(),
         // the brackets of the line names are not tokens: `[a b]`
+        // a constant that matches `<image>`: `none` in `light-dark(none, url(a.png))`, `background-image: none`
+        EnumToken::ImageTokenType => s(arena.string_value.get(token)).to_string(),
         EnumToken::AttrTokenType | EnumToken::IdenListTokenType | EnumToken::LineNamesTokenType => format!("[{}]", render_reduced(arena, arena.first_token.get(token), options, cache, reducer)),
         EnumToken::TimeTokenType
         | EnumToken::AngleTokenType
@@ -2460,6 +2474,8 @@ pub fn filter_values(arena: &AstArena, values: &mut Vec<u32>) {
         } else if is_function_type(t(values[i]))
             && (t(values[i]) != EnumToken::ColorTokenType || arena.first_token.get(values[i]) != 0)
             && !is_wild_card_type(t(values[i]))
+            // `light-dark()` of generic arguments is matched like var(): `light-dark(var(--a), var(--b)) none`
+            && !crate::syntax::constants::is_generic_light_dark(arena, values[i])
             && values.get(i + 1).is_some_and(|&n| t(n) == EnumToken::WhitespaceTokenType)
         {
             values.remove(i + 1);

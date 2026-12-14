@@ -50,22 +50,19 @@ A non-exhaustive list of features is provided below:
 
 ## Installation
 
-Three packages are available:
+Two packages are available:
 
 - `@tbela99/rust-css-parser-wasm`: the WebAssembly module, for Node.js and the browsers
-- `@tbela99/rust-css-parser-napi`: the N-API addon, for Node.js on macOS, Linux and Windows (the fastest)
-- `@tbela99/rust-css-parser-napi-musl`: the N-API addon, for Node.js on Linux with musl libc (Alpine Linux)
+- `@tbela99/rust-css-parser-napi`: the N-API addon, for Node.js on macOS, Linux (glibc and musl libc: Alpine Linux) and Windows (the fastest)
 
 ### From NPM
 
 ```shell
 $ npm install @tbela99/rust-css-parser-wasm
 $ npm install @tbela99/rust-css-parser-napi
-$ npm install @tbela99/rust-css-parser-napi-musl
 ```
 
-`@tbela99/rust-css-parser-napi` and `@tbela99/rust-css-parser-napi-musl` download the prebuilt addon of the platform
-when they are installed, from the [GitHub release](https://github.com/tbela99/rust-css-parser/releases) of the
+`@tbela99/rust-css-parser-napi` downloads the prebuilt addon of the platform when it is installed, from the [GitHub release](https://github.com/tbela99/rust-css-parser/releases) of the
 version (verified with the checksums of the package): Linux (glibc 2.28 or later, or musl libc), macOS (11 or later)
 and Windows, x64 and arm64. When the install script did not run (JSR, npm versions that block install scripts), the
 addon is downloaded the first time the package is imported.

@@ -4,8 +4,7 @@
 
 Packages:
 
-- `@tbela99/rust-css-parser-napi` (npm, JSR): Node.js, native addon. Prebuilt binaries for Linux, macOS and Windows (x64, arm64).
-- `@tbela99/rust-css-parser-napi-musl` (npm): Node.js on Linux with musl (Alpine Linux), x64 and arm64.
+- `@tbela99/rust-css-parser-napi` (npm, JSR): Node.js, native addon. Prebuilt binaries for Linux (glibc and musl, e.g. Alpine Linux), macOS and Windows (x64, arm64).
 - `@tbela99/rust-css-parser-wasm` (npm, JSR): Node.js, Deno, Bun and the browser (import `@tbela99/rust-css-parser-wasm/web` in the browser).
 - `rust-css-parser` (crates.io): the Rust library.
 

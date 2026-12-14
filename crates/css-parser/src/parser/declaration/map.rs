@@ -235,7 +235,8 @@ impl<'a> ModelContext<'a> {
     /// the keyword of an identifier, lowercase. None if the token is not an identifier
     pub fn keyword(&self, token: Option<u32>) -> Option<String> {
         let token = token?;
-        if self.arena.data_types.get(token) != EnumToken::IdenTokenType {
+        // `none` is a constant that matches `<image>`: `background: none`
+        if self.arena.data_types.get(token) != EnumToken::IdenTokenType && !crate::syntax::constants::is_image_constant(self.arena, token) {
             return None;
         }
         Some(self.arena.with_string(self.arena.string_value.get(token), |s| lowercase(s).into_owned()))
@@ -318,11 +319,12 @@ impl<'a> ModelContext<'a> {
     }
 }
 
-/// true if a declaration contains var(), env(), if() or attr(): its value is computed when it is used
+/// true if a declaration contains var(), env(), if() or attr(), or `light-dark()` of generic arguments (see
+/// `is_generic_light_dark()`): its value is computed when it is used
 fn is_computed_later(arena: &AstArena, declaration: u32) -> bool {
     arena.token_iter(declaration).any(|token| {
         let typ = arena.data_types.get(token);
-        crate::syntax::constants::is_wild_card_type(typ) || typ == EnumToken::ImportantTokenType
+        crate::syntax::constants::is_wild_card_type(typ) || typ == EnumToken::ImportantTokenType || crate::syntax::constants::is_generic_light_dark(arena, token)
     })
 }
 

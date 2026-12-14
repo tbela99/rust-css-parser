@@ -229,6 +229,7 @@ pub mod EnumToken {
     pub const AttrFunctionTokenDefType: u8 = 142;
     pub const AttrFunctionTokenType: u8 = 143;
     pub const LineNamesTokenType: u8 = 144;
+    pub const ImageTokenType: u8 = 145;
     pub const Time: u8 = 26;
     pub const Iden: u8 = 8;
     pub const EOF: u8 = 49;
@@ -253,6 +254,7 @@ pub mod EnumToken {
     pub const DashedIden: u8 = 9;
     pub const GridTemplateFunc: u8 = 73;
     pub const ImageFunc: u8 = 20;
+    pub const Image: u8 = 145;
     pub const CommentNodeType: u8 = 1;
     pub const CDOCOMMNodeType: u8 = 2;
     pub const TimingFunction: u8 = 18;
@@ -401,6 +403,7 @@ pub mod EnumToken {
             9 => Some("DashedIden"),
             73 => Some("GridTemplateFunc"),
             20 => Some("ImageFunc"),
+            145 => Some("Image"),
             1 => Some("CommentNodeType"),
             2 => Some("CDOCOMMNodeType"),
             18 => Some("TimingFunction"),
@@ -556,6 +559,7 @@ pub mod EnumToken {
             "AttrFunctionTokenDefType" => Some(142),
             "AttrFunctionTokenType" => Some(143),
             "LineNamesTokenType" => Some(144),
+            "ImageTokenType" => Some(145),
             "Time" => Some(26),
             "Iden" => Some(8),
             "EOF" => Some(49),
@@ -580,6 +584,7 @@ pub mod EnumToken {
             "DashedIden" => Some(9),
             "GridTemplateFunc" => Some(73),
             "ImageFunc" => Some(20),
+            "Image" => Some(145),
             "CommentNodeType" => Some(1),
             "CDOCOMMNodeType" => Some(2),
             "TimingFunction" => Some(18),

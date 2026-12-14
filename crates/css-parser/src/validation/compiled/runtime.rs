@@ -201,7 +201,9 @@ impl<'a> Matcher<'a> {
     /// the lowercase value of an ident token at a position, compared with a keyword
     fn ident_is(&self, p: i32, f: impl FnOnce(&str) -> bool) -> bool {
         let token = self.toks[p as usize];
-        self.arena.data_types.get(token) == EnumToken::IdenTokenType && self.arena.with_string(self.arena.string_value.get(token), |v| f(&lowercase(v)))
+        // `none` is a constant that matches `<image>`: it is the keyword `none` too (`<image> | none`)
+        (self.arena.data_types.get(token) == EnumToken::IdenTokenType || crate::syntax::constants::is_image_constant(self.arena, token))
+            && self.arena.with_string(self.arena.string_value.get(token), |v| f(&lowercase(v)))
     }
 
     /// the lowercase name of a function token

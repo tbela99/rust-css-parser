@@ -1,3 +1,8 @@
+[![playground](https://img.shields.io/badge/playground-try%20it%20now-%230a7398
+)](https://tbela99.github.io/css-parser/playground/)  [![npm](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftbela99%2Frust-css-parser%2Fmaster%2Fpackage.json&query=version&logo=npm&label=npm&link=https%3A%2F%2Fwww.npmjs.com%2Fpackage%2F%40tbela99%2Fcss-parser)](https://www.npmjs.com/package/@tbela99/rust-css-parser-napi) [![npm](https://img.shields.io/jsr/v/%40tbela99/css-parser?link=https%3A%2F%2Fjsr.io%2F%40tbela99%2Frust-css-parser-napi
+)](https://jsr.io/@tbela99/rust-css-parser-napi) [![cov](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Ftbela99.github.io%2Fcss-parser%2Fcoverage%2Fcoverage-summary.json&query=total.branches.pct&suffix=%25&label=coverage)](https://github.com/tbela99/rust-css-parser-napi/actions) [![Doc](https://tbela99.github.io/css-parser/docs/coverage.svg)](https://tbela99.github.io/css-parser/docs) [![NPM Downloads](https://img.shields.io/npm/dm/%40tbela99%2Frust-css-parser-napi)](https://www.npmjs.com/package/@tbela99/rust-css-parser-napi) [![bundle size](https://img.shields.io/bundlejs/size/%40tbela99/rust-css-parser-napi
+)](https://www.npmjs.com/package/@tbela99/rust-css-parser-napi)
+
 # @tbela99/rust-css-parser-napi
 
 A fast CSS parser, validator, minifier and formatter for Node.js.
@@ -12,11 +17,9 @@ npm install @tbela99/rust-css-parser-napi
 
 Prebuilt binaries are available for these platforms, so you don't need to install Rust:
 
-- Linux: x64, arm64
+- Linux (glibc, and musl: Alpine Linux): x64, arm64
 - macOS: x64 (Intel), arm64 (Apple Silicon)
 - Windows: x64, arm64
-
-On Alpine Linux, use [@tbela99/rust-css-parser-napi-musl](https://www.npmjs.com/package/@tbela99/rust-css-parser-napi-musl).
 
 ## Usage
 

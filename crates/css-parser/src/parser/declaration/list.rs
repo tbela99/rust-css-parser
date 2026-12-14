@@ -102,7 +102,8 @@ fn has_wild_card_function(arena: &AstArena, declaration: u32) -> bool {
     arena
         .tokens(declaration)
         .iter()
-        .any(|&t| crate::syntax::constants::is_wild_card_type(arena.data_types.get(t)))
+        // `light-dark()` of generic arguments is matched like var(): `light-dark(var(--a), var(--b))`
+        .any(|&t| crate::syntax::constants::is_wild_card_type(arena.data_types.get(t)) || crate::syntax::constants::is_generic_light_dark(arena, t))
 }
 
 /// CSS-wide keywords
@@ -667,7 +668,11 @@ impl<'o> PropertyList<'o> {
                 if typ == EnumToken::WhitespaceTokenType || typ == EnumToken::ImportantTokenType {
                     continue;
                 }
-                if none != 0 || typ != EnumToken::IdenTokenType || !arena.string_equals_ignore_case(arena.string_value.get(token), "none") {
+                // `none` is an identifier, or a constant that matches `<image>`: `background: none`
+                if none != 0
+                    || (typ != EnumToken::IdenTokenType && !crate::syntax::constants::is_image_constant(arena, token))
+                    || !arena.string_equals_ignore_case(arena.string_value.get(token), "none")
+                {
                     none = 0;
                     break;
                 }

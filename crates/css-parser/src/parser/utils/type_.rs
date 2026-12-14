@@ -52,7 +52,8 @@ pub fn match_type(arena: &AstArena, val: u32, properties: &serde_json::Value) ->
         typ = EnumToken::ImageFunctionTokenType;
     }
     let types = config_types(properties);
-    let keyword = typ == EnumToken::IdenTokenType
+    // `none`, a constant that matches `<image>`, is the keyword `none` of the property: `background-image: none`
+    let keyword = (typ == EnumToken::IdenTokenType || typ == EnumToken::ImageTokenType)
         && properties["keywords"]
             .as_array()
             .is_some_and(|k| arena.with_string(arena.string_value.get(val), |v| k.iter().any(|x| x.as_str() == Some(v))));

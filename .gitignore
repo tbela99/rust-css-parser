@@ -16,10 +16,7 @@
 /extensions/*/LICENSE.md
 # the N-API addons: built by build-bindings.sh, the prebuilt addons are attached to the GitHub release by the CI
 *.node
-# the install script of css-parser-napi, copied by build-bindings.sh
-/extensions/css-parser-napi-musl/install.js
-# the rust sources of the N-API packages, staged by build-bindings.sh
+# the rust sources of the N-API package, staged by build-bindings.sh
 /extensions/css-parser-napi/rust/
-/extensions/css-parser-napi-musl/rust/
 /docs
 /.web-check.mjs

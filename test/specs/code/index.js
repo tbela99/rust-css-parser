@@ -60,3 +60,4 @@ export * as arenaApi from './arena-api.js';
 export * as colorConvert from './color-convert.js';
 export * as options from './options.js';
 export * as renderValues from './render-values.js';
+export * as resolve from './resolve.js';

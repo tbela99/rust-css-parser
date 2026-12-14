@@ -279,6 +279,12 @@ pub const WILD_CARD_FUNCS: [&str; 3] = ["var", "env", "if"];
 /// `attrFuncs`: the functions of the token type `EnumToken::AttrFunctionTokenType`
 pub const ATTR_FUNCS: [&str; 1] = ["attr"];
 
+/// a constant that matches `<image>` (`EnumToken::ImageTokenType`): `none` in `light-dark(none, url(a.png))`,
+/// `background-image: none`
+pub fn is_image_constant(arena: &crate::ast::arena::AstArena, token: u32) -> bool {
+    arena.data_types.get(token) == EnumToken::ImageTokenType
+}
+
 /// `isWildCardType`: true if the token type is a wildcard function, substituted by any value: `var()`, `env()`, `if()`
 /// and `attr()`
 #[inline]
@@ -298,6 +304,32 @@ pub fn is_wild_card_type(typ: u8) -> bool {
 pub fn is_substitution_type(typ: u8) -> bool {
     is_wild_card_type(typ) || typ == EnumToken::CustomFunctionTokenType || typ == EnumToken::CustomFunctionTokenDefType
 }
+/// true if `light-dark()` has generic arguments only (`var()`, `env()`, `if()`, `attr()`, `--fn()`, or `light-dark()`
+/// of generic arguments): `light-dark(var(--a), var(--b))`. its type is not known until the arguments are substituted,
+/// it is a color or an image: it is matched like `var()`. `background: light-dark(var(--a), var(--b)) none` and
+/// `background: light-dark(var(--a), var(--b)) red` are kept as they are written
+pub fn is_generic_light_dark(arena: &crate::ast::arena::AstArena, token: u32) -> bool {
+    let typ = arena.data_types.get(token);
+    if !((typ == EnumToken::ColorTokenType && arena.color_type.get(token) == crate::ast::types::ColorType::LIGHT_DARK)
+        || (typ == EnumToken::ImageFunctionTokenType && arena.string_equals_ignore_case(arena.string_value.get(token), "light-dark")))
+    {
+        return false;
+    }
+    let mut count = 0;
+    let mut curr = arena.first_token.get(token);
+    while curr != 0 {
+        let typ = arena.data_types.get(curr);
+        if !matches!(typ, EnumToken::CommaTokenType | EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType) {
+            if !is_substitution_type(typ) && !is_generic_light_dark(arena, curr) {
+                return false;
+            }
+            count += 1;
+        }
+        curr = arena.next_sibling.get(curr);
+    }
+    count == 2
+}
+
 pub const MATH_FUNCS: [&str; 26] = ["minmax", "repeat", "fit-content", "calc", "clamp", "min", "max", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "tan", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign", "anchor"];
 pub const MEDIA_TYPES: [&str; 11] = ["all", "print", "screen", "aural", "braille", "embossed", "handheld", "projection", "tty", "tv", "speech"];
 pub const URL_FUNC: [&str; 1] = ["url"];

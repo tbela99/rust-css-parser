@@ -61,6 +61,11 @@ jobs:
         run: npm run build
       - name: Rust tests
         run: rustup run stable cargo test --release --workspace
+      # the crate is packaged like crates.io receives it, then built from the package: a file the library embeds
+      # (include_str!) but the `include` list of crates/css-parser/Cargo.toml leaves out fails here, not in publish.yml
+      - name: Package the crate
+        if: matrix.node-version == '26.x'
+        run: rustup run stable cargo package -p rust-css-parser --allow-dirty
       - name: Install playwright dependencies
         run: npx playwright install --with-deps
       - name: Specs (css-parser-napi in node)

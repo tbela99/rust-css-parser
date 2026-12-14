@@ -23,7 +23,7 @@ export function run(
         const url = new URL(dirname(import.meta.url) + "/../../files/css/nested.css"); // const file = `@import '${dir}/files/css/line-awesome.css`;
 
         const options = {
-            features: Features.DEFAULT | Features.EXPAND_NESTING_RULES | Features.IF_SYNTAX,
+            features: Features.DEFAULT | Features.EXPAND_NESTING_RULES | Features.EXPAND_IF_SYNTAX,
             input: `
 @import '${url.pathname.replace(root.pathname, "")}';
 h1 {

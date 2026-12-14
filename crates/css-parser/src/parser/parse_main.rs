@@ -307,7 +307,7 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
             a.set_span(context, a.get_source_id(context), a.get_span_start(context), a.get_span_end(item));
             let previous_node = stack.pop();
             context = stack.last().copied().unwrap_or(ast);
-            if options.has_feature(Features::REMOVE_EMPTY) {
+            if options.has_feature(Features::REMOVE_EMPTY_RULES) {
                 if let Some(previous) = previous_node {
                     if a.first_child.get(previous) == 0 && !is_definition_block(a, previous) && a.last_child.get(context) == previous {
                         a.detach(previous);

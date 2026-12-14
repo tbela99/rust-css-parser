@@ -219,6 +219,47 @@ result:
 }
 ```
 
+The channel keywords of a relative color (`r`, `g`, `b`, `h`, `s`, `l`, `c`, `x`, `alpha`, ...) are numbers: `h` is the
+hue of the origin color in degrees, without its unit, whatever the unit of the origin. A math function that mixes a
+channel keyword with an angle or a percentage is not valid: the color is an invalid color, kept as it is written, and
+the error (`incompatible types in math function`) points to the token that is not valid. The colors it contains are not
+converted.
+
+```ts
+import {transform, Features} from '@tbela99/css-parser';
+
+const css = `
+html { --base: oklch(52.6% .115 44.6deg); }
+.a { color: oklch(from var(--base) l c calc(h + 90)); }
+.b { color: lch(from red l c min(h, 10deg)); }
+`;
+
+const result = await transform(css, {
+    beautify: true,
+    features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES
+});
+
+console.debug(result.code);
+console.debug(result.errors.map(error => error.message));
+```
+
+result:
+
+```css
+.a {
+ color: #4d792f
+}
+.b {
+ color: lch(from red l c min(h,10deg))
+}
+```
+
+```ts
+[ 'incompatible types in math function in lch()' ]
+```
+
+`lch(from red l c min(h, 10))` is valid.
+
 ## Syntax lowering
 
 ### HDR colors

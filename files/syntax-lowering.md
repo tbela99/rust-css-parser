@@ -16,7 +16,7 @@ computed, the other features are opt-in.
 | Flag                               | Feature                                      | Default | Deprecated option       |
 |------------------------------------|----------------------------------------------|---------|-------------------------|
 | `Features.EXPAND_NESTING_RULES`    | expand the nested rules                      |         | `expandNestingRules`    |
-| `Features.IF_SYNTAX`               | convert the `if()` function                  |         | `expandIfSyntax`        |
+| `Features.EXPAND_IF_SYNTAX`        | convert the `if()` function (deprecated alias `Features.IF_SYNTAX`) |         | `expandIfSyntax`        |
 | `Features.MIXINS`                  | evaluate the [mixins](./mixins.md) and the [custom functions](./custom-functions.md) |         | `evaluateMixins`        |
 | `Features.REMOVE_PREFIXES`                | remove the vendor prefixes                   |         | `removePrefix`          |
 | `Features.HDR_COLORS`              | convert the [HDR colors](./colors.md)        |         |                         |
@@ -101,7 +101,7 @@ button {
 `;
 
 const result = await transform(css, {
-    features: Features.DEFAULT | Features.IF_SYNTAX,
+    features: Features.DEFAULT | Features.EXPAND_IF_SYNTAX,
     beautify: true
 }); 
 

@@ -1,0 +1,54 @@
+# rust-css-parser
+
+> A fast, fault-tolerant CSS parser, validator, minifier and renderer written in Rust. It is the Rust port of [@tbela99/css-parser](https://github.com/tbela99/css-parser) and has the same JavaScript API. It ships as a native N-API addon for Node.js, a WebAssembly module for Node.js, Deno, Bun and the browser, and a Rust crate.
+
+Packages:
+
+- `@tbela99/rust-css-parser-napi` (npm, JSR): Node.js, native addon. Prebuilt binaries for Linux, macOS and Windows (x64, arm64).
+- `@tbela99/rust-css-parser-napi-musl` (npm): Node.js on Linux with musl (Alpine Linux), x64 and arm64.
+- `@tbela99/rust-css-parser-wasm` (npm, JSR): Node.js, Deno, Bun and the browser (import `@tbela99/rust-css-parser-wasm/web` in the browser).
+- `rust-css-parser` (crates.io): the Rust library.
+
+No Rust toolchain is needed to use the npm or JSR packages.
+
+```js
+import { transform } from "@tbela99/rust-css-parser-napi"; // or "@tbela99/rust-css-parser-wasm"
+
+const result = await transform(".a { color: rgb(255 0 0); width: calc(1px + 2px) }", { beautify: true });
+
+console.log(result.code);
+```
+
+The main functions are `parse()`, `transform()`, `render()`, `parseSync()` and `transformSync()`. Options and results are the same as in @tbela99/css-parser 2.x.
+
+## Docs
+
+- [Getting started](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/getting-started.md): install from npm, JSR, crates.io or the sources, and use it from Node.js, Bun, Deno or the browser
+- [Usage](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/usage.md): `parse()`, `transform()`, `parseSync()`, `transformSync()` and `render()`, their inputs, options and results
+- [Validation](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/validation.md): validate CSS against the W3C definitions, validation errors and node validation state
+- [Minification](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/minification.md): values, colors, math functions, shorthands, transforms, CSS variables, rule merging, selectors and nesting
+- [Colors](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/colors.md): supported color spaces, parsing, conversion, minification, HDR colors and color utilities
+- [CSS Modules](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/css-module.md): scoped class names, composes, @value, scopes and naming patterns
+- [Custom Transform](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/transform.md): transform the AST with visitors
+- [Plugins API](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/plugins.md): write reusable plugins with the visitor API
+- [Syntax Lowering](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/syntax-lowering.md): convert modern CSS (nesting, if(), mixins, custom functions, HDR colors) for older browsers
+- [Prefix Removal](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/prefix-removal.md): remove vendor prefixes from properties, values, selectors and at-rules
+- [Sourcemap](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/sourcemap.md): generate and read source maps
+- [AST Manipulation](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/ast.md): node types, reading, writing and creating nodes, tree operations and object views
+- [Utility Functions](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/utilities.md): clone and replace nodes, parse values, declarations and rules, convert and compare colors
+- [Migration](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/migration.md): migrate to version 2.0
+
+## API reference
+
+- [JavaScript API reference](https://tbela99.github.io/css-parser/docs/modules/node.html): the shared JavaScript API of @tbela99/css-parser
+- [Rust API](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/rust.md): use the crate from Rust
+- [Rust API reference](https://docs.rs/rust-css-parser): the crate documentation on docs.rs
+
+## Optional
+
+- [Architecture](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/architecture.md): the parse, transform and render steps and the Rust modules behind them
+- [Arena Memory](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/arena.md): the arena memory layout, string interning, growth, compaction and disposal
+- [Bindings](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/bindings.md): how the N-API and WebAssembly bindings work, and how to build and test them
+- [Changelog](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/CHANGELOG.md)
+- [Deprecations](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/DEPRECATIONS.md)
+- [Source code](https://github.com/tbela99/rust-css-parser)

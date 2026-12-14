@@ -867,7 +867,10 @@ pub mod MergeRulesEnum {
 pub mod Features {
     pub const NONE: u32 = 0;
     pub const EXPAND_NESTING_RULES: u32 = 1;
+    /// alias of [`EXPAND_IF_SYNTAX`]
+    #[deprecated(note = "use `EXPAND_IF_SYNTAX`")]
     pub const IF_SYNTAX: u32 = 2;
+    pub const EXPAND_IF_SYNTAX: u32 = 2;
     pub const MIXINS: u32 = 4;
     pub const REMOVE_PREFIXES: u32 = 8;
     pub const HDR_COLORS: u32 = 16;
@@ -877,19 +880,22 @@ pub mod Features {
     pub const INLINE_CSS_VARIABLES: u32 = 256;
     pub const OPTIMIZE_SELECTORS: u32 = 512;
     pub const MINIFY_AST: u32 = 1024;
+    /// alias of [`REMOVE_EMPTY_RULES`]
+    #[deprecated(note = "use `REMOVE_EMPTY_RULES`")]
     pub const REMOVE_EMPTY: u32 = 2048;
+    pub const REMOVE_EMPTY_RULES: u32 = 2048;
     pub const REMOVE_CHARSET: u32 = 4096;
     pub const REMOVE_DUPLICATE_DECLARATIONS: u32 = 8192;
     pub const KEEP_MIXINS: u32 = 16384;
     pub const DEFAULT: u32 = 16096;
     pub const ALL: u32 = 16383;
 
-    /// member name of a value (first declared member), like `Features[value]` in TypeScript
+    /// member name of a value (last declared member: `EXPAND_IF_SYNTAX` and `REMOVE_EMPTY_RULES`, not their aliases `IF_SYNTAX` and `REMOVE_EMPTY`), like `Features[value]` in TypeScript
     pub fn name(value: u32) -> Option<&'static str> {
         match value {
             0 => Some("NONE"),
             1 => Some("EXPAND_NESTING_RULES"),
-            2 => Some("IF_SYNTAX"),
+            2 => Some("EXPAND_IF_SYNTAX"),
             4 => Some("MIXINS"),
             8 => Some("REMOVE_PREFIXES"),
             16 => Some("HDR_COLORS"),
@@ -899,7 +905,7 @@ pub mod Features {
             256 => Some("INLINE_CSS_VARIABLES"),
             512 => Some("OPTIMIZE_SELECTORS"),
             1024 => Some("MINIFY_AST"),
-            2048 => Some("REMOVE_EMPTY"),
+            2048 => Some("REMOVE_EMPTY_RULES"),
             4096 => Some("REMOVE_CHARSET"),
             8192 => Some("REMOVE_DUPLICATE_DECLARATIONS"),
             16384 => Some("KEEP_MIXINS"),
@@ -914,7 +920,7 @@ pub mod Features {
         match name {
             "NONE" => Some(0),
             "EXPAND_NESTING_RULES" => Some(1),
-            "IF_SYNTAX" => Some(2),
+            "EXPAND_IF_SYNTAX" | "IF_SYNTAX" => Some(2),
             "MIXINS" => Some(4),
             "REMOVE_PREFIXES" => Some(8),
             "HDR_COLORS" => Some(16),
@@ -924,7 +930,7 @@ pub mod Features {
             "INLINE_CSS_VARIABLES" => Some(256),
             "OPTIMIZE_SELECTORS" => Some(512),
             "MINIFY_AST" => Some(1024),
-            "REMOVE_EMPTY" => Some(2048),
+            "REMOVE_EMPTY_RULES" | "REMOVE_EMPTY" => Some(2048),
             "REMOVE_CHARSET" => Some(4096),
             "REMOVE_DUPLICATE_DECLARATIONS" => Some(8192),
             "KEEP_MIXINS" => Some(16384),

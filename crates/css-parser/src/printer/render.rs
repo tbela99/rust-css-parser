@@ -194,7 +194,7 @@ pub fn resolve_render_options(options: &RenderOptions, warnings: Option<&mut Vec
     o.indent.get_or_insert_with(|| if beautify { " ".into() } else { String::new() });
     o.new_line.get_or_insert_with(|| if beautify { "\n".into() } else { String::new() });
     // the empty nodes are removed when the output is minified, unless the features are set
-    o.features.get_or_insert(if minify { Features::DEFAULT } else { Features::DEFAULT & !Features::REMOVE_EMPTY });
+    o.features.get_or_insert(if minify { Features::DEFAULT } else { Features::DEFAULT & !Features::REMOVE_EMPTY_RULES });
     o.remove_comments.get_or_insert(minify);
     if minify && o.minify.is_none() {
         o.minify = Some(true);
@@ -797,7 +797,7 @@ fn render_ast_node(
             if semicolon {
                 source_location.end = source_location.end.saturating_sub(1);
             }
-            if options.has_feature(Features::REMOVE_EMPTY)
+            if options.has_feature(Features::REMOVE_EMPTY_RULES)
                 && writer.length() == body
                 && !(typ == EnumToken::AtRuleNodeType
                     && (arena.string_equals(name_id, "apply") || arena.string_equals(name_id, "mixin") || arena.string_equals(name_id, "function")))
@@ -1098,7 +1098,7 @@ fn node_size(arena: &AstArena, data: u32, options: &RenderOptions, reducer: &Red
                 }
                 node = next;
             }
-            if options.has_feature(Features::REMOVE_EMPTY)
+            if options.has_feature(Features::REMOVE_EMPTY_RULES)
                 && body == 0
                 && !(typ == EnumToken::AtRuleNodeType
                     && (arena.string_equals(name_id, "apply") || arena.string_equals(name_id, "mixin") || arena.string_equals(name_id, "function")))

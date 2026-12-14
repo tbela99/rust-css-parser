@@ -551,7 +551,7 @@ button {
 }`;
 
 const result = await transform(css, {
-    features: Features.DEFAULT | Features.IF_SYNTAX,
+    features: Features.DEFAULT | Features.EXPAND_IF_SYNTAX,
     beautify: true
 });
 

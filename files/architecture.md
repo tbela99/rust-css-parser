@@ -49,7 +49,7 @@ With `resolveImport`, the stylesheets of the `@import` rules are loaded and incl
 
 Once the tree is built, these steps run in this order. Most of them are enabled by a flag of the `features` option.
 When `features` is not set, it is `Features.DEFAULT`:
-`COMPUTE_CALC_EXPRESSION | COMPUTE_SHORTHAND | COMPUTE_TRANSFORM | OPTIMIZE_SELECTORS | MINIFY_AST | REMOVE_EMPTY |
+`COMPUTE_CALC_EXPRESSION | COMPUTE_SHORTHAND | COMPUTE_TRANSFORM | OPTIMIZE_SELECTORS | MINIFY_AST | REMOVE_EMPTY_RULES |
 REMOVE_CHARSET | REMOVE_DUPLICATE_DECLARATIONS`.
 
 1. **Mixins** (`Features.MIXINS`): `@apply` and the custom functions are replaced by their result (see
@@ -64,7 +64,7 @@ REMOVE_CHARSET | REMOVE_DUPLICATE_DECLARATIONS`.
    six others on each node, in this order:
     - **Prefix removal** (`Features.REMOVE_PREFIXES`): the vendor prefixes are removed (see
       [Prefix Removal](./prefix-removal.md))
-    - **`if()`** (`Features.IF_SYNTAX`): the `if()` functions are replaced by the value they select
+    - **`if()`** (`Features.EXPAND_IF_SYNTAX`): the `if()` functions are replaced by the value they select
     - **CSS variables** (`Features.INLINE_CSS_VARIABLES`): the variables are replaced by their value
     - **`calc()`** (`Features.COMPUTE_CALC_EXPRESSION`, on by default): the math functions are computed
     - **Transforms** (`Features.COMPUTE_TRANSFORM`, on by default): the transform functions are made shorter

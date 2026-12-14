@@ -106,7 +106,7 @@ pub struct ParserOptions {
     pub evaluate_mixins: Option<bool>,
     /// deprecated: `Features::KEEP_MIXINS`, see `resolve_features()`
     pub keep_mixins: Option<bool>,
-    /// deprecated: `Features::REMOVE_EMPTY`, see `resolve_features()`
+    /// deprecated: `Features::REMOVE_EMPTY_RULES`, see `resolve_features()`
     pub remove_empty: Option<bool>,
     pub remove_prefix: Option<bool>,
     /// deprecated: `Features::OPTIMIZE_SELECTORS`, see `resolve_features()`

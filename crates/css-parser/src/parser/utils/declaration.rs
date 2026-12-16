@@ -1,5 +1,6 @@
 //! Port of `src/parser/utils/declaration.ts`.
 
+use super::at_rule_generic::separate_operators;
 use crate::ast::arena::{AstArena, StrOrId, TokenField, TokenValue};
 use crate::ast::math::expression::build_expression;
 use crate::ast::strings::StringFlag;
@@ -566,7 +567,7 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
     // an Internet Explorer 10 flexbox property is renamed when its value does not contain a vendor prefixed value:
     // `-ms-flex-pack: justify` is `justify-content: space-between`. it precedes the standard property, it is dropped as
     // a duplicate. with the validation, the renamed value matches the syntax of the standard property
-    let prefixed = renamed_prefixed_properties(&lowercase(&nam))
+    let prefixed = if nam.starts_with('-') { renamed_prefixed_properties(&lowercase(&nam)) } else { None }
         .filter(|_| !tokens.iter().any(|&token| is_vendor_prefixed(arena, token)));
     if let (Some((standard, values)), Some(&first)) = (prefixed, tokens.first()) {
         let value = arena.string_value.get(first);
@@ -1109,6 +1110,7 @@ fn build_if_function(arena: &AstArena, func: u32) {
         let condition = arena.create_token(EnumToken::IfConditionTokenType, TokenValue::None, None);
         let mut left: Vec<u32> = curr[..index.min(curr.len())].to_vec();
         trim_array(arena, &mut left);
+        separate_operators(arena, &mut left);
         arena.set_token_list(arena.field_list(condition, TokenField::L), &left);
         let right_end = if found_else && !acc.is_empty() && curr.last().is_some_and(|&x| t(x) == EnumToken::SemiColonTokenType) {
             curr.len() - 1

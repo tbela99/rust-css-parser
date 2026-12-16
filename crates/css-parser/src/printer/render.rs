@@ -276,16 +276,21 @@ pub fn is_fused(value: &str, offset: usize) -> bool {
     // a letter, a digit, `-`, `_` or a non ascii character
     let is_name = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') || byte >= 0x80;
     let (a, b) = (bytes[offset - 1], bytes[offset]);
-    is_name(a) && (is_name(b) || b == b'\\' || (a.is_ascii_digit() && b == b'.'))
+    // `a/**/(b)` is not the function `a(b)`
+    is_name(a) && (is_name(b) || matches!(b, b'\\' | b'(') || (a.is_ascii_digit() && b == b'.'))
 }
 
 /// `appendToken()`: append a rendered token to a value. a token that is not preceded by a whitespace may be merged with
 /// the token that precedes it, when a function is rendered as a name or a number, or when a comment is removed: they
 /// are separated by a whitespace. `rgb(255 0 0)solid` is `red solid`
 fn append_token(arena: &AstArena, value: &mut String, token: u32, append: impl FnOnce(&mut String)) {
+    append_token_after(arena, value, arena.previous_sibling.get(token), append);
+}
+
+/// `separateToken()`: see [`append_token`]. `previous` is the token that precedes the appended token, or 0
+fn append_token_after(arena: &AstArena, value: &mut String, previous: u32, append: impl FnOnce(&mut String)) {
     let offset = value.len();
     append(value);
-    let previous = arena.previous_sibling.get(token);
     // most of the tokens are preceded by a whitespace or a comma: the characters are not read
     if previous != 0
         && !matches!(arena.data_types.get(previous), EnumToken::WhitespaceTokenType | EnumToken::CommaTokenType)
@@ -1226,19 +1231,15 @@ pub fn render_declaration_value(arena: &AstArena, node: u32, minify_values: bool
     // the pending token is a function followed by a whitespace: the whitespace is dropped when the function is rendered
     // with its parentheses. `rgb(255 0 0) solid` is `red solid`, `url(a.png) no-repeat` is `url(a.png)no-repeat`
     let mut after_function = false;
-    // the value of a custom property is kept as it is written
-    let custom = arena.with_string(arena.name.get(node), |name| name.starts_with("--"));
-    // a ratio whose denominator is 1 is a number: `aspect-ratio: 3/1` is `aspect-ratio: 3`
-    let ratio = arena.with_string(arena.name.get(node), |name| name.eq_ignore_ascii_case("aspect-ratio"));
+    // - custom: the value of a custom property is kept as it is written
+    // - ratio: a ratio whose denominator is 1 is a number: `aspect-ratio: 3/1` is `aspect-ratio: 3`
+    let (custom, ratio, font_family) = arena.with_string(arena.name.get(node), |name| {
+        (name.starts_with("--"), name.eq_ignore_ascii_case("aspect-ratio"), name.eq_ignore_ascii_case("font-family"))
+    });
     // the denominator that is skipped, see ratio
     let mut skip_until = 0u32;
     // the font family names that are rendered without quotes: `font-family: "Segoe UI"`
-    let unquoted: Option<HashMap<u32, String>> =
-        if arena.with_string(arena.name.get(node), |name| name.eq_ignore_ascii_case("font-family")) {
-            unquoted_font_families(arena, node)
-        } else {
-            None
-        };
+    let unquoted: Option<HashMap<u32, String>> = if font_family { unquoted_font_families(arena, node) } else { None };
     let reduce = |rendered: &mut String, curr: u32| match unquoted.as_ref().and_then(|families| families.get(&curr)) {
         Some(family) => append_token(arena, rendered, curr, |rendered| rendered.push_str(family)),
         None => append_token(arena, rendered, curr, |rendered| reducer.reduce(arena, rendered, curr)),
@@ -1439,9 +1440,11 @@ fn render_list(arena: &AstArena, first: u32, options: &RenderOptions, cache: Opt
     let mut result = String::new();
     let mut token = first;
     while token != 0 {
-        if !render_simple_into(arena, token, &mut result) {
-            result.push_str(&render_value_with(arena, token, options, cache, reducer));
-        }
+        append_token(arena, &mut result, token, |result| {
+            if !render_simple_into(arena, token, result) {
+                result.push_str(&render_value_with(arena, token, options, cache, reducer));
+            }
+        });
         token = arena.next_sibling.get(token);
     }
     result
@@ -1509,8 +1512,10 @@ fn render_tokens(arena: &AstArena, tokens: &[u32], options: &RenderOptions, cach
         }
     };
     let mut result = String::new();
+    let mut previous = 0;
     for &token in tokens {
-        reducer.reduce(arena, &mut result, token);
+        append_token_after(arena, &mut result, previous, |result| reducer.reduce(arena, result, token));
+        previous = token;
     }
     result
 }
@@ -2257,7 +2262,7 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
                             replaceable = false;
                         }
                     }
-                    result.push_str(&value);
+                    append_token(arena, &mut result, curr, |result| result.push_str(&value));
                 }
                 // the arguments of light-dark() resolve to the same value: light-dark() is its first argument.
                 // `light-dark(red, #f00)` is `red`, `light-dark(url(a.png), url('a.png'))` is `url(a.png)`,
@@ -2321,8 +2326,11 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
                     }
                 };
                 let mut result = String::new();
+                // the tokens may not be siblings: the arguments of a gradient are moved when they are minified
+                let mut previous = 0;
                 for &tk in &slice {
-                    reducer_ref.reduce(arena, &mut result, tk);
+                    append_token_after(arena, &mut result, previous, |result| reducer_ref.reduce(arena, result, tk));
+                    previous = tk;
                 }
                 return format!("{}({})", s(arena.string_value.get(token)), result);
             }

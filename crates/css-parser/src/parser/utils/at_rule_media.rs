@@ -6,6 +6,7 @@ use crate::ast::math::expression::{build_expression, evaluate};
 use crate::ast::math::math::gcd;
 use crate::ast::types::EnumToken;
 use crate::options::ParserOptions;
+use super::at_rule_generic::match_operator_function;
 use crate::parser::utils::text::equals_ignore_case;
 use crate::syntax::constants::{is_function_def_type, mFGT, mFLT, tokens_func_def_map, MEDIA_TYPES};
 use crate::types::ErrorDescription;
@@ -110,6 +111,10 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
         // the calc() expression that is closed is malformed, see below
         let mut calc_malformed = false;
         let mut tokens: Vec<u32> = Vec::new();
+        if let Some(error) = match_operator_function(arena, &stream, options) {
+            success = false;
+            errors.push(error);
+        }
         let mut i = 0usize;
         while i < stream.len() && is_ws(arena, stream[i]) {
             tokens.push(stream[i]);

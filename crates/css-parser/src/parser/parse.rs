@@ -6,6 +6,7 @@
 use crate::utils::time::Millis;
 use crate::ast::arena::{AstArena, StrOrId, TokenField, TokenValue};
 use crate::parser::utils::text::lowercase;
+use crate::ast::strings::StringFlag;
 use crate::ast::types::{EnumAstNodeStatus, EnumToken};
 use crate::options::{ConvertColor, ParserOptions};
 use crate::parser::input::CssInput;
@@ -13,7 +14,7 @@ use crate::parser::source::SourceFile;
 use crate::parser::tokenize::{create_parse_info, TokenValueField, Tokenizer};
 use crate::parser::utils::at_rule::{match_at_rule_syntax, parse_at_rule_font_feature_values};
 use crate::parser::utils::at_rule_container::parse_at_rule_container_query_list;
-use crate::parser::utils::at_rule_generic::match_generic_syntax;
+use crate::parser::utils::at_rule_generic::{match_generic_syntax, match_operator_function, separate_operators};
 use crate::parser::utils::at_rule_import::match_at_rule_import_syntax;
 use crate::parser::utils::at_rule_media::parse_mediaquery_list;
 use crate::parser::utils::at_rule_support::parse_at_rule_support_syntax;
@@ -389,12 +390,12 @@ pub fn parse_node(
 struct FastDeclarations {
     arena: usize,
     rule: u32,
-    /// the declarations, by lowercase name id
-    declarations: std::collections::HashMap<u32, u32>,
-    /// the `-ms-` aliases that are not renamed, by name of the standard property
-    ms_aliases: std::collections::HashMap<&'static str, Vec<u32>>,
+    /// the declarations: the lowercase name id and the declaration. a rule has few properties, the list is scanned
+    declarations: Vec<(u32, u32)>,
+    /// the `-ms-` aliases that are not renamed: the name of the standard property and the declaration
+    ms_aliases: Vec<(&'static str, u32)>,
     /// the standard properties that have `-ms-` aliases
-    ms_standards: std::collections::HashSet<&'static str>,
+    ms_standards: Vec<&'static str>,
 }
 
 impl FastDeclarations {
@@ -412,6 +413,14 @@ thread_local! {
 /// the standard properties of the `-ms-` aliases: `align-items`, `justify-content`...
 fn renamed_standard_name(name: &str) -> Option<&'static str> {
     ["align-items", "align-self", "align-content", "justify-content"].into_iter().find(|n| *n == name)
+}
+
+/// true if a declaration is not a plain property for `drop_fast_duplicate()`, computed once per name
+fn is_special_declaration(name: &str) -> bool {
+    name.starts_with('-')
+        || equals_ignore_case("all", name)
+        || equals_ignore_case("composes", name)
+        || renamed_standard_name(&lowercase(name)).is_some()
 }
 
 /// `dropFastDuplicate()`: the declarations of a rule are tracked while it is parsed:
@@ -451,30 +460,37 @@ fn drop_fast_duplicate(arena: &AstArena, rule: u32, declaration: u32, options: &
             state.arena = arena_key;
             state.rule = rule;
         }
-        let name = arena.resolve_string(arena.name.get(declaration));
-        if equals_ignore_case("all", &name) {
-            state.clear();
-            return;
-        }
-        let key = arena.lower_string_id(arena.name.get(declaration));
-        let lower = arena.resolve_string(key);
-        // a `-ms-` alias that is not renamed
-        if let Some((standard, _)) = if name.starts_with('-') { renamed_prefixed_properties(&lower) } else { None } {
-            if state.ms_standards.contains(standard) {
-                arena.detach(declaration);
-            } else {
-                state.ms_aliases.entry(standard).or_default().push(declaration);
+        let name_id = arena.name.get(declaration);
+        let key = arena.lower_string_id(name_id);
+        // the name of most of the declarations is not read
+        let special = arena.string_flag(name_id, StringFlag::SpecialDeclaration, is_special_declaration);
+        if special {
+            let lower = arena.resolve_string(key);
+            if &*lower == "all" {
+                state.clear();
+                return;
             }
-            return;
-        }
-        if let Some(standard) = renamed_standard_name(&lower) {
-            state.ms_standards.insert(standard);
-            if let Some(aliases) = state.ms_aliases.remove(standard) {
-                for node in aliases {
-                    if arena.parents.get(node) == rule {
+            // a `-ms-` alias that is not renamed
+            if let Some((standard, _)) = renamed_prefixed_properties(&lower) {
+                if state.ms_standards.contains(&standard) {
+                    arena.detach(declaration);
+                } else {
+                    state.ms_aliases.push((standard, declaration));
+                }
+                return;
+            }
+            if let Some(standard) = renamed_standard_name(&lower) {
+                state.ms_standards.push(standard);
+                state.ms_aliases.retain(|&(name, node)| {
+                    if name == standard && arena.parents.get(node) == rule {
                         arena.detach(node);
                     }
-                }
+                    name != standard
+                });
+            }
+            // the custom properties are kept, like the minified ast does
+            if &*lower == "composes" || lower.starts_with("--") {
+                return;
             }
         }
         if options.fast_mode != Some(true) {
@@ -496,18 +512,17 @@ fn drop_fast_duplicate(arena: &AstArena, rule: u32, declaration: u32, options: &
                 &[]
             }
         };
+        let is_listed = |names: &[String]| !names.is_empty() && arena.with_string(name_id, |name| names.iter().any(|n| n == name));
         if arena.flags.get(declaration)
             & (EnumAstNodeStatus::Invalid | EnumAstNodeStatus::Unknown | EnumAstNodeStatus::ValidationFailed | EnumAstNodeStatus::Preserve)
             != 0
-            || equals_ignore_case("composes", &name)
-            // the custom properties are kept, like the minified ast does
-            || name.starts_with("--")
-            || options.preserve_declarations.as_ref().is_some_and(|names| names.iter().any(|n| **n == *name))
-            || preserved.iter().any(|n| **n == *name)
+            || options.preserve_declarations.as_ref().is_some_and(|names| is_listed(names))
+            || is_listed(preserved)
         {
             return;
         }
-        if let Some(&previous) = state.declarations.get(&key) {
+        if let Some(entry) = state.declarations.iter_mut().find(|entry| entry.0 == key) {
+            let previous = entry.1;
             if arena.parents.get(previous) == rule {
                 if arena.flags.get(previous) & EnumAstNodeStatus::ImportantDeclaration != 0
                     && arena.flags.get(declaration) & EnumAstNodeStatus::ImportantDeclaration == 0
@@ -517,8 +532,10 @@ fn drop_fast_duplicate(arena: &AstArena, rule: u32, declaration: u32, options: &
                 }
                 arena.detach(previous);
             }
+            entry.1 = declaration;
+            return;
         }
-        state.declarations.insert(key, declaration);
+        state.declarations.push((key, declaration));
     });
 }
 
@@ -781,8 +798,14 @@ pub fn parse_at_rule(
         "custom-media" => {
             let mut tokens: Vec<u32> = stream.iter().skip(1).copied().collect();
             trim_array(arena, &mut tokens);
-            let result = match_all_syntaxes(arena, syntax.as_deref(), &create_validation_context(arena, &tokens), options);
+            let mut result = match_all_syntaxes(arena, syntax.as_deref(), &create_validation_context(arena, &tokens), options);
             errors.extend(result.errors.iter().cloned());
+            if let Some(error) = match_operator_function(arena, &tokens, options) {
+                errors.push(error.clone());
+                result.success = false;
+                result.errors.push(error);
+            }
+            separate_operators(arena, &mut tokens);
             let options = no_color(options);
             at_rule_end = last_or(&tokens, at_rule);
             // an invalid custom media query is not inlined, see Features::INLINE_CUSTOM_MEDIA

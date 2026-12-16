@@ -46,10 +46,12 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
     let rules = get_syntax_rule(ValidationSyntaxGroupEnum::AtRules, &format!("@{}", arena.get_name(context)));
     let syntax: Option<Vec<_>> = rules.and_then(|r| r.get_prelude_rules()).map(|p| p.iter().skip(1).cloned().collect());
     let mut parts: Vec<Vec<u32>> = vec![Vec::new()];
+    let mut commas: Vec<u32> = Vec::new();
     for &token in stream.iter() {
         let typ = t(token);
         if typ == EnumToken::CommaTokenType && match_count == 0 {
             parts.push(Vec::new());
+            commas.push(token);
             continue;
         }
         parts.last_mut().unwrap().push(token);
@@ -78,13 +80,19 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
             tokens.push(stream[i]);
             i += 1;
         }
-        if ty(&stream, i) == Some(EnumToken::IdenTokenType) {
+        // the name, or `not`. the name may be followed by `not`: `foo not (width > 400px)`
+        for count in 0..2 {
+            if ty(&stream, i) != Some(EnumToken::IdenTokenType)
+                || (count == 1 && !arena.string_equals_ignore_case(arena.string_value.get(stream[i]), "not"))
+            {
+                break;
+            }
             tokens.push(stream[i]);
             i += 1;
-        }
-        while i < stream.len() && is_ws(arena, stream[i]) {
-            tokens.push(stream[i]);
-            i += 1;
+            while i < stream.len() && is_ws(arena, stream[i]) {
+                tokens.push(stream[i]);
+                i += 1;
+            }
         }
         if i < stream.len() && t(stream[i]) != EnumToken::StartParensTokenType && t(stream[i]) != EnumToken::ContainerFunctionTokenDefType {
             return (false, vec![drop_error(arena, "expecting <container-condition>".into(), stream[i], options)]);
@@ -179,9 +187,10 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
                         } else if val == "and" || val == "or" {
                             let op = if val == "and" { EnumToken::AndTokenType } else { EnumToken::OrTokenType };
                             arena.data_types.set(current, op);
-                            if val == "or" && scopes.len() <= 1 {
+                            // `and` and `or` are not mixed
+                            if scopes.len() == 1 && (if val == "or" { scopes[0].0 } else { scopes[0].1 }) {
                                 success = false;
-                                errors.push(drop_error(arena, "<or> is not allowed outside of parentheses".into(), current, options));
+                                errors.push(drop_error(arena, "cannot mix <and> and <or> at the same level".into(), current, options));
                                 break 'sw;
                             }
                             if let Some(scope) = scopes.last_mut() {
@@ -334,11 +343,14 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
                                     break;
                                 }
                             }
-                            if j >= 0 && t(tokens[j as usize]) != EnumToken::StartParensTokenType {
+                            // `style(not (--a: 1))`
+                            if j >= 0 && t(tokens[j as usize]) != EnumToken::StartParensTokenType && !is_function_def_type(t(tokens[j as usize])) {
                                 success = false;
                                 errors.push(drop_error(arena, "unexpected token 'not'".into(), tokens[k as usize], options));
                                 break 'sw;
                             }
+                            // the operand is read, the parentheses that contain `not` are closed next
+                            stack.pop();
                         }
                         if matches!(top(&stack), Some(EnumToken::AndTokenType) | Some(EnumToken::OrTokenType)) {
                             let index = index_of(&tokens, stack.last().copied());
@@ -431,7 +443,10 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
         *part = tokens;
     }
     stream.clear();
-    for part in &parts {
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            stream.push(commas[i - 1]);
+        }
         stream.extend_from_slice(part);
     }
     let success = !has_errors

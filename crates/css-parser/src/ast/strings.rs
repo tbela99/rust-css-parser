@@ -44,6 +44,9 @@ pub enum StringFlag {
     CssWideKeyword = 3,
     /// the string is a quoted font family name whose quotes can be removed: `"Segoe UI"` (see `unquoted_font_families()`)
     UnquotedFontFamily = 4,
+    /// the string is the name of a declaration that is not a plain property for the duplicates of the fast mode:
+    /// `all`, `composes`, `--foo`, `-ms-flex-pack`, `justify-content` (see `drop_fast_duplicate()`)
+    SpecialDeclaration = 5,
 }
 
 /// values derived from the strings computed once per string id

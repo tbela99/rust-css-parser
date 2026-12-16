@@ -3,7 +3,7 @@
 //! `Math[name.toUpperCase()]` lookups of the typescript are `math_constant()`: `undefined` is `None`.
 
 use crate::ast::arena::{is_numeric_token_type, AstArena, TokenField, TokenValue};
-use crate::ast::math::math::{compute, rem, NumOrFraction};
+use crate::ast::math::math::{compute, rem, simplify, NumOrFraction};
 use crate::ast::types::{EnumAstNodeStatus, EnumToken};
 use crate::parser::utils::text::equals_ignore_case;
 use crate::printer::render::{render_value, RenderOptions};
@@ -173,6 +173,10 @@ fn evaluate_tokens(arena: &AstArena, tokens: Vec<u32>) -> Vec<u32> {
         return result;
     }
     let expression = build_expression(arena, &tokens);
+    // a malformed expression is not evaluated: `calc(1px +)` in the value of a custom property
+    if expression == 0 {
+        return tokens;
+    }
     let nodes = inline_expression(arena, evaluate_expression(arena, expression));
     if nodes.len() <= 1 {
         if nodes.len() == 1 {
@@ -206,6 +210,10 @@ fn evaluate_tokens(arena: &AstArena, tokens: Vec<u32>) -> Vec<u32> {
             } else {
                 let minus_one = token_at(arena, EnumToken::NumberTokenType, next, TokenValue::Num(-1.0), None);
                 token = do_evaluate(arena, next, minus_one, EnumToken::Mul);
+                if t(token) == EnumToken::BinaryExpressionTokenType {
+                    token = arena.create_list(EnumToken::ListToken, Some(&[nodes[i], next]));
+                    arena.span_location(token, nodes[i], next);
+                }
             }
             i += 1;
             typ = t(token);
@@ -228,29 +236,28 @@ fn evaluate_tokens(arena: &AstArena, tokens: Vec<u32>) -> Vec<u32> {
             }
             continue;
         }
-        let mut token = values[0];
-        for &curr in &values[1..] {
-            token = do_evaluate_in(arena, token, curr, EnumToken::Add, Some(&sum_terms));
+        let computed = if is_numeric_token_type(key) {
+            merge_compatible_values(arena, &values, &sum_terms)
+        } else {
+            vec![add_values(arena, &values, &sum_terms)]
+        };
+        for token in computed {
+            // a subtracted zero is -0: `1px - 0` is not `1px + -0`
+            let value = arena.numeric_value.get(token);
+            if t(token) != EnumToken::BinaryExpressionTokenType && is_numeric_token_type(t(token)) && (value < 0.0 || (value == 0.0 && value.is_sign_negative())) {
+                arena.numeric_value.set(token, -value);
+                terms.push((true, token));
+                continue;
+            }
+            terms.push((false, token));
         }
-        // a subtracted zero is -0: `1px - 0` is not `1px + -0`
-        let value = arena.numeric_value.get(token);
-        if t(token) != EnumToken::BinaryExpressionTokenType && is_numeric_token_type(t(token)) && (value < 0.0 || (value == 0.0 && value.is_sign_negative())) {
-            arena.numeric_value.set(token, -arena.numeric_value.get(token));
-            terms.push((true, token));
-            continue;
-        }
-        terms.push((false, token));
     }
-    // a computed term that is 0 is dropped when there are other terms it can be added to: `1px - (var(--a) + 1px)` is
-    // `-1*var(--a)`, `0` would be a number, not a length. a zero that cannot be added to another term is kept, the sum
-    // is invalid: `0px + 1s`, `0 + 1px`
-    let count = terms.len();
+    // a computed term that is 0 is dropped when a compatible term remains: `1px - (var(--a) + 1px)` is `-1*var(--a)`.
+    // zero numbers and zero percentages are always additive identities.
     let mut kept: Vec<(bool, u32)> = terms
         .iter()
         .copied()
-        .filter(|&(_, token)| {
-            count == 1 || !is_zero(arena, token) || !terms.iter().all(|&(_, other)| other == token || can_add(arena, token, other))
-        })
+        .filter(|&(_, token)| terms.len() == 1 || !is_zero(arena, token) || !can_drop_zero_term(arena, token, &terms))
         .collect();
     // every term is 0: a term that is not a percentage is kept, `0%` does not change a sum. `calc(0% + 0px)` is `0px`
     if kept.is_empty() {
@@ -278,6 +285,76 @@ fn evaluate_tokens(arena: &AstArena, tokens: Vec<u32>) -> Vec<u32> {
         }
     }
     result
+}
+
+/// the sum of the values
+fn add_values(arena: &AstArena, values: &[u32], sum_terms: &[u32]) -> u32 {
+    let mut token = values[0];
+    for &curr in &values[1..] {
+        token = do_evaluate_in(arena, token, curr, EnumToken::Add, Some(sum_terms));
+    }
+    token
+}
+
+/// add the values whose units can be converted together: a sum for each group of compatible units
+fn merge_compatible_values(arena: &AstArena, values: &[u32], sum_terms: &[u32]) -> Vec<u32> {
+    let mut groups: Vec<Vec<u32>> = Vec::new();
+    for &value in values {
+        match groups.iter_mut().find(|group| group.iter().all(|&other| can_convert_units(arena, value, other))) {
+            Some(group) => group.push(value),
+            None => groups.push(vec![value]),
+        }
+    }
+    groups.iter().map(|group| shortest_sum(arena, group, sum_terms)).collect()
+}
+
+/// true if the tokens have the same type and unit, or units that can be converted to each other
+fn can_convert_units(arena: &AstArena, a: u32, b: u32) -> bool {
+    if arena.data_types.get(a) != arena.data_types.get(b) {
+        return false;
+    }
+    if arena.unit.get(a) == arena.unit.get(b) {
+        return true;
+    }
+    arena.unit.get(a) != 0 && arena.unit.get(b) != 0 && convert_unit(arena, a, b).is_some() && convert_unit(arena, b, a).is_some()
+}
+
+/// the sum of values of compatible units, in the unit that gives the shortest result
+fn shortest_sum(arena: &AstArena, values: &[u32], sum_terms: &[u32]) -> u32 {
+    if values.len() < 2 {
+        return values[0];
+    }
+    let mut best: Option<u32> = None;
+    let mut best_length = usize::MAX;
+    let mut units: Vec<u32> = Vec::new();
+    for &target in values {
+        let unit = arena.unit.get(target);
+        if units.contains(&unit) {
+            continue;
+        }
+        units.push(unit);
+        let mut result: Option<u32> = None;
+        for &value in values {
+            let converted =
+                if arena.unit.get(value) == unit { Some(arena.clone_node_deep(value, true, None)) } else { convert_unit(arena, value, target) };
+            result = converted.map(|converted| match result {
+                None => converted,
+                Some(sum) => do_evaluate_in(arena, sum, converted, EnumToken::Add, Some(sum_terms)),
+            });
+            if result.is_none_or(|sum| arena.data_types.get(sum) == EnumToken::BinaryExpressionTokenType) {
+                result = None;
+                break;
+            }
+        }
+        if let Some(sum) = result {
+            let length = rendered_length(arena, sum);
+            if length < best_length {
+                best = Some(sum);
+                best_length = length;
+            }
+        }
+    }
+    best.unwrap_or_else(|| add_values(arena, values, sum_terms))
 }
 
 /// evaluate arithmetic operation
@@ -651,6 +728,21 @@ pub fn canonical_value(t: u8, unit: &str, value: f64) -> Option<f64> {
     }
 }
 
+/// `convertValue()`: a value converted from a unit to another unit of the same type: `192dpi` is `2dppx`, `1in` is
+/// `96px`. None when the units cannot be converted (the relative lengths, the flexible lengths, the unknown units)
+pub fn convert_value(t: u8, unit: &str, value: f64, target: &str) -> Option<f64> {
+    if unit == target {
+        return Some(value);
+    }
+    let a = canonical_value(t, unit, value)?;
+    let b = canonical_value(t, target, 1.0)?;
+    Some(a / b)
+}
+
+/// `resolutionRenderUnits`: the units a resolution is rendered with, the shortest result is kept: `192dpi` is `2x`,
+/// `100dpi` is kept
+pub const RESOLUTION_RENDER_UNITS: [&str; 3] = ["x", "dpi", "dpcm"];
+
 /// minified length of a token, in UTF-16 code units like the typescript string length: the results of a sum are
 /// compared in their minified form
 fn rendered_length(arena: &AstArena, token: u32) -> usize {
@@ -668,10 +760,14 @@ fn convert_unit(arena: &AstArena, token: u32, target: u32) -> Option<u32> {
         NumOrFraction::Num(n) => n,
         NumOrFraction::Fraction(n, d) => n / d,
     };
+    let converted = convert_value(
+        typ,
+        &arena.resolve_string(arena.lower_string_id(arena.unit.get(token))),
+        value,
+        &arena.resolve_string(arena.lower_string_id(arena.unit.get(target))),
+    )?;
     let unit = arena.resolve_string(arena.unit.get(target));
-    let a = canonical_value(typ, &arena.resolve_string(arena.lower_string_id(arena.unit.get(token))), value)?;
-    let b = canonical_value(typ, &arena.resolve_string(arena.lower_string_id(arena.unit.get(target))), 1.0)?;
-    Some(token_at(arena, typ, token, TokenValue::Num(a / b), Some(&unit)))
+    Some(token_at(arena, typ, token, TokenValue::Num(converted), Some(&unit)))
 }
 
 /// the quotient of two dimensions: a number when the units are compatible (the same unit, or units of the same type
@@ -938,8 +1034,28 @@ fn collect_terms(arena: &AstArena, token: u32, negative: bool, terms: &mut Vec<(
             collect_terms(arena, arena.field(token, TokenField::R), if op == EnumToken::Sub { !negative } else { negative }, terms);
             return;
         }
+        if op == EnumToken::Mul {
+            let left = arena.field(token, TokenField::L);
+            let right = arena.field(token, TokenField::R);
+            if is_negative_one(arena, left) {
+                collect_terms(arena, right, !negative, terms);
+                return;
+            }
+            if is_negative_one(arena, right) {
+                collect_terms(arena, left, !negative, terms);
+                return;
+            }
+        }
     }
     terms.push((negative, token));
+}
+
+/// true if a token is the number -1
+fn is_negative_one(arena: &AstArena, token: u32) -> bool {
+    arena.data_types.get(token) == EnumToken::NumberTokenType
+        && arena.unit.get(token) == 0
+        && !arena.has_fraction(token)
+        && arena.numeric_value.get(token) == -1.0
 }
 
 /// evaluate expression
@@ -953,6 +1069,11 @@ fn evaluate_expression_in(arena: &AstArena, token: u32, terms: Option<&[u32]>) -
         return token;
     }
     let op = arena.numeric_value.get(token) as u8;
+    if matches!(op, EnumToken::Add | EnumToken::Plus | EnumToken::Sub) && terms.is_none() {
+        if let Some(sum) = evaluate_sum(arena, token) {
+            return sum;
+        }
+    }
     // the terms of the sum that contains the operation. the operands of a product or a quotient are other sums
     let collected: Vec<u32>;
     let sum: Option<&[u32]> = if op == EnumToken::Add || op == EnumToken::Plus || op == EnumToken::Sub {
@@ -976,7 +1097,178 @@ fn evaluate_expression_in(arena: &AstArena, token: u32, terms: Option<&[u32]>) -
     if arena.data_types.get(l) == EnumToken::BinaryExpressionTokenType {
         l = evaluate_expression_in(arena, l, sum);
     }
+    if op == EnumToken::Div && is_positive_number(arena, r) {
+        return divide_by_number(arena, l, r);
+    }
     do_evaluate_in(arena, l, r, op, sum)
+}
+
+/// the sum of numeric terms whose units can be converted together, None when the terms are not computed at once
+fn evaluate_sum(arena: &AstArena, token: u32) -> Option<u32> {
+    let mut signed_terms: Vec<(bool, u32)> = Vec::new();
+    collect_terms(arena, token, false, &mut signed_terms);
+    if signed_terms.len() < 2 || !signed_terms.iter().all(|&(_, term)| is_numeric_token_type(arena.data_types.get(term))) {
+        return None;
+    }
+    let mut values: Vec<u32> = Vec::with_capacity(signed_terms.len());
+    for (negative, term) in signed_terms {
+        let mut value = arena.clone_node_deep(term, true, None);
+        if negative {
+            let minus_one = token_at(arena, EnumToken::NumberTokenType, value, TokenValue::Num(-1.0), None);
+            value = do_evaluate(arena, value, minus_one, EnumToken::Mul);
+        }
+        if arena.data_types.get(value) == EnumToken::BinaryExpressionTokenType {
+            return None;
+        }
+        values.push(value);
+    }
+    values.iter().all(|&value| can_convert_units(arena, value, values[0])).then(|| shortest_sum(arena, &values, &values))
+}
+
+/// true if a token is a number greater than 0
+fn is_positive_number(arena: &AstArena, token: u32) -> bool {
+    arena.unit.get(token) == 0
+        && matches!(arena.data_types.get(token), EnumToken::NumberTokenType | EnumToken::FractionTokenType)
+        && get_value(arena, token).is_some_and(|v| v > 0.0)
+}
+
+/// true if a token is the function `min()` or `max()`
+fn is_min_max(arena: &AstArena, token: u32) -> bool {
+    matches!(arena.data_types.get(token), EnumToken::MathFunctionTokenType | EnumToken::FunctionTokenType) && {
+        let name = str_of(arena, token);
+        equals_ignore_case(&name, "min") || equals_ignore_case(&name, "max")
+    }
+}
+
+/// the expressions of the arguments of `min()` and `max()`, None when an argument is malformed. the tokens are cloned
+fn argument_expressions(arena: &AstArena, token: u32) -> Option<Vec<u32>> {
+    let tokens = arena.tokens(token);
+    tokens
+        .split(|&child| arena.data_types.get(child) == EnumToken::CommaTokenType)
+        .map(|argument| {
+            let argument: Vec<u32> = argument.iter().map(|&x| arena.clone_node_deep(x, true, None)).collect();
+            match build_expression(arena, &argument) {
+                0 => None,
+                expression => Some(expression),
+            }
+        })
+        .collect()
+}
+
+/// the tokens, separated by commas
+fn comma_separated(arena: &AstArena, tokens: &[u32]) -> Vec<u32> {
+    let mut children: Vec<u32> = Vec::with_capacity(tokens.len() * 2);
+    for &token in tokens {
+        if !children.is_empty() {
+            children.push(arena.create_token(EnumToken::CommaTokenType, TokenValue::None, None));
+        }
+        children.push(token);
+    }
+    children
+}
+
+/// divide the terms of a sum and the arguments of `min()` and `max()` by a positive number
+fn divide_by_number(arena: &AstArena, numerator: u32, divisor: u32) -> u32 {
+    if arena.data_types.get(numerator) == EnumToken::BinaryExpressionTokenType
+        && matches!(arena.numeric_value.get(numerator) as u8, EnumToken::Add | EnumToken::Plus | EnumToken::Sub)
+    {
+        let mut terms: Vec<(bool, u32)> = Vec::new();
+        collect_terms(arena, numerator, false, &mut terms);
+        if !terms.iter().all(|&(_, term)| can_divide_by_number(arena, term)) {
+            return do_evaluate(arena, numerator, divisor, EnumToken::Div);
+        }
+        let mut result: Option<u32> = None;
+        for (negative, term) in terms {
+            let value = divide_by_number(arena, arena.clone_node_deep(term, true, None), arena.clone_node_deep(divisor, true, None));
+            result = Some(match result {
+                None if negative => {
+                    let minus_one = token_at(arena, EnumToken::NumberTokenType, value, TokenValue::Num(-1.0), None);
+                    do_evaluate(arena, minus_one, value, EnumToken::Mul)
+                }
+                None => value,
+                Some(sum) => do_evaluate(arena, sum, value, if negative { EnumToken::Sub } else { EnumToken::Add }),
+            });
+        }
+        if let Some(result) = result {
+            return result;
+        }
+    }
+    if is_min_max(arena, numerator) {
+        if !can_divide_by_number(arena, numerator) {
+            return do_evaluate(arena, numerator, divisor, EnumToken::Div);
+        }
+        let Some(expressions) = argument_expressions(arena, numerator) else {
+            return do_evaluate(arena, numerator, divisor, EnumToken::Div);
+        };
+        let args: Vec<u32> =
+            expressions.into_iter().map(|expression| divide_by_number(arena, expression, arena.clone_node_deep(divisor, true, None))).collect();
+        let result = arena.clone_node_deep(numerator, true, None);
+        arena.set_token_list(result, &comma_separated(arena, &args));
+        return match factor_common_fraction(arena, result, &args) {
+            Some(factored) if rendered_length(arena, factored) < rendered_length(arena, result) => factored,
+            _ => result,
+        };
+    }
+    do_evaluate(arena, numerator, divisor, EnumToken::Div)
+}
+
+/// `min(25vw/3, 431px/3)` is `min(25vw, 431px)/3`, None when the arguments do not have the same denominator
+fn factor_common_fraction(arena: &AstArena, token: u32, args: &[u32]) -> Option<u32> {
+    if args.len() < 2 {
+        return None;
+    }
+    let mut denominator: Option<(u32, f64)> = None;
+    let mut numerators: Vec<u32> = Vec::with_capacity(args.len());
+    for &arg in args {
+        let fraction = arena.get_fraction(arg);
+        if fraction == 0 {
+            return None;
+        }
+        let numerator_value = get_value(arena, arena.first_child.get(fraction))?;
+        let denominator_token = arena.last_child.get(fraction);
+        let value = get_value(arena, denominator_token)?;
+        if arena.data_types.get(denominator_token) != EnumToken::NumberTokenType
+            || arena.unit.get(denominator_token) != 0
+            || !numerator_value.is_finite()
+            || !value.is_finite()
+            || value == 0.0
+        {
+            return None;
+        }
+        let (reduced_numerator, divisor) = simplify(numerator_value, value);
+        if divisor <= 1.0 || denominator.is_some_and(|(_, d)| d != divisor) {
+            return None;
+        }
+        denominator.get_or_insert((denominator_token, divisor));
+        let numerator_token = arena.clone_node_deep(arg, true, None);
+        set_numeric_value(arena, numerator_token, NumOrFraction::Num(reduced_numerator));
+        numerators.push(numerator_token);
+    }
+    let (denominator, denominator_value) = denominator?;
+    let common_denominator = arena.clone_node_deep(denominator, true, None);
+    set_numeric_value(arena, common_denominator, NumOrFraction::Num(denominator_value));
+    let min_max = arena.clone_node_deep(token, true, None);
+    arena.set_token_list(min_max, &comma_separated(arena, &numerators));
+    let result = arena.create_binary_expression(EnumToken::Div, min_max, common_denominator);
+    arena.span_location(result, token, denominator);
+    Some(result)
+}
+
+/// true if a value can be divided by a number: a scalar, a sum of scalars, `min()` and `max()` of them
+fn can_divide_by_number(arena: &AstArena, numerator: u32) -> bool {
+    if arena.data_types.get(numerator) == EnumToken::BinaryExpressionTokenType {
+        if !matches!(arena.numeric_value.get(numerator) as u8, EnumToken::Add | EnumToken::Plus | EnumToken::Sub) {
+            return false;
+        }
+        let mut terms: Vec<(bool, u32)> = Vec::new();
+        collect_terms(arena, numerator, false, &mut terms);
+        return terms.iter().all(|&(_, term)| can_divide_by_number(arena, term));
+    }
+    if is_min_max(arena, numerator) {
+        return argument_expressions(arena, numerator)
+            .is_some_and(|expressions| expressions.iter().all(|&expression| can_divide_by_number(arena, expression)));
+    }
+    is_scalar_token(arena, numerator)
 }
 
 /// true if a token is an operator of a calculation: `+`, `-`, `*`, `/`
@@ -995,6 +1287,12 @@ fn is_calculation(arena: &AstArena, tokens: &[u32]) -> bool {
 /// true if a token is a number, a percentage or a dimension whose value is 0
 fn is_zero(arena: &AstArena, token: u32) -> bool {
     is_numeric_token_type(arena.data_types.get(token)) && !arena.has_fraction(token) && arena.numeric_value.get(token) == 0.0
+}
+
+/// true if a zero can be dropped from a sum: a number, a percentage, or a dimension that can be added to another term
+fn can_drop_zero_term(arena: &AstArena, zero: u32, terms: &[(bool, u32)]) -> bool {
+    let is_number = |token: u32| matches!(arena.data_types.get(token), EnumToken::NumberTokenType | EnumToken::PercentageTokenType);
+    is_number(zero) || terms.iter().any(|&(_, term)| term != zero && !is_number(term) && can_add(arena, zero, term))
 }
 
 /// true if a zero can be added to every term of a sum: it is dropped without changing the type of the sum
@@ -1023,14 +1321,19 @@ fn is_scalar_token(arena: &AstArena, token: u32) -> bool {
         )
 }
 
-/// generate a binary expression tree
+/// generate a binary expression tree, 0 when there is no operand
 pub fn build_expression(arena: &AstArena, tokens: &[u32]) -> u32 {
     // the comments are not operands: `calc(1px /* c */ + 2px)`
-    let filtered: Vec<u32> = tokens
-        .iter()
-        .copied()
-        .filter(|&t| !matches!(arena.data_types.get(t), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType))
-        .collect();
+    let is_operand = |t: u32| !matches!(arena.data_types.get(t), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType);
+    let mut filtered: Vec<u32> = Vec::with_capacity(tokens.len());
+    for &token in tokens {
+        // the tokens of a list are the tokens of the expression, see factor()
+        if arena.data_types.get(token) == EnumToken::ListToken {
+            filtered.extend(arena.tokens(token).into_iter().filter(|&t| is_operand(t)));
+        } else if is_operand(token) {
+            filtered.push(token);
+        }
+    }
     let first = factor(arena, filtered, &["/", "*"]);
     factor(arena, first, &["+", "-"]).first().copied().unwrap_or(0)
 }
@@ -1050,7 +1353,10 @@ fn factor_token(arena: &AstArena, token: u32) -> u32 {
     if typ == EnumToken::ParensTokenType
         || (matches!(typ, EnumToken::MathFunctionTokenType | EnumToken::FunctionTokenType) && &*str_of(arena, token) == "calc")
     {
-        return build_expression(arena, &arena.tokens(token));
+        return match build_expression(arena, &arena.tokens(token)) {
+            0 => token,
+            expression => expression,
+        };
     }
     token
 }

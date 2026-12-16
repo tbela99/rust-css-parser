@@ -111,26 +111,6 @@ export function run(
 `).then((result) => expect(result.code).equals(`.foo{height:calc(13px - 5%)}`));
         });
 
-        it("choose the shorter quotient or fraction after calc evaluation", function () {
-            const cases = [
-                ["flex-grow:calc(100/3)", "flex-grow:calc(100/3)"],
-                ["flex-grow:min(100/3,50)", "flex-grow:calc(100/3)"],
-                ["flex-grow:min(40.857657/6,10)", "flex-grow:calc(40.857657/6)"],
-                ["width:calc(10px/3)", "width:calc(10px/3)"],
-                ["flex-grow:calc(100/4)", "flex-grow:25"],
-                ["flex-grow:calc(2.5/0.5)", "flex-grow:5"],
-                ["flex-grow:calc(1.2/0.5)", "flex-grow:2.4"],
-                ["flex-grow:calc(3/6)", "flex-grow:.5"],
-                ["line-height:calc(1/8)", "line-height:.125"],
-                ["width:calc(1px/8)", "width:.125px"],
-                ["flex-grow:min(1/8,2)", "flex-grow:.125"],
-            ];
-
-            for (const [input, output] of cases) {
-                expect(transformSync(`.a{${input}}`).code, input).equals(`.a{${output}}`);
-            }
-        });
-
         it("calc() #9", function () {
             return transform(`
 
@@ -661,7 +641,7 @@ transform: rotate(calc(2.5*pi * 1rad))  }
  transform: rotate(450deg)
 }
 .now {
- transform: translate(100px,100px)rotate(1215deg)skew(10deg)
+ transform: translate(100px,100px) rotate(1215deg) skew(10deg)
 }`),
             );
         });
@@ -963,6 +943,10 @@ p {
                 ["calc(var(--a) - (var(--b) - var(--c)))", "calc(var(--a) + var(--c) - var(--b))"],
                 ["calc(10px - (2px - 1px))", "9px"],
                 ["calc(10px - (2px + 1px))", "7px"],
+                ["calc((2px + max(1em, 2vw)) - (2px + min(1px, 1vw)))", "calc(max(1em,2vw) - min(1px,1vw))"],
+                ["calc((1em - 2px) - (3px - 4em))", "calc(5em - 5px)"],
+                ["calc(var(--a) + var(--b) * -1)", "calc(var(--a) - var(--b))"],
+                ["calc(var(--a) - var(--b) * -1)", "calc(var(--a) + var(--b))"],
                 ["calc(10px - (var(--a) - 1px))", "calc(11px - var(--a))"],
                 ["calc(var(--a) - (2 * var(--b) + 1px))", "calc(var(--a) - 2*var(--b) - 1px)"],
                 ["calc(1px - (var(--a) * 2 - 3px))", "calc(4px - var(--a)*2)"],
@@ -1113,7 +1097,7 @@ p {
             expect(transformSync("@media (width >= calc(1deg)){.a{color:red}}").code).equals("");
         });
 
-        // the operands of a sum are converted to the same unit, the shorter result is kept
+        // compatible terms in a sum are converted to each candidate unit, and the shortest result is kept
         it("sum of compatible units #58", function () {
             const cases = [
                 ["@media (min-resolution: calc(1dppx + 1x)){.a{color:red}}", "@media (resolution>=2x){.a{color:red}}"],
@@ -1122,9 +1106,11 @@ p {
                 [".a{image-resolution:calc(1dppx + 1x)}", ".a{image-resolution:2x}"],
                 [".a{width:calc(1in + 1px)}", ".a{width:97px}"],
                 [".a{width:calc(1cm + 1mm)}", ".a{width:11mm}"],
+                [".a{width:calc(1in + 1px - .75pt)}", ".a{width:1in}"],
                 [".a{width:calc(1px + 1in + 1em)}", ".a{width:calc(97px + 1em)}"],
                 [".a{width:calc(1px + 1em)}", ".a{width:calc(1px + 1em)}"],
                 [".a{rotate:calc(1turn - 90deg)}", ".a{rotate:270deg}"],
+                [".a{rotate:calc(1turn + 90deg - 90deg)}", ".a{rotate:1turn}"],
                 [".a{transition-duration:calc(1s + 500ms)}", ".a{transition-duration:1.5s}"],
             ];
 
@@ -1133,9 +1119,8 @@ p {
             }
         });
 
-        // a zero dimension or a zero percentage is dropped from a sum when it can be added to the other terms: the
-        // same type (`0px + 1em`), or a percentage and a dimension (`0% + 1px`). the terms that cannot be added are
-        // kept, the sum is invalid
+        // a zero number or percentage is dropped from a sum. a zero dimension is dropped when the sum contains a
+        // compatible dimension or unknown term; incompatible concrete dimensions do not block it.
         it("zero terms of a sum #59", function () {
             const cases = [
                 ["calc(0% + 1px)", "1px"],
@@ -1152,15 +1137,20 @@ p {
                 ["calc(1vw - 0%)", "1vw"],
                 ["calc(0px + 1em + 1px)", "calc(1em + 1px)"],
                 ["calc(1em + 0px + 1vw)", "calc(1em + 1vw)"],
+                ["calc(0in + 2px + 4vh)", "calc(2px + 4vh)"],
+                ["calc(0in + 2px + 3deg)", "calc(2px + 3deg)"],
+                ["calc(0in + 3deg + 2px)", "calc(2px + 3deg)"],
+                ["calc(0in + 3deg + pi/6 * 1rad + 2px)", "calc(2px + 33deg)"],
                 ["calc((0px + 1em) * 2)", "2em"],
                 ["calc(2 * (0px + 1em))", "2em"],
                 ["min(0px + 1em, 2px)", "min(1em,2px)"],
                 ["calc(0px + 0em)", "0"],
+                ["calc((1 + 2px) + (-1 + 3px))", "5px"],
                 ["calc(0px - var(--a))", "calc(-1*var(--a))"],
-                // the terms that cannot be added are kept
+                // zero dimensions whose types are not compatible with the sum are kept
                 ["calc(0px + 1s)", "calc(0px + 1s)"],
-                ["calc(0 + 1px)", "calc(0 + 1px)"],
-                ["calc(1px - 0)", "calc(1px - 0)"],
+                ["calc(0 + 1px)", "1px"],
+                ["calc(1px - 0)", "1px"],
                 ["calc(0s + 3% + 10px)", "calc(0s + 3% + 10px)"],
                 ["calc(3% + 0s - 0rem)", "calc(3% + 0s - 0rem)"],
                 ["calc(1px - 0%)", "1px"],
@@ -1191,6 +1181,43 @@ p {
                 ["grid-template:repeat(2, calc(1px + 2px) 1fr) / auto", "grid-template:repeat(2,3px 1fr)/auto"],
                 ["grid-template-columns:repeat(2, calc(1px + var(--a)) 1fr)", "grid-template-columns:repeat(2,calc(1px + var(--a)) 1fr)"],
                 ["width:min(1px + 2px, 10px)", "width:3px"],
+            ];
+
+            for (const [input, output] of cases) {
+                expect(transformSync(`.a{${input}}`).code, input).equals(`.a{${output}}`);
+            }
+        });
+
+        it("divided sums and min/max arguments #61", function () {
+            const cases = [
+                [
+                    "calc(32px + ((min(100vw, 1724px) - 464px) / 12) + ((100vw - min(100vw - 112px, 1612px)) / 2))",
+                    "calc(-20px/3 + 50vw + min(25vw,431px)/3 - min(50vw - 56px,806px))",
+                ],
+                ["calc(min(100vw, 1724px) / 12)", "calc(min(25vw,431px)/3)"],
+                ["calc(min(50vw, 862px) / 6)", "calc(min(25vw,431px)/3)"],
+                ["calc(max(100vw, 1724px) / 12)", "calc(max(25vw,431px)/3)"],
+                ["calc(min(var(--a), 20px) / 2)", "calc(min(var(--a),20px)/2)"],
+            ];
+
+            for (const [input, output] of cases) {
+                expect(transformSync(`.a{width:${input}}`).code, input).equals(`.a{width:${output}}`);
+            }
+        });
+
+        it("choose the shorter quotient or fraction after calc evaluation", function () {
+            const cases = [
+                ["flex-grow:calc(100/3)", "flex-grow:calc(100/3)"],
+                ["flex-grow:min(100/3,50)", "flex-grow:calc(100/3)"],
+                ["flex-grow:min(40.857657/6,10)", "flex-grow:calc(40.857657/6)"],
+                ["width:calc(10px/3)", "width:calc(10px/3)"],
+                ["flex-grow:calc(100/4)", "flex-grow:25"],
+                ["flex-grow:calc(2.5/0.5)", "flex-grow:5"],
+                ["flex-grow:calc(1.2/0.5)", "flex-grow:2.4"],
+                ["flex-grow:calc(3/6)", "flex-grow:.5"],
+                ["line-height:calc(1/8)", "line-height:.125"],
+                ["width:calc(1px/8)", "width:.125px"],
+                ["flex-grow:min(1/8,2)", "flex-grow:.125"],
             ];
 
             for (const [input, output] of cases) {

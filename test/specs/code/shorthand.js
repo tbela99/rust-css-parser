@@ -277,7 +277,7 @@ border: #333 solid 1px;
                 options,
             ).then((result) =>
                 expect(result.code).equals(
-                    'html{font-family:Blanco,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol";font-size:clamp(12px,.8rem + .25vw,20px);font-weight:400;line-height:1.7}',
+                    'html{font-family:Blanco,system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif,Apple Color Emoji,Segoe UI Emoji,Segoe UI Symbol;font-size:clamp(12px,.8rem + .25vw,20px);font-weight:400;line-height:1.7}',
                 ),
             );
         });
@@ -330,7 +330,7 @@ button.jetpack-instant-search__overlay-close {
                 options,
             ).then((result) =>
                 expect(render(result.arena, result.ast, { minify: false }).code).equals(`html {
- font-family: Blanco,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif,"Apple Color Emoji","Segoe UI Emoji","Segoe UI Symbol";
+ font-family: Blanco,system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif,Apple Color Emoji,Segoe UI Emoji,Segoe UI Symbol;
  font-size: clamp(12px,.8rem + .25vw,20px);
  font-weight: 400;
  line-height: 1.7
@@ -474,7 +474,7 @@ background-image: url("logo.png");
             { beautify: true, validation: true },
         ).then((result) =>
             expect(result.code).equals(`.scale {
- border-radius: 0 0 calc(.25rem - 1px)calc(.25rem - 10px)
+ border-radius: 0 0 calc(.25rem - 1px) calc(.25rem - 10px)
 }`),
         );
     });
@@ -1032,6 +1032,19 @@ border-block-start-width: 1px;
                 "a{grid-template-areas:'a' 'b';grid-template-rows:repeat(2,1fr);grid-template-columns:1fr}",
                 "a{grid-template-areas:'a''b';grid-template-rows:repeat(2,1fr);grid-template-columns:1fr}",
             ],
+            // grid-template is merged into grid, like grid-row in grid-area
+            ["grid-template is merged into grid", "a{grid-template:none;grid-auto-rows:auto;grid-auto-columns:auto;grid-auto-flow:row}", "a{grid:none}"],
+            ["the longhands of grid-template are merged into grid", "a{grid-template-rows:none;grid-template-columns:none;grid-template-areas:none;grid-auto-rows:auto;grid-auto-columns:auto;grid-auto-flow:row}", "a{grid:none}"],
+            ["the track sizes of grid-template are merged into grid", "a{grid-template:auto 1fr/auto 1fr;grid-auto-rows:auto;grid-auto-columns:auto;grid-auto-flow:row}", "a{grid:auto 1fr/auto 1fr}"],
+            ["the areas of grid-template are merged into grid", "a{grid-template:'a b' 10px 'c d' 20px/1fr 2fr;grid-auto-rows:auto;grid-auto-columns:auto;grid-auto-flow:row}", "a{grid:'a b'10px'c d'20px/1fr 2fr}"],
+            ["repeat() is merged into grid", "a{grid-template:repeat(2,1fr)/auto;grid-auto-rows:auto;grid-auto-columns:auto;grid-auto-flow:row}", "a{grid:repeat(2,1fr)/auto}"],
+            ["the initial value of grid-auto-flow is omitted", "a{grid:1fr/2fr;grid-auto-flow:row}", "a{grid:1fr/2fr}"],
+            ["a longhand of grid-template is merged into grid", "a{grid:none;grid-template-rows:1fr}", "a{grid:1fr/none}"],
+            ["grid overrides grid-template", "a{grid-template:1fr/auto;grid:none}", "a{grid:none}"],
+            // the implicit grid is not the initial value: grid-template is kept
+            ["grid-auto-rows that is not initial is not merged into grid", "a{grid-template:none;grid-auto-rows:10px;grid-auto-columns:auto;grid-auto-flow:row}", "a{grid-template:none;grid-auto-rows:10px;grid-auto-columns:auto;grid-auto-flow:row}"],
+            ["grid-auto-flow that is not initial is not merged into grid", "a{grid-template:1fr/2fr;grid-auto-rows:auto;grid-auto-columns:auto;grid-auto-flow:column}", "a{grid-template:1fr/2fr;grid-auto-rows:auto;grid-auto-columns:auto;grid-auto-flow:column}"],
+            ["auto-flow is kept", "a{grid:auto-flow/1fr}", "a{grid:auto-flow/1fr}"],
             ["the sides of border-block are merged with its sets", "a{border-block-start:1px solid blue;border-block-end:1px solid;border-block-width:2px}", "a{border-block-start:blue solid 2px;border-block-end:solid 2px}"],
             ["a side of border-block is merged with its longhands", "a{border-block-start:1px solid red;border-block-start-color:blue}", "a{border-block-start:blue solid 1px}"],
             ["a longhand of a side with var() is not merged into the side", "a{border-block-start:solid;border-block-start-style:var(--x)}", "a{border-block-start:solid;border-block-start-style:var(--x)}"],

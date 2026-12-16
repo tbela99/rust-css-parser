@@ -58,4 +58,4 @@ function cwd() {
 }
 
 // the web entry point always uses the WASM backend (in node too): its arenas are WASM arenas
-export const { render, parse, parseSync, transform, transformSync } = createApi({ load, cwd, runtime: await getRuntime("wasm") });
+export const { render, parse, parseSync, transform, transformSync, bundle } = createApi({ load, cwd, runtime: await getRuntime("wasm") });

@@ -12,7 +12,7 @@ use crate::syntax::constants::{
 };
 use crate::syntax::color::utils::validate::{leaf_operand, math_type_at, ColorStatus, MathType};
 use crate::syntax::color::utils::color_type::{alias_color_space, is_hdr_color};
-use crate::syntax::syntax::{find_unknown_unit, get_color_status, is_color, is_color_name, is_valid_color, is_white_space, parse_color, renamed_standard_properties};
+use crate::syntax::syntax::{find_unknown_unit, get_color_status, is_color, is_color_name, is_valid_color, is_white_space, parse_color, renamed_prefixed_properties, renamed_standard_properties};
 use crate::types::ErrorDescription;
 use crate::validation::config::{get_parsed_syntax, get_syntax_rule};
 use crate::validation::match_::{match_declaration_syntax, token_location, trim_array, validation_cache, Syntax};
@@ -504,6 +504,19 @@ fn get_declaration_syntax(lower_nam: &str, is_at_rule: bool, pn: Option<&str>) -
     syntax_rules
 }
 
+/// `isVendorPrefixed()`: true if a value token is vendor prefixed: an identifier or a function whose name starts with a
+/// vendor prefix, `-webkit-box`, `-moz-calc()`
+fn is_vendor_prefixed(arena: &AstArena, token: u32) -> bool {
+    let typ = arena.data_types.get(token);
+    if typ != EnumToken::IdenTokenType && !crate::syntax::constants::is_function_type(typ) && !is_function_def_type(typ) {
+        return false;
+    }
+    arena.with_string(arena.string_value.get(token), |value| {
+        let bytes = value.as_bytes();
+        bytes.first() == Some(&b'-') && bytes.get(1) != Some(&b'-') && value.get(2..).is_some_and(|rest| rest.contains('-'))
+    })
+}
+
 /// parse a declaration: the name token followed by the colon and the value tokens
 pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option<u32>, options: &ParserOptions, errors: &mut Vec<ErrorDescription>) -> u32 {
     let t = |x: u32| arena.data_types.get(x);
@@ -550,6 +563,28 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
     // the value tokens, trimmed in place: the buffer of the caller is reused for the next statement
     tokens.truncate(end);
     tokens.drain(..start.min(end));
+    // an Internet Explorer 10 flexbox property is renamed when its value does not contain a vendor prefixed value:
+    // `-ms-flex-pack: justify` is `justify-content: space-between`. it precedes the standard property, it is dropped as
+    // a duplicate. with the validation, the renamed value matches the syntax of the standard property
+    let prefixed = renamed_prefixed_properties(&lowercase(&nam))
+        .filter(|_| !tokens.iter().any(|&token| is_vendor_prefixed(arena, token)));
+    if let (Some((standard, values)), Some(&first)) = (prefixed, tokens.first()) {
+        let value = arena.string_value.get(first);
+        if t(first) == EnumToken::IdenTokenType {
+            if let Some(renamed) = values(&lowercase(&arena.resolve_string(value))) {
+                arena.string_value.set(first, arena.intern_string(renamed));
+            }
+        }
+        let matched = !validate
+            || get_declaration_syntax(standard, is_at_rule, pn)
+                .is_some_and(|rules| crate::validation::match_::match_declaration_syntax(arena, &rules, tokens, options).success);
+        if matched {
+            nam = SharedStr::from(standard);
+            arena.string_value.set(name, arena.intern_string(&nam));
+        } else {
+            arena.string_value.set(first, value);
+        }
+    }
     let lower_nam = lowercase(&nam);
     // a dimension whose unit is not known: the declaration is unknown, like a rule that contains an unknown pseudo
     // (`width: 10foo`). it is preserved in lenient mode, rejected otherwise, whatever the value of `validation`: its
@@ -1035,7 +1070,7 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
             crate::parser::declaration::remap::remap_units_of(&lowercase(&nam)),
         );
     }
-    // the hdr colors of a valid declaration are lowered, see Features::HDR_COLORS
+    // the hdr colors of a valid declaration are lowered, see Features::LOWER_HDR_COLORS
     let lowers_hdr_color = hdr_color && (state == EnumAstNodeStatus::Validated || state == EnumAstNodeStatus::Unvalidated);
     if has_important_flag {
         state |= EnumAstNodeStatus::ImportantDeclaration;

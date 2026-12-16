@@ -1580,11 +1580,17 @@ impl Grammar {
             }
             let value = self.minify(context, name, item.get(name).cloned().unwrap_or_default());
             // a value of the longhand that is not a value of the shorthand: `font-width: 80%`, several values of a
-            // longhand of a single value (`border-width: 1px 2px`)
-            if (value.len() > 1 && !property.multiple && !property.separator && property.modifiers.is_none() && !property.is_box)
-                || !value.iter().all(|&token| {
-                    self.accepts(context, name, token) || (context.arena.data_types.get(token) == EnumToken::CommaTokenType && property.separator)
-                })
+            // longhand of a single value (`border-width: 1px 2px`). the initial value of a longhand is omitted, it is
+            // not matched: `grid-auto-rows: auto` in `grid: 1fr / 2fr` (`auto` is a track size of the template)
+            if !(!property.required
+                && !property.keep_default
+                && item.has(name)
+                && self.is_default(context, name, item.get(name).map(|v| v.as_slice()).unwrap_or(&[]))
+                && self.is_omitted(context, name, &value, &item))
+                && ((value.len() > 1 && !property.multiple && !property.separator && property.modifiers.is_none() && !property.is_box)
+                    || !value.iter().all(|&token| {
+                        self.accepts(context, name, token) || (context.arena.data_types.get(token) == EnumToken::CommaTokenType && property.separator)
+                    }))
             {
                 return None;
             }

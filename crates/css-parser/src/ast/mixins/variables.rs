@@ -14,7 +14,7 @@ use crate::options::{ConvertColor, ParserOptions};
 use crate::parser::declaration::JsMap;
 use crate::parser::parse::parse_declarations;
 use crate::parser::source::SourceFile;
-use crate::printer::render::render_value;
+use crate::printer::render::{is_fused, render_value};
 use crate::validation::match_::{create_validation_context, match_all_syntaxes, Syntax};
 use crate::validation::parser::parse::parse_syntax;
 use std::cell::RefCell;
@@ -226,12 +226,17 @@ thread_local! {
     static RENDER_OPTIONS: ParserOptions = ParserOptions { convert_color: Some(ConvertColor::Bool(false)), ..Default::default() };
 }
 
-/// render tokens
+/// render tokens. the value that replaces a function is not merged with the tokens around it: `--style()red` is
+/// `solid red`
 pub fn render(arena: &AstArena, tokens: &[u32]) -> String {
     RENDER_OPTIONS.with(|options| {
         let mut result = String::new();
         for &token in tokens {
+            let offset = result.len();
             result.push_str(&render_value(arena, token, options));
+            if is_fused(&result, offset) {
+                result.insert(offset, ' ');
+            }
         }
         result
     })

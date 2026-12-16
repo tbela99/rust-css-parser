@@ -45,6 +45,8 @@ pub struct ParseResultStats {
     pub module: Option<Millis>,
     pub total: Millis,
     pub imports: Vec<ParseResultStats>,
+    /// the stats of the inputs that follow the first input, when the input is an array. `bytes_in` counts every input
+    pub inputs: Option<Vec<ParseResultStats>>,
     pub nodes_count: u64,
     pub tokens_count: u64,
 }
@@ -86,6 +88,33 @@ pub fn create_at_rule_node(
     let node = arena.create_at_rule(typ, StrOrId::Id(arena.name.get(at_rule)), StrOrId::Str(val), block, Some(tokens), state, Some(errors));
     arena.span_location(node, at_rule, end);
     node
+}
+
+/// an @import is at the beginning of the stylesheet: only comments, `@charset`, `@layer` statements and other `@import`
+/// rules precede it. the inputs of an array are parsed into the same stylesheet: an @import is checked against the
+/// beginning of its input. `input_start`: the last node of the stylesheet before the input, 0 for the first input
+fn is_import_position(arena: &AstArena, context: u32, input_start: u32) -> bool {
+    if arena.data_types.get(context) != EnumToken::StyleSheetNodeType {
+        return false;
+    }
+    let mut node = arena.last_child.get(context);
+    while node != 0 && node != input_start {
+        let typ = arena.data_types.get(node);
+        let allowed = typ == EnumToken::CommentNodeType
+            || typ == EnumToken::CDOCOMMNodeType
+            || (typ == EnumToken::AtRuleNodeType && {
+                let name = arena.name.get(node);
+                arena.string_equals_ignore_case(name, "charset")
+                    || arena.string_equals_ignore_case(name, "import")
+                    // a @layer statement, not a @layer block
+                    || (arena.string_equals_ignore_case(name, "layer") && arena.flags.get(node) & EnumAstNodeStatus::HasChildren == 0)
+            });
+        if !allowed {
+            return false;
+        }
+        node = arena.previous_sibling.get(node);
+    }
+    true
 }
 
 /// allocate a comment node from a comment token
@@ -345,11 +374,152 @@ pub fn parse_node(
         errors.push(error);
     } else if options.lenient == Some(true) || t(node) == EnumToken::DeclarationNodeType {
         arena.append_child_list(context, &[node]);
+        if context_type == EnumToken::RuleNodeType {
+            drop_fast_duplicate(arena, context, node, options);
+        }
     }
     if arena.flags.get(node) & INVALID_STATES != 0 {
         invalid_nodes.push(node);
     }
     None
+}
+
+/// the declarations of the rule being parsed (see drop_fast_duplicate): the arena (its address), the rule
+#[derive(Default)]
+struct FastDeclarations {
+    arena: usize,
+    rule: u32,
+    /// the declarations, by lowercase name id
+    declarations: std::collections::HashMap<u32, u32>,
+    /// the `-ms-` aliases that are not renamed, by name of the standard property
+    ms_aliases: std::collections::HashMap<&'static str, Vec<u32>>,
+    /// the standard properties that have `-ms-` aliases
+    ms_standards: std::collections::HashSet<&'static str>,
+}
+
+impl FastDeclarations {
+    fn clear(&mut self) {
+        self.declarations.clear();
+        self.ms_aliases.clear();
+        self.ms_standards.clear();
+    }
+}
+
+thread_local! {
+    static FAST_DECLARATIONS: std::cell::RefCell<FastDeclarations> = std::cell::RefCell::new(FastDeclarations::default());
+}
+
+/// the standard properties of the `-ms-` aliases: `align-items`, `justify-content`...
+fn renamed_standard_name(name: &str) -> Option<&'static str> {
+    ["align-items", "align-self", "align-content", "justify-content"].into_iter().find(|n| *n == name)
+}
+
+/// `dropFastDuplicate()`: the declarations of a rule are tracked while it is parsed:
+///
+/// the `-ms-` aliases of a standard property are dropped when the rule contains the standard property (see
+/// `renamed_prefixed_properties()`): `-ms-flex-pack: -ms-foo; justify-content: center` is `justify-content: center`
+///
+/// the fast mode does not minify the ast: the duplicate declarations are dropped, the declaration that follows wins,
+/// following the rules of `PropertyList::add_declaration` without the shorthands:
+/// - the invalid, unknown and preserved declarations, the custom properties, `composes` and the declarations of the
+///   properties preserved by `preserveDeclarations` or `removeDuplicateDeclarations` are kept
+/// - a declaration is dropped when it follows an `!important` declaration of the same property and it is not
+///   `!important`: `color: red !important; color: blue` is `color: red!important`
+/// - `all` resets every property: the declarations that precede it are kept
+///
+/// the names are tracked for the rule being parsed: the declarations that follow a nested rule are not compared with
+/// the declarations that precede it
+fn drop_fast_duplicate(arena: &AstArena, rule: u32, declaration: u32, options: &ParserOptions) {
+    use crate::ast::types::Features;
+    use crate::options::RemoveDuplicateDeclarations;
+    use crate::syntax::syntax::renamed_prefixed_properties;
+    let t = |x: u32| arena.data_types.get(x);
+    if t(declaration) != EnumToken::DeclarationNodeType {
+        return;
+    }
+    FAST_DECLARATIONS.with(|state| {
+        let mut state = state.borrow_mut();
+        let arena_key = arena as *const AstArena as usize;
+        let previous_sibling = arena.previous_sibling.get(declaration);
+        // the first child of the rule, or a nested rule precedes the declaration: the names are tracked again
+        if state.arena != arena_key
+            || state.rule != rule
+            || previous_sibling == 0
+            || !matches!(t(previous_sibling), EnumToken::DeclarationNodeType | EnumToken::CommentNodeType)
+        {
+            state.clear();
+            state.arena = arena_key;
+            state.rule = rule;
+        }
+        let name = arena.resolve_string(arena.name.get(declaration));
+        if equals_ignore_case("all", &name) {
+            state.clear();
+            return;
+        }
+        let key = arena.lower_string_id(arena.name.get(declaration));
+        let lower = arena.resolve_string(key);
+        // a `-ms-` alias that is not renamed
+        if let Some((standard, _)) = if name.starts_with('-') { renamed_prefixed_properties(&lower) } else { None } {
+            if state.ms_standards.contains(standard) {
+                arena.detach(declaration);
+            } else {
+                state.ms_aliases.entry(standard).or_default().push(declaration);
+            }
+            return;
+        }
+        if let Some(standard) = renamed_standard_name(&lower) {
+            state.ms_standards.insert(standard);
+            if let Some(aliases) = state.ms_aliases.remove(standard) {
+                for node in aliases {
+                    if arena.parents.get(node) == rule {
+                        arena.detach(node);
+                    }
+                }
+            }
+        }
+        if options.fast_mode != Some(true) {
+            return;
+        }
+        let preserved: &[String] = match &options.remove_duplicate_declarations {
+            Some(RemoveDuplicateDeclarations::Bool(false)) => return,
+            Some(RemoveDuplicateDeclarations::Bool(true)) => &[],
+            Some(RemoveDuplicateDeclarations::Names(names)) => {
+                if !options.has_feature(Features::REMOVE_DUPLICATE_DECLARATIONS) {
+                    return;
+                }
+                names
+            }
+            None => {
+                if !options.has_feature(Features::REMOVE_DUPLICATE_DECLARATIONS) {
+                    return;
+                }
+                &[]
+            }
+        };
+        if arena.flags.get(declaration)
+            & (EnumAstNodeStatus::Invalid | EnumAstNodeStatus::Unknown | EnumAstNodeStatus::ValidationFailed | EnumAstNodeStatus::Preserve)
+            != 0
+            || equals_ignore_case("composes", &name)
+            // the custom properties are kept, like the minified ast does
+            || name.starts_with("--")
+            || options.preserve_declarations.as_ref().is_some_and(|names| names.iter().any(|n| **n == *name))
+            || preserved.iter().any(|n| **n == *name)
+        {
+            return;
+        }
+        if let Some(&previous) = state.declarations.get(&key) {
+            if arena.parents.get(previous) == rule {
+                if arena.flags.get(previous) & EnumAstNodeStatus::ImportantDeclaration != 0
+                    && arena.flags.get(declaration) & EnumAstNodeStatus::ImportantDeclaration == 0
+                {
+                    arena.detach(declaration);
+                    return;
+                }
+                arena.detach(previous);
+            }
+        }
+        state.declarations.insert(key, declaration);
+    });
 }
 
 /// detach the invalid nodes. the unknown nodes are kept in lenient mode
@@ -615,7 +785,8 @@ pub fn parse_at_rule(
             errors.extend(result.errors.iter().cloned());
             let options = no_color(options);
             at_rule_end = last_or(&tokens, at_rule);
-            let state = if success { EnumAstNodeStatus::Validated } else { EnumAstNodeStatus::ValidationFailed };
+            // an invalid custom media query is not inlined, see Features::INLINE_CUSTOM_MEDIA
+            let state = if result.success { EnumAstNodeStatus::Validated } else { EnumAstNodeStatus::ValidationFailed };
             let node_errors = if result.success { Vec::new() } else { result.errors };
             trim_white_space_tokens(arena, &mut tokens);
             let val = render_tokens(arena, &tokens, Some(&options));
@@ -688,7 +859,17 @@ pub fn parse_at_rule(
             Some(create_at_rule_node(arena, at_rule, EnumToken::AtRuleNodeType, &at_rule_tokens, state, if valid { Vec::new() } else { result.errors }, at_rule_end, &val, parse_as_block))
         }
         "import" => {
-            let (ok, result_errors) = match_at_rule_import_syntax(arena, at_rule, stream, options);
+            let (mut ok, mut result_errors) = match_at_rule_import_syntax(arena, at_rule, stream, options);
+            // an @import precedes the other rules of the stylesheet: it is invalid, it is not resolved
+            if ok && !is_import_position(arena, context, options.input_start.unwrap_or(0)) {
+                ok = false;
+                result_errors.push(drop_error(
+                    arena,
+                    "@import is only valid at the beginning of the stylesheet, after @charset and @layer statements".into(),
+                    at_rule,
+                    options,
+                ));
+            }
             if !result_errors.is_empty() {
                 errors.extend(result_errors.iter().cloned());
             } else if stream.first().is_some_and(|&f| {
@@ -1102,6 +1283,38 @@ pub fn parse_string_with(arena: &AstArena, src: &str, options: Option<&ParserOpt
         }
     }
     mapped
+}
+
+/// parse the prelude of an at-rule: the at-rule is parsed and validated like the at-rules of a stylesheet. the node is
+/// not attached, it has no children. `parse_at_rule_prelude(arena, "media", "(color) or (hover)", context, options)`
+pub fn parse_at_rule_prelude(
+    arena: &AstArena,
+    name: &str,
+    prelude: &str,
+    context: u32,
+    options: &ParserOptions,
+    errors: &mut Vec<ErrorDescription>,
+) -> Option<u32> {
+    let file = options.source.as_ref().and_then(|s| s.file.clone()).unwrap_or_else(|| Rc::from(""));
+    let source = SourceFile::new(Rc::from(""), Vec::new(), Some(file));
+    let mut tokenizer = Tokenizer::new(create_parse_info(Some(&CssInput::from(format!("@{} {}", name, prelude))), source.clone()));
+    let mut tokens: Vec<u32> = Vec::new();
+    while tokenizer.typ != Some(EnumToken::EOF) {
+        tokenizer.next();
+        // tokens parsed from a string have no location
+        tokens.push(allocate_token(arena, &mut tokenizer, -1));
+    }
+    // the EOF token and the whitespace before it
+    while let Some(&last) = tokens.last() {
+        if !matches!(arena.data_types.get(last), EnumToken::EOFTokenType | EnumToken::WhitespaceTokenType) {
+            break;
+        }
+        tokens.pop();
+        arena.recycle(last);
+    }
+    let mut options = options.clone();
+    options.source = Some(source);
+    parse_at_rule(arena, &mut tokens, context, &options, errors, Some(true))
 }
 
 fn parse_error(arena: &AstArena, message: String, node: Option<u32>, options: Option<&ParserOptions>) -> ErrorDescription {

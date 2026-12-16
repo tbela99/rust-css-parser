@@ -2,7 +2,7 @@
 
 use crate::ast::types::EnumToken;
 use crate::syntax::syntax::minify_number;
-use crate::utils::number::js_number_to_string;
+use crate::utils::number::{js_number_to_string, js_round};
 
 /// a number or a fraction `[numerator, denominator]`
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,7 +30,6 @@ pub fn gcd(x: f64, y: f64) -> f64 {
     x
 }
 
-/// compute an arithmetic operation. fractions are returned when shorter than the decimal value
 /// the fraction with the shortest rendered value, the reduced one when the lengths are equal
 fn shortest_fraction(original: (f64, f64), reduced: (f64, f64)) -> (f64, f64) {
     let original_length = minify_number(original.0).len() + minify_number(original.1).len();
@@ -38,6 +37,7 @@ fn shortest_fraction(original: (f64, f64), reduced: (f64, f64)) -> (f64, f64) {
     if original_length < reduced_length { original } else { reduced }
 }
 
+/// compute an arithmetic operation. non-integer quotients are kept as fractions
 pub fn compute(a: NumOrFraction, b: NumOrFraction, op: u8) -> NumOrFraction {
     // NaN and the infinities are not fractions
     if matches!(a, NumOrFraction::Num(n) if !n.is_finite()) || matches!(b, NumOrFraction::Num(n) if !n.is_finite()) {
@@ -96,12 +96,8 @@ pub fn compute(a: NumOrFraction, b: NumOrFraction, op: u8) -> NumOrFraction {
     if a2.1 == 1.0 {
         return NumOrFraction::Num(a2.0);
     }
-    let result = a2.0 / a2.1;
-    if minify_number(result).len() <= minify_number(a2.0).len() + 1 + minify_number(a2.1).len() {
-        NumOrFraction::Num(result)
-    } else {
-        NumOrFraction::Fraction(a2.0, a2.1)
-    }
+    let val = shortest_fraction((l2, r2), a2);
+    NumOrFraction::Fraction(val.0, val.1)
 }
 
 /// the number of decimals of the non integer values, 0 when they are all integers
@@ -109,7 +105,13 @@ pub fn rem(a: &[f64]) -> usize {
     if a.iter().any(|i| !(i.is_finite() && i.fract() == 0.0)) {
         return a
             .iter()
-            .map(|&b| js_number_to_string(b).split('.').nth(1).map_or(0, |d| d.len()))
+            .map(|&b| {
+                let value = js_number_to_string(b).to_lowercase();
+                let mut parts = value.split('e');
+                let decimals = parts.next().and_then(|mantissa| mantissa.split('.').nth(1)).map_or(0, |d| d.len() as i64);
+                let exponent = parts.next().and_then(|e| e.parse::<i64>().ok()).unwrap_or(0);
+                (decimals - exponent).max(0) as usize
+            })
             .fold(0, usize::max);
     }
     0
@@ -117,10 +119,23 @@ pub fn rem(a: &[f64]) -> usize {
 
 /// simplify a fraction
 pub fn simplify(a: f64, b: f64) -> (f64, f64) {
-    let g = gcd(a, b);
-    if g > 1.0 {
-        (a / g, b / g)
-    } else {
-        (a, b)
+    if !a.is_finite() || !b.is_finite() || b == 0.0 {
+        return (a, b);
     }
+    let (a, b) = if b < 0.0 { (-a, -b) } else { (a, b) };
+    let scale = 10f64.powi(rem(&[a, b]) as i32);
+    let numerator = js_round(a * scale);
+    let denominator = js_round(b * scale);
+    if !is_safe_integer(numerator) || !is_safe_integer(denominator) || denominator == 0.0 {
+        let g = gcd(a, b);
+        return if g > 1.0 { (a / g, b / g) } else { (a, b) };
+    }
+    let g = gcd(numerator, denominator);
+    let fraction = if g > 1.0 { (numerator / g, denominator / g) } else { (numerator, denominator) };
+    if fraction.1 == 1.0 { fraction } else { shortest_fraction((a, b), fraction) }
+}
+
+/// `Number.isSafeInteger()` of a rounded number
+fn is_safe_integer(v: f64) -> bool {
+    v.abs() <= 9007199254740991.0
 }

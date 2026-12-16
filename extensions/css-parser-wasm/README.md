@@ -3,6 +3,10 @@
 )](https://jsr.io/@tbela99/rust-css-parser-wasm) [![cov](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Ftbela99.github.io%2Fcss-parser%2Fcoverage%2Fcoverage-summary.json&query=total.branches.pct&suffix=%25&label=coverage)](https://github.com/tbela99/rust-css-parser-wasm/actions) [![Doc](https://tbela99.github.io/css-parser/docs/coverage.svg)](https://tbela99.github.io/css-parser/docs) [![NPM Downloads](https://img.shields.io/npm/dm/%40tbela99%2Frust-css-parser-wasm)](https://www.npmjs.com/package/@tbela99/rust-css-parser-wasm) [![bundle size](https://img.shields.io/bundlejs/size/%40tbela99/rust-css-parser-wasm
 )](https://www.npmjs.com/package/@tbela99/rust-css-parser-wasm)
 
+<!-- [![napi](https://data.jsdelivr.com/v1/package/npm/@tbela99/rust-css-parser-napi/badge)](https://www.jsdelivr.com/package/npm/@tbela99/rust-css-parser-napi) 
+
+[![wasm](https://data.jsdelivr.com/v1/package/npm/@tbela99/rust-css-parser-wasm/badge)](https://www.jsdelivr.com/package/npm/@tbela99/rust-css-parser-wasm)  -->
+
 # @tbela99/rust-css-parser-wasm
 
 A fast CSS parser, validator, minifier and formatter for Node.js, Deno, Bun and the browser.

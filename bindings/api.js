@@ -8,6 +8,8 @@ import { ModuleScopeEnumOptions } from "./ast/types.js";
 import { ResponseType } from "./enums-extra.js";
 import { formatStats, RenderResult, TransformResult } from "./printer/result.js";
 import { renderResult } from "./printer/render.js";
+import { resolveFeatures } from "./parser/feature-options.js";
+import { rethrowParseError } from "./parser/parse.js";
 
 export { readAll };
 
@@ -128,6 +130,34 @@ function streamArguments(input, options) {
 }
 
 /**
+ * the first input of an array, and the inputs merged into its stylesheet: `[{stream, src}]`
+ * @param input
+ * @param src the file of the inputs
+ */
+function splitInputs(input, src) {
+    if (!Array.isArray(input)) {
+        return [input, undefined];
+    }
+
+    return [input[0] ?? "", input.slice(1).map((stream) => ({ stream, src: src ?? "" }))];
+}
+
+/**
+ * the inputs merged into the stylesheet are read by rust as a whole: a stream is read first
+ * @param inputs
+ */
+async function readInputs(inputs) {
+    return inputs == null
+        ? inputs
+        : Promise.all(
+              inputs.map(async ({ stream, src }) => ({
+                  stream: typeof ReadableStream !== "undefined" && stream instanceof ReadableStream ? await new Response(stream).arrayBuffer() : stream,
+                  src,
+              })),
+          );
+}
+
+/**
  * @param host `{ load, cwd(), runtime }`: the default loader, the current directory of the platform and the runtime of
  * the backend (the default runtime when it is not set)
  */
@@ -140,7 +170,7 @@ export function createApi(host) {
     }
 
     function parseSync(...args) {
-        const [stream, options] = splitArguments(args, false);
+        const [input, options] = splitArguments(args, false);
 
         options?.signal?.throwIfAborted();
 
@@ -148,11 +178,15 @@ export function createApi(host) {
             validateSyncArguments(options);
         }
 
-        return parseResult(rt.call("parseSync", stream, { ...options, cwd: options?.cwd ?? host.cwd() }));
+        // the inputs of an array are merged into the stylesheet of the first input
+        const [stream, inputs] = splitInputs(input, options?.src);
+        const opts = { ...options, inputs, cwd: options?.cwd ?? host.cwd() };
+
+        return registerAppender(parseResult(rt.call("parseSync", stream, opts)), opts);
     }
 
     function transformSync(...args) {
-        const [stream, opts] = splitArguments(args, false);
+        const [input, opts] = splitArguments(args, false);
 
         opts?.signal?.throwIfAborted();
 
@@ -161,9 +195,16 @@ export function createApi(host) {
         }
 
         const options = transformDefaults(opts);
+        // the inputs of an array are merged into the stylesheet of the first input
+        const [stream, inputs] = splitInputs(input, options.src);
 
+        options.inputs = inputs;
         options.cwd ??= host.cwd();
-        return transformResult(rt.call("transformSync", stream, options));
+
+        const result = transformResult(rt.call("transformSync", stream, options));
+
+        registerAppender(result, options);
+        return result;
     }
 
     function loadFile(file, options) {
@@ -174,18 +215,43 @@ export function createApi(host) {
         );
     }
 
+    /**
+     * the files of an array are loaded concurrently: the first file and the files merged into its stylesheet
+     * @param file
+     * @param options
+     */
+    async function loadFiles(file, options) {
+        const files = Array.isArray(file) ? file : [file];
+        const streams = await Promise.all(files.map((file) => loadFile(file, options)));
+
+        return [streams[0] ?? "", files[0], streams.slice(1).map((stream, index) => ({ stream, src: files[index + 1] }))];
+    }
+
     async function parse(...args) {
-        const [stream, options = {}, file] = splitArguments(args, true);
+        const [input, options = {}, file] = splitArguments(args, true);
 
         options.signal?.throwIfAborted();
 
         if (file != null) {
-            return loadFile(file, options).then((stream) => parse(stream, { src: file, ...options }));
+            const [stream, src, inputs] = await loadFiles(file, options);
+
+            return parse(stream, { src, ...options, inputs });
         }
 
-        const result = await rt.run(
-            rt.call("parse", ...streamArguments(stream, { ...options, load: options.load ?? load, cwd: options.cwd ?? host.cwd() })),
-        );
+        // the inputs of an array are merged into the stylesheet of the first input
+        const [stream, inputs] = Array.isArray(input) ? splitInputs(input, options.src) : [input, options.inputs];
+        const opts = { ...options, inputs: await readInputs(inputs), load: options.load ?? load, cwd: options.cwd ?? host.cwd() };
+
+        return registerAppender(await parseInput(stream, opts), opts);
+    }
+
+    /**
+     * parse a css input, see {@link parse}
+     * @param stream
+     * @param options
+     */
+    async function parseInput(stream, options) {
+        const result = await rt.run(rt.call("parse", ...streamArguments(stream, options))).catch(rethrowParseError);
 
         // the signal is checked before the result is returned
         options.signal?.throwIfAborted();
@@ -193,29 +259,79 @@ export function createApi(host) {
         return parseResult(result);
     }
 
+    /**
+     * register the parser of `arena.appendText()` and `arena.appendFile()`: the css is parsed with the options of
+     * the stylesheet, and its nodes are appended to the stylesheet. the arena keeps a copy of the options
+     * @param result the stylesheet
+     * @param options the options of the stylesheet
+     */
+    function registerAppender(result, options) {
+        const stored = { ...options, inputs: undefined };
+        // the deprecated options are resolved once: their warnings are not reported again
+        resolveFeatures(stored);
+
+        const append = (stream, src) =>
+            parseInput(stream, {
+                ...stored,
+                load: stored.load ?? load,
+                src: src ?? stored.src,
+                arena: result.arena,
+                // the nodes are appended to the stylesheet, its imports that are not resolved are dropped
+                appendTo: result.ast,
+            });
+
+        result.arena.appender = {
+            text: (input) => append(input, undefined),
+            file: (file) => loadFile(file, stored).then((stream) => append(stream, file)),
+        };
+
+        return result;
+    }
+
     async function transform(...args) {
-        const [stream, opts = {}, file] = splitArguments(args, true);
+        const [input, opts = {}, file] = splitArguments(args, true);
 
         opts.signal?.throwIfAborted();
 
         if (file != null) {
-            return loadFile(file, opts).then((stream) => transform(stream, { src: file, ...opts }));
+            const [stream, src, inputs] = await loadFiles(file, opts);
+
+            return transform(stream, { src, ...opts, inputs });
         }
 
         const options = transformDefaults(opts);
+        // the inputs of an array are merged into the stylesheet of the first input
+        const [stream, inputs] = Array.isArray(input) ? splitInputs(input, options.src) : [input, options.inputs];
 
+        options.inputs = await readInputs(inputs);
         options.load ??= load;
         options.cwd ??= host.cwd();
 
-        const result = await rt.run(rt.call("transform", ...streamArguments(stream, options)));
+        const result = await rt.run(rt.call("transform", ...streamArguments(stream, options))).catch(rethrowParseError);
 
         // the signal is checked before the result is returned
         options.signal?.throwIfAborted();
 
-        return transformResult(result);
+        const transformed = transformResult(result);
+
+        registerAppender(transformed, options);
+        return transformed;
     }
 
-    return { render, parse, parseSync, transform, transformSync };
+    /**
+     * bundle css files: the files are merged into one stylesheet and the imports are resolved
+     * (`options.resolveImport ?? true`), see transform()
+     * @param input a file, an array of files, or the options of transform() (`{file}` or `{input}`). a string or an array
+     * is a list of files, never css: css text is passed with `{input}`
+     * @param options
+     */
+    async function bundle(input, options = {}) {
+        const args = typeof input === "string" || Array.isArray(input) ? { file: input, ...options } : { ...input, ...options };
+
+        return transform({ ...args, resolveImport: args.resolveImport ?? true });
+    }
+
+    return { render, parse, parseSync, transform, transformSync, bundle };
 }
 
 export { isIcss, RenderResult, TransformResult };

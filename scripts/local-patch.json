@@ -1024,6 +1024,10 @@
           "type": "number",
           "status": "deprecated"
         },
+        "-webkit-min-device-pixel-ratio": {
+          "type": "number",
+          "status": "deprecated"
+        },
         "-webkit-transform-3d": {
           "type": "boolean",
           "values": [
@@ -1039,10 +1043,6 @@
             1
           ],
           "status": "non-standard"
-        },
-        "-webkit-min-device-pixel-ratio": {
-          "type": "number",
-          "status": "deprecated"
         }
       },
       "-moz-": {
@@ -1088,6 +1088,10 @@
       },
       "-o-": {
         "-o-device-pixel-ratio": {
+          "type": "number",
+          "status": "obsolete"
+        },
+        "-o-min-device-pixel-ratio": {
           "type": "number",
           "status": "obsolete"
         }
@@ -1362,6 +1366,7 @@
     "-webkit-padding-before": "padding-block-start",
     "-webkit-padding-end": "padding-inline-end",
     "-webkit-padding-start": "padding-inline-start",
+    "-o-min-device-pixel-ratio": "min-resolution",
     "-webkit-min-device-pixel-ratio": "min-resolution",
     "-webkit-max-device-pixel-ratio": "max-resolution",
     "-webkit-font-smoothing": "font-smooth",

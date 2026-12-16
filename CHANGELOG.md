@@ -3,6 +3,12 @@
 The changes of the port. The changes of the parser itself are in the changelog of
 [@tbela99/css-parser](https://github.com/tbela99/css-parser/blob/master/CHANGELOG.md): the port follows its versions.
 
+# v2.6.0
+
+## Fix
+
+- [x] options: `preserveDeclarations` was ignored: `transformSync('.a{color:red;color:blue}', {preserveDeclarations: 'color'})` dropped `color:red`
+
 # v2.5.0
 
 ## Packages

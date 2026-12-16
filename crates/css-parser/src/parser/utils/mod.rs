@@ -10,6 +10,7 @@ pub mod config;
 pub mod eq;
 pub mod token;
 pub mod type_;
+pub mod nth;
 pub mod selector;
 pub mod declaration;
 pub mod at_rule_generic;

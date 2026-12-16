@@ -772,8 +772,39 @@ if (typeof Symbol.dispose === "symbol") {
 }
 
 export class AstArena extends Arena {
+    /**
+     * the parser of appendText() and appendFile(): registered by parse(), parseSync(), transform() and
+     * transformSync() with the options of the stylesheet
+     * @internal
+     */
+    appender = null;
+
     get inputLengths() {
         return call(this, "inputLengths");
+    }
+
+    /**
+     * parse css with the options of the stylesheet of the arena, and append its nodes to the stylesheet: it acts as
+     * calling parse() with the css. the options cannot be changed
+     * @param input the css: a string, an ArrayBuffer or a view of an ArrayBuffer (utf-8), or a stream
+     * @returns the stylesheet (`ast`) with the errors and the stats of the css
+     */
+    appendText(input) {
+        return this.appender == null
+            ? Promise.reject(new Error("appendText(): the arena was not created by the parser"))
+            : this.appender.text(input);
+    }
+
+    /**
+     * load a file with the loader of the stylesheet, parse it with the options of the stylesheet and append its nodes
+     * to the stylesheet: it acts as calling parse() with the file
+     * @param file the path or the url of the file
+     * @returns the stylesheet (`ast`) with the errors and the stats of the file
+     */
+    appendFile(file) {
+        return this.appender == null
+            ? Promise.reject(new Error("appendFile(): the arena was not created by the parser"))
+            : this.appender.file(file);
     }
 
     toObject(id) {

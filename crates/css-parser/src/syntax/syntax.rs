@@ -55,6 +55,35 @@ pub fn renamed_standard_properties(name: &str) -> Option<&'static str> {
     }
 }
 
+/// `renamedPrefixedProperties`: the flexbox properties of Internet Explorer 10, the standard property and the renamed
+/// keywords (`-ms-flex-pack: justify` is `justify-content: space-between`, the other keywords are the same). the
+/// declaration is renamed when its renamed value matches the syntax of the standard property, see parse_declaration()
+pub fn renamed_prefixed_properties(name: &str) -> Option<(&'static str, fn(&str) -> Option<&'static str>)> {
+    fn flex_align(value: &str) -> Option<&'static str> {
+        match value {
+            "start" => Some("flex-start"),
+            "end" => Some("flex-end"),
+            _ => None,
+        }
+    }
+    fn flex_pack(value: &str) -> Option<&'static str> {
+        match value {
+            "start" => Some("flex-start"),
+            "end" => Some("flex-end"),
+            "justify" => Some("space-between"),
+            "distribute" => Some("space-around"),
+            _ => None,
+        }
+    }
+    match name {
+        "-ms-flex-align" => Some(("align-items", flex_align)),
+        "-ms-flex-item-align" => Some(("align-self", flex_align)),
+        "-ms-flex-line-pack" => Some(("align-content", flex_pack)),
+        "-ms-flex-pack" => Some(("justify-content", flex_pack)),
+        _ => None,
+    }
+}
+
 /// true if a unit is known, ignoring the case: `px`, `PX`, `dB`, `cqw`: the units of the syntax definitions
 /// (`validation_units`) and the units of the dimension tokens (lengths, angles, times, frequencies, resolutions, flex).
 /// a declaration whose value contains a dimension with an unknown unit is unknown (`width: 10foo`): it is preserved in
@@ -503,7 +532,7 @@ fn is_convertible(arena: &AstArena, token: u32) -> bool {
     }
     // a color function that the library does not convert (its color type is not known): `color-hdr()`, the color
     // functions added by the syntax update script. the hdr colors (`ictcp()`, `jzazbz()`, `jzczhz()`) are validated
-    // like the other colors, their conversion is opt-in: see convert_color() and Features::HDR_COLORS
+    // like the other colors, their conversion is opt-in: see convert_color() and Features::LOWER_HDR_COLORS
     if typ != EnumToken::ColorTokenType
         || arena.color_type.get(token) == ColorType::NONE
         || arena.color_type.get(token) == ColorType::CUSTOM_COLOR

@@ -329,9 +329,12 @@ impl<'o> PropertyList<'o> {
     }
 
     /// the duplicate declarations of the property are kept: the duplicates are not removed, or the property is listed
-    /// in the option `removeDuplicateDeclarations` (a string or an array of strings)
+    /// in the option `preserveDeclarations` or `removeDuplicateDeclarations` (a string or an array of strings)
     fn preserves_duplicates(&self, name: &str) -> bool {
         if !self.removes_duplicates() {
+            return true;
+        }
+        if self.options.preserve_declarations.as_ref().is_some_and(|names| names.iter().any(|n| n == name)) {
             return true;
         }
         match &self.options.remove_duplicate_declarations {
@@ -764,7 +767,7 @@ impl<'o> PropertyList<'o> {
                 let flags = arena.flags.get(node);
 
                 // the converted copy of a declaration that contains an hdr color is not removed, it does not override the
-                // declarations that precede it, see Features::HDR_COLORS
+                // declarations that precede it, see Features::LOWER_HDR_COLORS
                 if arena.data_types.get(node) != EnumToken::DeclarationNodeType || flags & (EnumAstNodeStatus::Invalid | EnumAstNodeStatus::Preserve) != 0 {
                     continue;
                 }

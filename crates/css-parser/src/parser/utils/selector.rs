@@ -2,9 +2,11 @@
 
 use crate::ast::arena::{AstArena, StrOrId, TokenValue};
 use crate::ast::strings::{StringBuilder, StringDerived};
+use crate::utils::number::js_number_to_string;
 use crate::utils::pool::PooledVec;
 use crate::ast::types::{EnumAstNodeStatus, EnumToken};
 use crate::options::ParserOptions;
+use crate::parser::utils::nth::{is_nth_function, parse_nth};
 use crate::parser::utils::text::equals_ignore_case;
 use crate::printer::render::render_value;
 use crate::syntax::constants::{is_function_def_type, tokens_func_def_map, COMBINATORS, PSEUDO_ELEMENTS};
@@ -29,174 +31,46 @@ pub fn is_trim_white_space(t: u8) -> bool {
     )
 }
 
-/// `/^(([+-]?[0-9]*)?n)?([+-]?[0-9]+)?$/`: groups 2 and 3
-fn nth_groups(value: &str) -> Option<(Option<String>, Option<String>)> {
-    let parse_int = |s: &str| -> bool {
-        let r = s.strip_prefix(['+', '-']).unwrap_or(s);
-        !r.is_empty() && r.bytes().all(|c| c.is_ascii_digit())
-    };
-    if let Some(n) = value.find('n') {
-        let prefix = &value[..n];
-        let digits = prefix.strip_prefix(['+', '-']).unwrap_or(prefix);
-        if digits.bytes().all(|c| c.is_ascii_digit()) {
-            let rest = &value[n + 1..];
-            if rest.is_empty() {
-                return Some((Some(prefix.to_string()), None));
-            }
-            if parse_int(rest) {
-                return Some((Some(prefix.to_string()), Some(rest.to_string())));
-            }
-        }
-    }
-    if value.is_empty() {
-        return Some((None, None));
-    }
-    if parse_int(value) {
-        return Some((None, Some(value.to_string())));
-    }
-    None
-}
-
-fn js_sign(n: f64) -> f64 {
-    if n > 0.0 {
-        1.0
-    } else if n < 0.0 {
-        -1.0
-    } else {
-        n
-    }
-}
-
 /// minify the an+b expression of a pseudo class function
 pub fn minify_nth_expression(arena: &AstArena, func: u32) {
-    let t = |x: u32| arena.data_types.get(x);
     // pooled buffers: no allocation per selector function
-    let mut chi = PooledVec::new();
-    chi.extend(arena.token_iter(func));
-    let mut list = PooledVec::new();
-    let mut index: isize = 0;
-    while (index as usize) < chi.len() {
-        let c = chi[index as usize];
-        if matches!(t(c), EnumToken::CommentTokenType | EnumToken::WhitespaceTokenType) {
-            index += 1;
-            continue;
-        }
-        if t(c) == EnumToken::IdenTokenType && arena.string_equals_ignore_case(arena.string_value.get(c), "of") {
-            index -= 1;
-            break;
-        }
-        list.push(c);
-        index += 1;
-    }
-    let splice_start = |chi: &mut Vec<u32>, index: isize, items: &[u32]| {
-        let n = index.clamp(0, chi.len() as isize) as usize;
-        chi.splice(0..n, items.iter().copied());
+    let mut tokens = PooledVec::new();
+    tokens.extend(arena.token_iter(func));
+    let Some(nth) = parse_nth(arena, &tokens) else {
+        return;
     };
-    if list.len() == 2 {
-        if t(list[1]) == EnumToken::NumberTokenType {
-            if arena.numeric_value.get(list[1]) == 0.0 {
-                list.truncate(1);
-                if t(list[0]) == EnumToken::DimensionTokenType && arena.numeric_value.get(list[0]) == -2.0 {
-                    arena.numeric_value.set(list[0], 2.0);
-                }
-            } else {
-                let sign = js_sign(arena.numeric_value.get(list[1]));
-                arena.numeric_value.set(list[1], arena.numeric_value.get(list[1]) * sign);
-                let literal = arena.create_token(EnumToken::LiteralTokenType, TokenValue::Str(if sign > 0.0 { "+" } else { "-" }), None);
-                list.insert(1, literal);
-            }
-        }
-        if list.len() == 3
-            && t(list[2]) == EnumToken::NumberTokenType
-            && t(list[0]) == EnumToken::DimensionTokenType
-            && (arena.numeric_value.get(list[0]) == 2.0 || arena.numeric_value.get(list[0]) == -2.0)
-        {
-            let name = if arena.numeric_value.get(list[2]) == 1.0 {
-                Some("odd")
-            } else if arena.numeric_value.get(list[2]) == 0.0 {
-                Some("even")
-            } else {
-                None
-            };
-            if let Some(name) = name {
-                let ident = arena.create_token(EnumToken::IdenTokenType, TokenValue::Str(name), None);
-                arena.copy_location(ident, list[0]);
-                list.splice(0..3, [ident]);
-            }
-        }
-        splice_start(&mut chi, index, &list);
-    }
-    if list.len() == 1 && t(list[0]) == EnumToken::IdenTokenType && arena.string_equals_ignore_case(arena.string_value.get(list[0]), "-n") {
-        arena.string_value.set(list[0], arena.intern_string("n"));
-    }
-    if list.len() == 3
-        && t(list[0]) == EnumToken::IdenTokenType
-        && arena.with_string(arena.string_value.get(list[0]), |v| matches!(v, "n" | "-n" | "+n"))
-        && t(list[1]) == EnumToken::NextSiblingCombinatorTokenType
-        && t(list[2]) == EnumToken::NumberTokenType
-        && arena.numeric_value.get(list[2]) == 0.0
-    {
-        arena.string_value.set(list[0], arena.intern_string("n"));
-        splice_start(&mut chi, index, &[list[0]]);
-        arena.set_token_list(func, &chi);
+    // an integer is kept
+    if nth.keyword.is_none() && nth.a.is_none() {
         return;
     }
-    let token = chi.iter().copied().find(|&x| !matches!(t(x), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType));
-    if let Some(token) = token {
-        if matches!(t(token), EnumToken::IdenTokenType | EnumToken::LiteralTokenType) {
-            let val = arena.resolve_string(arena.string_value.get(token));
-            if t(token) == EnumToken::IdenTokenType && (&*val == "odd" || &*val == "even") {
-                if &*val == "even" {
-                    arena.reset_token(token, EnumToken::DimensionTokenType, TokenValue::Num(2.0), Some("n"));
-                }
-            } else if let Some((g2, g3)) = nth_groups(&val) {
-                // `matches[2] === "" ? 1 : matches[2] === "-" ? -1 : +matches[2]` (undefined -> NaN)
-                let a1 = match g2.as_deref() {
-                    Some("") => 1.0,
-                    Some("-") => -1.0,
-                    Some(s) => crate::utils::number::js_parse_number(s),
-                    None => f64::NAN,
-                };
-                let b1 = g3.map_or(f64::NAN, |s| crate::utils::number::js_parse_number(&s));
-                if b1 == 0.0 {
-                    if a1.abs() == 1.0 {
-                        arena.reset_token(token, EnumToken::IdenTokenType, TokenValue::Str("n"), None);
-                    } else {
-                        arena.reset_token(token, EnumToken::DimensionTokenType, TokenValue::Num(a1 * js_sign(a1)), Some("n"));
-                    }
-                }
-            }
-        } else if t(token) == EnumToken::DimensionTokenType {
-            let index = chi.iter().position(|&x| x == token).unwrap();
-            let mut num: Option<u32> = None;
-            let mut i = index + 1;
-            while i < chi.len() {
-                if matches!(t(chi[i]), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType) {
-                    i += 1;
-                    continue;
-                }
-                if t(chi[i]) == EnumToken::NumberTokenType {
-                    num = Some(chi[i]);
-                    break;
-                }
-                i += 1;
-            }
-            if let Some(num) = num {
-                if arena.numeric_value.get(num) == 0.0 {
-                    let end = (i + 1).min(chi.len());
-                    chi.drain(index + 1..end);
-                    if arena.numeric_value.get(token) < 0.0 {
-                        arena.numeric_value.set(token, arena.numeric_value.get(token) * -1.0);
-                    }
-                } else if arena.numeric_value.get(token) == 2.0 && arena.numeric_value.get(num).abs() == 1.0 {
-                    arena.reset_token(token, EnumToken::IdenTokenType, TokenValue::Str("odd"), None);
-                    let end = (i + 1).min(chi.len());
-                    chi.drain(index + 1..end);
-                }
-            }
+    let a = nth.a.unwrap_or(2.0);
+    let b = nth.b.unwrap_or(0.0);
+    let mut result = PooledVec::new();
+    if nth.keyword == Some("odd") || (a == 2.0 && b.abs() == 1.0) {
+        result.push(arena.create_token(EnumToken::IdenTokenType, TokenValue::Str("odd"), None));
+    } else if b < 0.0 {
+        // a single token, like the token of `n-3` and `2n-3`
+        result.push(if a.abs() == 1.0 {
+            arena.create_token(EnumToken::IdenTokenType, TokenValue::Str(&format!("{}{}", if a < 0.0 { "-n" } else { "n" }, js_number_to_string(b))), None)
+        } else {
+            arena.create_token(EnumToken::LiteralTokenType, TokenValue::Str(&format!("{}n{}", js_number_to_string(a), js_number_to_string(b))), None)
+        });
+    } else {
+        result.push(if a.abs() == 1.0 {
+            arena.create_token(EnumToken::IdenTokenType, TokenValue::Str(if a < 0.0 { "-n" } else { "n" }), None)
+        } else {
+            arena.create_token(EnumToken::DimensionTokenType, TokenValue::Num(a), Some("n"))
+        });
+        if b > 0.0 {
+            result.push(arena.create_token(EnumToken::LiteralTokenType, TokenValue::Str("+"), None));
+            result.push(arena.create_token(EnumToken::NumberTokenType, TokenValue::Num(b), None));
         }
     }
-    arena.set_token_list(func, &chi);
+    for &token in result.iter() {
+        arena.copy_location(token, tokens[0]);
+    }
+    result.extend(tokens[nth.length..].iter().copied());
+    arena.set_token_list(func, &result);
 }
 
 /// split the unicode ranges of a selector: `u+a` is the element `u` followed by the element `a`
@@ -569,13 +443,13 @@ pub fn parse_selector(arena: &AstArena, tokens: &mut Vec<u32>, context: Option<u
                             arena.set_token_list(func, &range[start..end]);
                             tokens.drain((index + 1) as usize..i as usize);
                         }
-                        if options.minify == Some(true) {
-                            let is_nth = arena.with_string(arena.string_value.get(func), |n| {
-                                matches!(n, ":nth-child" | ":nth-last-child" | ":nth-of-type" | ":nth-last-of-type")
-                            });
-                            if is_nth {
-                                minify_nth_expression(arena, func);
-                            }
+                        // parse an+b. the sign of the offset is not a token, `n+3` is `n` and `3`: the expression is also
+                        // needed when the ast is not minified
+                        let is_nth = arena.with_string(arena.string_value.get(func), |n| {
+                            is_nth_function(n)
+                        });
+                        if is_nth {
+                            minify_nth_expression(arena, func);
                         }
                         i = index;
                         stack.pop();

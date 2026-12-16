@@ -13,14 +13,17 @@ use crate::ast::types::Features;
 use crate::parser::linesmap::LineMap;
 use crate::parser::source::SourceFile;
 use crate::parser::utils::angle::to_degrees;
-use crate::parser::utils::text::equals_ignore_case;
+use crate::parser::utils::text::{equals_ignore_case, lowercase};
+use crate::ast::strings::StringFlag;
 use crate::printer::result::RenderResult;
 use crate::printer::sourcemap::SourceMap;
 use crate::printer::writer::{Writer, DEFAULT_CAPACITY};
 use crate::syntax::color::color::{convert_color, get_angle};
 use crate::syntax::color::hex::reduce_hex_value;
 use crate::syntax::color::utils::validate::{has_wild_card, is_invalid_color};
-use crate::syntax::constants::{anglePrecision, is_function_type, is_wild_card_type, url_token_matcher, PSEUDO_ELEMENTS};
+use crate::syntax::constants::{anglePrecision, hdrConversionColorType, is_function_type, is_wild_card_type, url_token_matcher, PSEUDO_ELEMENTS};
+use crate::syntax::color::utils::color_type::is_hdr_color;
+use crate::parser::lowering::lower_color;
 use crate::syntax::syntax::{
     is_color, is_white_space, minify_hdr_number, minify_number, minify_number_str, parse_color, reduce_color_stops, reduce_conic_color_stops,
     reducegradient_background_position, to_precision_angle, to_precision_value,
@@ -92,6 +95,7 @@ pub struct RenderSignature {
     /// minify values, minify, remove comments, preserve license
     flags: u8,
     convert_color: ConvertColor,
+    hdr_fallback: Option<u8>,
     indent: Box<str>,
 }
 
@@ -108,12 +112,37 @@ impl RenderSignature {
     }
 
     fn new(options: &RenderOptions) -> Self {
-        Self { flags: Self::flags(options), convert_color: Self::convert_color(options), indent: options.indent.as_deref().unwrap_or("").into() }
+        Self { flags: Self::flags(options), convert_color: Self::convert_color(options), hdr_fallback: options.hdr_fallback, indent: options.indent.as_deref().unwrap_or("").into() }
     }
 
     /// the signature of the options: no string is created
     fn matches(&self, options: &RenderOptions) -> bool {
-        self.flags == Self::flags(options) && self.convert_color == Self::convert_color(options) && *self.indent == *options.indent.as_deref().unwrap_or("")
+        self.flags == Self::flags(options)
+            && self.convert_color == Self::convert_color(options)
+            && self.hdr_fallback == options.hdr_fallback
+            && *self.indent == *options.indent.as_deref().unwrap_or("")
+    }
+}
+
+/// the rendered value of an hdr color that cannot be converted: the converted copy of the declaration is not rendered,
+/// it would not be a fallback. the character cannot be part of the css: the memoized values keep it
+const HDR_FALLBACK_FAILURE: char = '\u{0}';
+
+/// the converted copy of a declaration that contains an hdr color (`EnumAstNodeStatus::HdrColor`), rendered before it
+/// with `Features::LOWER_HDR_COLORS` (`renderHdrFallback()`): `name:value`, its hdr colors converted to `hdr_color_type`.
+/// `None` when the feature is off, when the declaration has no hdr color or when one of its hdr colors cannot be
+/// converted. the copy is not inserted in the ast: each render renders it once
+fn render_hdr_fallback(arena: &AstArena, node: u32, options: &RenderOptions, cache: &RenderCache) -> Option<String> {
+    if arena.flags.get(node) & EnumAstNodeStatus::HdrColor == 0 || !options.has_feature(Features::LOWER_HDR_COLORS) {
+        return None;
+    }
+    let fallback = RenderOptions { hdr_fallback: Some(options.hdr_color_type.unwrap_or(hdrConversionColorType)), ..options.clone() };
+    let reducer = Reducer::new(&fallback, Some(cache));
+    let rendered = render_declaration(arena, node, &fallback, cache, &reducer);
+    if rendered.contains(HDR_FALLBACK_FAILURE) {
+        None
+    } else {
+        Some(rendered.to_string())
     }
 }
 
@@ -234,6 +263,35 @@ impl<'a> Reducer<'a> {
         if !render_simple_into(arena, curr, acc) {
             acc.push_str(&render_value_with(arena, curr, o, self.cache, Some(self)));
         }
+    }
+}
+
+/// `isFused()`: true if the characters around an offset belong to the same token when the css is parsed: two names
+/// (`red` and `solid`), a number and a name or a number (`2` and `auto`, `2` and `.5`)
+pub fn is_fused(value: &str, offset: usize) -> bool {
+    let bytes = value.as_bytes();
+    if offset == 0 || offset >= bytes.len() {
+        return false;
+    }
+    // a letter, a digit, `-`, `_` or a non ascii character
+    let is_name = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_') || byte >= 0x80;
+    let (a, b) = (bytes[offset - 1], bytes[offset]);
+    is_name(a) && (is_name(b) || b == b'\\' || (a.is_ascii_digit() && b == b'.'))
+}
+
+/// `appendToken()`: append a rendered token to a value. a token that is not preceded by a whitespace may be merged with
+/// the token that precedes it, when a function is rendered as a name or a number, or when a comment is removed: they
+/// are separated by a whitespace. `rgb(255 0 0)solid` is `red solid`
+fn append_token(arena: &AstArena, value: &mut String, token: u32, append: impl FnOnce(&mut String)) {
+    let offset = value.len();
+    append(value);
+    let previous = arena.previous_sibling.get(token);
+    // most of the tokens are preceded by a whitespace or a comma: the characters are not read
+    if previous != 0
+        && !matches!(arena.data_types.get(previous), EnumToken::WhitespaceTokenType | EnumToken::CommaTokenType)
+        && is_fused(value, offset)
+    {
+        value.insert(offset, ' ');
     }
 }
 
@@ -445,12 +503,12 @@ pub fn do_render_with(arena: &AstArena, data: u32, options: &RenderOptions, mapp
     let mut map: Option<SourceMap> = None;
     if let Some(records) = sourcemaps {
         let mut sourcemap = SourceMap::new();
-        if let Some(sources) = &options.sources_map {
-            for &source_id in &records.sources {
-                if let Some(source) = sources.borrow().get(source_id) {
-                    let content = source.content.borrow().clone();
-                    sourcemap.add_source_content(source.id as i64, source.file.as_deref(), Some(&content));
-                }
+        // the sources of the parse, or the source files of the arena
+        let sources = options.sources_map.clone().unwrap_or_else(|| arena.source_files.clone());
+        for &source_id in &records.sources {
+            if let Some(source) = sources.borrow().get(source_id) {
+                let content = source.content.borrow().clone();
+                sourcemap.add_source_content(source.id as i64, source.file.as_deref(), Some(&content));
             }
         }
         let _ = sourcemap.add(&records.maps);
@@ -481,7 +539,8 @@ fn update_source_map(
     }
     if arena.flags.get(node) & EnumAstNodeStatus::HasLocation != 0 {
         let mut src_id = arena.get_source(node);
-        let sources = options.sources_map.clone().unwrap_or_default();
+        // the sources of the parse, or the source files of the arena
+        let sources = options.sources_map.clone().unwrap_or_else(|| arena.source_files.clone());
         let Some(source) = sources.borrow().get(src_id) else {
             move_location(source_location, lines_map, str, offset, None);
             return;
@@ -617,10 +676,16 @@ fn render_ast_node(
     let new_line = options.new_line.clone().unwrap_or_default();
     match typ {
         EnumToken::DeclarationNodeType => {
+            // the converted copy of a declaration that contains an hdr color is rendered before it
+            if arena.flags.get(data) & EnumAstNodeStatus::HdrColor != 0 {
+                if let Some(fallback) = render_hdr_fallback(arena, data, options, cache) {
+                    writer.write(&format!("{fallback};{new_line}{indent}"));
+                }
+            }
             write_string(arena, arena.name.get(data), writer);
             writer.write_byte(0x3a);
             writer.write(&opt_indent);
-            writer.write(&render_declaration_value(arena, data, options.minify_values == Some(true), reducer));
+            writer.write(&render_declaration_value(arena, data, options.minify_values == Some(true), reducer, beautifies(options)));
         }
         EnumToken::CommentNodeType | EnumToken::CDOCOMMNodeType => {
             let id = arena.string_value.get(data);
@@ -719,6 +784,12 @@ fn render_ast_node(
                     if !indent_sub.is_empty() {
                         writer.write(&indent_sub);
                     }
+                    // the converted copy of a declaration that contains an hdr color is written before it
+                    if arena.flags.get(node) & EnumAstNodeStatus::HdrColor != 0 {
+                        if let Some(fallback) = render_hdr_fallback(arena, node, options, cache) {
+                            writer.write(&format!("{fallback};{new_line}{indent_sub}"));
+                        }
+                    }
                     write_declaration(arena, node, options, cache, reducer, writer);
                     semicolon = true;
                     node = next;
@@ -733,7 +804,12 @@ fn render_ast_node(
                     }
                     str = arena.resolve_string(comment_id).to_string();
                 } else if node_type == EnumToken::DeclarationNodeType {
-                    str = render_declaration(arena, node, options, cache, reducer).into();
+                    let rendered: String = render_declaration(arena, node, options, cache, reducer).into();
+                    // the converted copy of a declaration that contains an hdr color is rendered before it
+                    str = match if arena.flags.get(node) & EnumAstNodeStatus::HdrColor != 0 { render_hdr_fallback(arena, node, options, cache) } else { None } {
+                        Some(fallback) => format!("{fallback};{new_line}{indent_sub}{rendered}"),
+                        None => rendered,
+                    };
                 } else {
                     let mark = writer.length();
                     if semicolon {
@@ -903,7 +979,7 @@ fn render_declaration_string(arena: &AstArena, node: u32, options: &RenderOption
         "{}:{}{}",
         arena.resolve_string(arena.name.get(node)),
         options.indent.as_deref().unwrap_or(""),
-        render_declaration_value(arena, node, options.minify_values == Some(true), reducer).trim_end()
+        render_declaration_value(arena, node, options.minify_values == Some(true), reducer, beautifies(options)).trim_end()
     )
 }
 
@@ -944,9 +1020,9 @@ fn declaration_value_at(arena: &AstArena, node: u32, options: &RenderOptions, ca
     let value = if options.minify_values == Some(true) && is_unminified_declaration(arena, node) {
         let unminified = RenderOptions { minify_values: Some(false), ..options.clone() };
         let own = Reducer::new(&unminified, Some(cache));
-        render_declaration_value(arena, node, false, &own)
+        render_declaration_value(arena, node, false, &own, beautifies(options))
     } else {
-        render_declaration_value(arena, node, options.minify_values == Some(true), reducer)
+        render_declaration_value(arena, node, options.minify_values == Some(true), reducer, beautifies(options))
     };
     let value: Rc<str> = Rc::from(value.trim_end());
     let mut m = memo.borrow_mut();
@@ -1004,7 +1080,10 @@ fn node_size(arena: &AstArena, data: u32, options: &RenderOptions, reducer: &Red
     match typ {
         EnumToken::DeclarationNodeType => {
             let (_, value) = declaration_value(arena, data, options, cache, reducer);
-            let size = arena.string_length(arena.name.get(data)) + 1 + units(opt_indent) + units(&value);
+            // the converted copy of a declaration that contains an hdr color is rendered before it
+            let fallback = if arena.flags.get(data) & EnumAstNodeStatus::HdrColor != 0 { render_hdr_fallback(arena, data, options, cache) } else { None };
+            let fallback_len = fallback.map_or(0, |fallback| units(&fallback) + 1 + new_line_len + indent_len);
+            let size = fallback_len + arena.string_length(arena.name.get(data)) + 1 + units(opt_indent) + units(&value);
             (size, value.ends_with(';'))
         }
         EnumToken::CommentNodeType | EnumToken::CDOCOMMNodeType => {
@@ -1123,13 +1202,19 @@ pub fn declaration_renders() -> usize {
 
 /// render the value tokens of a declaration with the reducer. with `minify_values`, the whitespace before
 /// `!important` and after a function is dropped
-pub fn render_declaration_value(arena: &AstArena, node: u32, minify_values: bool, reducer: &Reducer) -> String {
+/// `!!options.indent`: the output is beautified, the values keep the whitespace after a function
+fn beautifies(options: &RenderOptions) -> bool {
+    options.indent.as_deref().is_some_and(|indent| !indent.is_empty())
+}
+
+/// `beautify`: the whitespace after a function is kept: `url(a.png) no-repeat`
+pub fn render_declaration_value(arena: &AstArena, node: u32, minify_values: bool, reducer: &Reducer, beautify: bool) -> String {
     DECLARATION_RENDERS.with(|c| c.set(c.get() + 1));
     let mut rendered = String::new();
     let mut token = arena.first_token.get(node);
     if !minify_values {
         while token != 0 {
-            reducer.reduce(arena, &mut rendered, token);
+            append_token(arena, &mut rendered, token, |rendered| reducer.reduce(arena, rendered, token));
             token = arena.next_sibling.get(token);
         }
         return rendered;
@@ -1147,6 +1232,17 @@ pub fn render_declaration_value(arena: &AstArena, node: u32, minify_values: bool
     let ratio = arena.with_string(arena.name.get(node), |name| name.eq_ignore_ascii_case("aspect-ratio"));
     // the denominator that is skipped, see ratio
     let mut skip_until = 0u32;
+    // the font family names that are rendered without quotes: `font-family: "Segoe UI"`
+    let unquoted: Option<HashMap<u32, String>> =
+        if arena.with_string(arena.name.get(node), |name| name.eq_ignore_ascii_case("font-family")) {
+            unquoted_font_families(arena, node)
+        } else {
+            None
+        };
+    let reduce = |rendered: &mut String, curr: u32| match unquoted.as_ref().and_then(|families| families.get(&curr)) {
+        Some(family) => append_token(arena, rendered, curr, |rendered| rendered.push_str(family)),
+        None => append_token(arena, rendered, curr, |rendered| reducer.reduce(arena, rendered, curr)),
+    };
     while token != 0 {
         let typ = t(token);
         if skip_until != 0 {
@@ -1167,7 +1263,7 @@ pub fn render_declaration_value(arena: &AstArena, node: u32, minify_values: bool
             after_function = false;
             // the function is rendered before the whitespace is dropped: a color function may be rendered as a name or
             // a hex color, a math function as a number
-            reducer.reduce(arena, &mut rendered, pending);
+            reduce(&mut rendered, pending);
             pending = 0;
             if rendered.ends_with(')') {
                 token = arena.next_sibling.get(token);
@@ -1196,7 +1292,7 @@ pub fn render_declaration_value(arena: &AstArena, node: u32, minify_values: bool
                 }
             }
             if pending != 0 {
-                reducer.reduce(arena, &mut rendered, pending);
+                reduce(&mut rendered, pending);
             }
             pending = token;
             drop_whitespace = true;
@@ -1208,7 +1304,8 @@ pub fn render_declaration_value(arena: &AstArena, node: u32, minify_values: bool
         } else if typ == EnumToken::ImportantTokenType && pending != 0 && t(pending) == EnumToken::WhitespaceTokenType {
             pending = 0;
             check = false;
-        } else if is_function_type(typ)
+        } else if !beautify
+            && is_function_type(typ)
             && (typ != EnumToken::ColorTokenType || arena.first_token.get(token) != 0)
             && !is_wild_card_type(typ)
             // `light-dark()` of generic arguments is matched like var(): `light-dark(var(--a), var(--b)) none`
@@ -1219,15 +1316,89 @@ pub fn render_declaration_value(arena: &AstArena, node: u32, minify_values: bool
             after_function = true;
         }
         if pending != 0 {
-            reducer.reduce(arena, &mut rendered, pending);
+            reduce(&mut rendered, pending);
         }
         pending = token;
         token = arena.next_sibling.get(token);
     }
     if pending != 0 {
-        reducer.reduce(arena, &mut rendered, pending);
+        reduce(&mut rendered, pending);
     }
     rendered
+}
+
+/// the keywords that a font family name made of identifiers cannot contain: the css-wide keywords and `default`, the
+/// quotes of `"inherit Foo"` are kept
+const RESERVED_FONT_FAMILY_WORDS: [&str; 6] = ["default", "inherit", "initial", "revert", "revert-layer", "unset"];
+
+/// the generic families: a font family name that is a generic family is quoted, `"serif"` is not `serif`
+const GENERIC_FONT_FAMILIES: [&str; 13] = [
+    "cursive",
+    "emoji",
+    "fangsong",
+    "fantasy",
+    "math",
+    "monospace",
+    "sans-serif",
+    "serif",
+    "system-ui",
+    "ui-monospace",
+    "ui-rounded",
+    "ui-sans-serif",
+    "ui-serif",
+];
+
+/// `isUnquotedFontFamily()`: true if the quotes of a font family name can be removed: the name is made of identifiers
+/// separated by a single space, it is not a generic family and it does not contain an escape or a css-wide keyword
+fn is_unquoted_font_family(value: &str) -> bool {
+    let mut chars = value.chars();
+    chars.next();
+    chars.next_back();
+    let name = chars.as_str();
+    !name.is_empty()
+        && !name.contains(['\\', '"', '\''])
+        && !GENERIC_FONT_FAMILIES.contains(&lowercase(name).as_ref())
+        && name
+            .split(' ')
+            .all(|word| crate::syntax::syntax::is_ident(word) && !RESERVED_FONT_FAMILY_WORDS.contains(&lowercase(word).as_ref()))
+}
+
+/// `unquotedFontFamilies()`: the font family names of a `font-family` declaration whose quotes are removed, by token:
+/// `"Segoe UI"` is `Segoe UI`. a name is unquoted when it is a family by itself (between commas) made of identifiers
+/// separated by a single space. the names that contain an escape, a generic family (`"serif"`), a css-wide keyword
+/// (`"inherit Foo"`) or a word that is not an identifier (`"Font 3"`) are kept quoted. None when no name is unquoted
+fn unquoted_font_families(arena: &AstArena, node: u32) -> Option<HashMap<u32, String>> {
+    let t = |x: u32| arena.data_types.get(x);
+    let mut result: Option<HashMap<u32, String>> = None;
+    // the previous significant token is a comma, or the string is the first token
+    let mut separated = true;
+    let mut token = arena.first_token.get(node);
+    while token != 0 {
+        let typ = t(token);
+        if matches!(typ, EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType) {
+            token = arena.next_sibling.get(token);
+            continue;
+        }
+        if typ == EnumToken::StringTokenType && separated {
+            let mut next = arena.next_sibling.get(token);
+            while next != 0 && matches!(t(next), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType) {
+                next = arena.next_sibling.get(next);
+            }
+            if (next == 0 || t(next) == EnumToken::CommaTokenType)
+                // computed once per string
+                && arena.string_flag(arena.string_value.get(token), StringFlag::UnquotedFontFamily, is_unquoted_font_family)
+            {
+                let value = arena.resolve_string(arena.string_value.get(token));
+                let mut chars = value.chars();
+                chars.next();
+                chars.next_back();
+                result.get_or_insert_with(HashMap::default).insert(token, chars.as_str().to_string());
+            }
+        }
+        separated = typ == EnumToken::CommaTokenType;
+        token = arena.next_sibling.get(token);
+    }
+    result
 }
 
 /// render the tokens of a linked list with the reducer, or with the comment rules of the options
@@ -1236,13 +1407,17 @@ fn render_reduced(arena: &AstArena, first: u32, options: &RenderOptions, cache: 
     let mut token = first;
     while token != 0 {
         if let Some(reducer) = reducer {
-            reducer.reduce(arena, &mut result, token);
+            append_token(arena, &mut result, token, |result| reducer.reduce(arena, result, token));
         } else if arena.data_types.get(token) == EnumToken::CommentTokenType && options.remove_comments == Some(true) {
             if options.preserve_license == Some(true) && arena.string_starts_with(arena.string_value.get(token), "/*!") {
                 result.push_str(&arena.resolve_string(arena.string_value.get(token)));
             }
-        } else if !render_simple_into(arena, token, &mut result) {
-            result.push_str(&render_value_with(arena, token, options, cache, None));
+        } else {
+            append_token(arena, &mut result, token, |result| {
+                if !render_simple_into(arena, token, result) {
+                    result.push_str(&render_value_with(arena, token, options, cache, None));
+                }
+            });
         }
         token = arena.next_sibling.get(token);
     }
@@ -1396,7 +1571,7 @@ fn has_known_arguments(arena: &AstArena, token: u32) -> bool {
 /// render a color token
 fn render_color(arena: &AstArena, token: u32, options: &RenderOptions, cache: Option<&RenderCache>, reducer: Option<&Reducer>) -> String {
     let mut token = token;
-    // the colors converted from the hdr colors are not converted again, see Features::HDR_COLORS
+    // the colors converted from the hdr colors are not converted again, see Features::LOWER_HDR_COLORS
     if options.convert_color != Some(ConvertColor::Bool(false)) && arena.flags.get(token) & EnumAstNodeStatus::ColorFallback == 0 {
         if let Some(value) = convert_color(arena, token, convert_target(options)) {
             token = value;
@@ -2011,6 +2186,17 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
             if typ == EnumToken::ColorTokenType || arena.string_equals_ignore_case(arena.string_value.get(token), "light-dark") =>
         {
             let is_color_token = typ == EnumToken::ColorTokenType;
+            // the converted copy of a declaration is rendered: its hdr colors are converted, see Features::LOWER_HDR_COLORS
+            if let Some(to) = options.hdr_fallback {
+                if is_color_token && is_hdr_color(arena, token) {
+                    let Some(converted) = lower_color(arena, token, to) else {
+                        return HDR_FALLBACK_FAILURE.to_string();
+                    };
+                    // the converted color is not converted again
+                    arena.flags.set(converted, arena.flags.get(converted) | EnumAstNodeStatus::ColorFallback);
+                    return render_value_with(arena, converted, options, cache, reducer).into();
+                }
+            }
             // `light-dark()` of images is an image
             let is_light_dark = !is_color_token || arena.color_type.get(token) == ColorType::LIGHT_DARK;
             // the arguments of the color do not match its syntax: it is rendered as written, it is not converted nor
@@ -2299,7 +2485,7 @@ fn render_token(arena: &AstArena, token: u32, options: &RenderOptions, cache: Op
         ),
         EnumToken::DeclarationNodeType => {
             let own = Reducer::new(options, cache);
-            format!("{}:{}", s(arena.name.get(token)), render_declaration_value(arena, token, minify_values, reducer.unwrap_or(&own)))
+            format!("{}:{}", s(arena.name.get(token)), render_declaration_value(arena, token, minify_values, reducer.unwrap_or(&own), beautifies(options)))
         }
         EnumToken::MediaQueryConditionTokenType => {
             let op = arena.field(token, TokenField::Op);
@@ -2437,8 +2623,27 @@ fn render_dimension(arena: &AstArena, token: u32, options: &RenderOptions, cache
         }
         return format!("{}s", val);
     }
-    if typ == EnumToken::ResolutionTokenType && unit == "dppx" {
-        unit = "x".into();
+    // the shortest unit of a resolution: `192dpi` is `2x`, `dppx` is `x`
+    if typ == EnumToken::ResolutionTokenType && !val.contains('/') {
+        use crate::ast::math::expression::{convert_value, RESOLUTION_RENDER_UNITS};
+        let from = lowercase(&unit).into_owned();
+        let mut length = val.len() + if from == "dppx" { 1 } else { unit.len() };
+        if from == "dppx" {
+            unit = "x".into();
+        }
+        for u in RESOLUTION_RENDER_UNITS {
+            if u == from {
+                continue;
+            }
+            if let Some(converted) = convert_value(typ, &from, arena.numeric_value.get(token), u) {
+                let v = minify_number(converted);
+                if v.len() + u.len() < length {
+                    length = v.len() + u.len();
+                    val = v;
+                    unit = u.into();
+                }
+            }
+        }
     }
     if val.contains('/') {
         val.replacen('/', &format!("{}/", unit), 1)

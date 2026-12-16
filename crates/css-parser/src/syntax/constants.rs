@@ -91,7 +91,7 @@ pub fn predefined_rgb_color_spaces() -> &'static [&'static str] {
 /// the color spaces of `color()` that the library converts (see `convert_values()`), maintained manually. a color in
 /// another color space is valid, it is kept as it is written: the color spaces added by the syntax update script. the
 /// rec2100 color spaces (`rec2100-pq`, `rec2100-hlg`, `rec2100-linear`) are validated like the other color spaces, their
-/// conversion is opt-in: see `HDR_COLOR_TYPES` and `Features::HDR_COLORS`
+/// conversion is opt-in: see `HDR_COLOR_TYPES` and `Features::LOWER_HDR_COLORS`
 pub const CONVERTIBLE_COLOR_SPACES: [&str; 17] = [
     "srgb",
     "srgb-linear",

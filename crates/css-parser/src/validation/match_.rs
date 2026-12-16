@@ -817,7 +817,12 @@ pub fn match_selector_syntax(
                             let chars: Vec<char> = value.chars().collect();
                             if chars.len() >= 2 { chars[1..chars.len() - 1].iter().collect() } else { String::new() }
                         };
-                        if !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+                        // the value is unquoted when it is an identifier: `[a="b"]` -> `[a=b]`, `[a="-1"]` is kept, `-1` is
+                        // not an identifier
+                        if !inner.is_empty()
+                            && inner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                            && crate::syntax::syntax::is_ident(&inner)
+                        {
                             arena.string_value.set(slice[0], arena.intern_string(&inner));
                             arena.data_types.set(slice[0], EnumToken::IdenTokenType);
                         }
@@ -863,7 +868,8 @@ pub fn match_selector_syntax(
                     return fail(format!("Unexpected token {}", token_type_name(t(token))), token);
                 }
             }
-            EnumToken::NumberTokenType | EnumToken::LiteralTokenType | EnumToken::DimensionTokenType
+            // `:nth-child(2n - 1)`: Sub
+            EnumToken::NumberTokenType | EnumToken::LiteralTokenType | EnumToken::DimensionTokenType | EnumToken::Sub
                 if top(&stack) == Some(EnumToken::PseudoClassFunctionTokenDefType) => {}
             _ => {
                 return fail(format!("Unsupported selector token {}", token_type_name(t(token))), token);
@@ -1599,7 +1605,7 @@ pub(crate) fn function_syntax(arena: &AstArena, token: u32) -> Option<Rc<Vec<Syn
 /// the validation syntax of a selector function token (`:name()`)
 pub(crate) fn selector_function_syntax(arena: &AstArena, token: u32) -> Option<Rc<Vec<Syntax>>> {
     arena.string_derived(arena.string_value.get(token), StringDerived::SelectorFunctionSyntax, |id| {
-        get_parsed_syntax(ValidationSyntaxGroupEnum::Selectors, &format!("{}()", arena.resolve_string(id)))
+        get_parsed_syntax(ValidationSyntaxGroupEnum::Selectors, &format!("{}()", lowercase(&arena.resolve_string(id))))
     })
 }
 

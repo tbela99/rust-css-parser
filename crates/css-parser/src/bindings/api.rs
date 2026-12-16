@@ -8,7 +8,7 @@ use crate::ast::arena_node::{AstArenaNode, NodeInput, NodeValue};
 use crate::ast::types::EnumToken;
 use crate::fs::resolve::{dirname, resolve};
 use crate::host::{HostError, Task, TaskState};
-use crate::options::{ModuleOption, ModuleScoped, ParserOptions, SourceMapOption, SourcesMap};
+use crate::options::{MergedInput, ModuleOption, ModuleScoped, ParserOptions, SourceMapOption, SourcesMap};
 use crate::parser::input::CssInput;
 use crate::parser::parse::ParseResultStats;
 use crate::parser::parse_main::{do_parse, ParseResult};
@@ -82,6 +82,9 @@ fn stats_val(stats: &ParseResultStats) -> Val {
         ("total", millis_val(stats.total)),
         ("imports", Val::Array(stats.imports.iter().map(stats_val).collect())),
     ];
+    if let Some(inputs) = &stats.inputs {
+        entries.push(("inputs", Val::Array(inputs.iter().map(stats_val).collect())));
+    }
     if let Some(module) = &stats.module {
         entries.push(("module", millis_val(*module)));
     }
@@ -168,6 +171,18 @@ fn prepare(input: &Val, options_val: &Val) -> Result<PreparedParse> {
     let source = SourceFile::new(content, Vec::new(), Some(Rc::from(src.as_str())));
     sources.borrow_mut().insert(source.id, source.clone());
     options.source = Some(source.clone());
+    // the inputs merged into the stylesheet: `[{stream, src}]`, the src is resolved against the current directory
+    if let Val::Array(items) = options_val.get("inputs") {
+        options.inputs = Some(
+            items
+                .iter()
+                .map(|item| MergedInput {
+                    input: css_input(item.get("stream")),
+                    src: resolve(item.get("src").as_str().unwrap_or(""), &cwd, None).relative,
+                })
+                .collect(),
+        );
+    }
     // a stream: the chunks are read by the `stream` callback while the css is parsed
     let tokenizer = if options.stream.is_some() {
         Tokenizer::streaming(create_parse_info(None, source), options.stream_size.unwrap_or(0))
@@ -175,6 +190,16 @@ fn prepare(input: &Val, options_val: &Val) -> Result<PreparedParse> {
         Tokenizer::new(create_parse_info(Some(&css_input(input)), source))
     };
     Ok(PreparedParse { tokenizer, options, arena })
+}
+
+/// append the nodes of a parse to a stylesheet of the same arena (`arena.appendText()`): the css follows the rules of
+/// the stylesheet, its imports that are not resolved are dropped. the result is the stylesheet
+fn append_result(result: &mut ParseResult, append_to: u32, options: &ParserOptions) {
+    let arena = result.arena.clone();
+    crate::parser::parse_main::drop_merged_imports(&arena, result.ast, options.source.as_ref(), &mut result.errors);
+    arena.move_children(result.ast, append_to, 0);
+    arena.release(Some(result.ast), false);
+    result.ast = append_to;
 }
 
 /// `parseResult()`: the input source map of the source maps, the reverse mapping of the css modules is dropped
@@ -399,8 +424,16 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
         "parse" => {
             let prepared = prepare(arg(a, 0), arg(a, 1))?;
             let options = prepared.options.clone();
+            // `arena.appendText()` / `arena.appendFile()`: the nodes are appended to this stylesheet
+            let append_to = match arg(a, 1).get("appendTo") {
+                Val::Num(n) => Some(*n as u32),
+                _ => None,
+            };
             start_task(Box::pin(async move {
-                let result = do_parse(prepared.tokenizer, prepared.options, prepared.arena, Rc::new(JsHost)).await?;
+                let mut result = do_parse(prepared.tokenizer, prepared.options, prepared.arena, Rc::new(JsHost)).await?;
+                if let Some(append_to) = append_to {
+                    append_result(&mut result, append_to, &options);
+                }
                 Ok(finish_parse(&result, &options))
             }))
         }
@@ -548,12 +581,6 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
                 }
             }
             ids(set.iterate(&arena))
-        }
-        "lowerHdrColors" => {
-            let arena = arena_arg(a, 0)?;
-            let to = if arg(a, 2).is_nullish() { None } else { Some(arg(a, 2).u32() as u8) };
-            crate::parser::lowering::lower_hdr_colors(&arena, id_arg(a, 1), to);
-            Val::Undefined
         }
         "convertValues" => {
             let values: Vec<f64> = match arg(a, 2) {
@@ -1328,6 +1355,25 @@ fn export_properties(arena: &AstArena, ast: bool) -> Val {
     if let Some(sources) = &p.sources {
         entries.push(("sources", Val::Array(sources.iter().map(|&s| Val::Num(s as f64)).collect())));
     }
+    if let Some(files) = &p.source_files {
+        entries.push((
+            "sourceFiles",
+            Val::Array(
+                files
+                    .iter()
+                    .map(|f| {
+                        Val::object(vec![
+                            ("id", Val::Num(f.id as f64)),
+                            ("file", f.file.as_ref().map_or(Val::Null, |file| Val::Str(file.clone()))),
+                            ("lines", Val::Array(f.lines.iter().map(|&l| Val::Num(l as f64)).collect())),
+                            // the input source map is a plain object
+                            ("map", f.map.as_deref().map_or(Val::Null, |json| Val::from_plain(&Plain::from_json(&serde_json::from_str(json).unwrap_or(serde_json::Value::Null))))),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ));
+    }
     if let Some(lengths) = &p.input_lengths {
         entries.push(("inputLengths", Val::Array(lengths.iter().map(|l| l.map_or(Val::Undefined, |l| Val::Num(l as f64))).collect())));
     }
@@ -1397,6 +1443,26 @@ fn import_properties(arena: &AstArena, properties: &Val, columns: &Val) {
         // the errors are plain objects: they are not restored
         errors: Vec::new(),
         sources: numbers("sources").map(|l| l.into_iter().map(|v| v.unwrap_or(0)).collect()),
+        source_files: match properties.get("sourceFiles") {
+            Val::Array(items) => Some(
+                items
+                    .iter()
+                    .map(|f| crate::ast::arena::ExportedSourceFile {
+                        id: f.get("id").u32(),
+                        file: match f.get("file") {
+                            Val::Str(s) => Some(s.clone()),
+                            _ => None,
+                        },
+                        lines: match f.get("lines") {
+                            Val::Array(lines) => lines.iter().map(|l| l.u32()).collect(),
+                            _ => Vec::new(),
+                        },
+                        map: if f.get("map").is_nullish() { None } else { Some(f.get("map").to_plain().to_json()) },
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        },
         input_lengths: numbers("inputLengths"),
     };
     arena.import_properties(&props, transferables(columns));

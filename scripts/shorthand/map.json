@@ -3549,28 +3549,47 @@
     [
         {
             "shorthand": "grid",
-            "pattern": "grid-template grid-auto-rows grid-auto-columns grid-auto-flow",
+            "pattern": "grid-template-areas grid-template-rows grid-template-columns grid-auto-rows grid-auto-columns grid-auto-flow",
             "keywords": [
                 "none"
             ],
             "default": [
                 "none"
             ],
+            "multiple": false,
             "mapping": {
                 "none / none": "none"
             }
         },
         [
             {
-                "shorthand": "grid-template",
+                "shorthand": "grid-template-areas",
                 "properties": {
+                    "map": "grid",
+                    "shorthand": "grid-template",
                     "types": [
-                        "String",
+                        "String"
+                    ],
+                    "default": [
+                        "none"
+                    ],
+                    "multiple": true,
+                    "keepDefault": true,
+                    "keywords": [
+                        "none"
+                    ]
+                }
+            },
+            {
+                "shorthand": "grid-template-rows",
+                "properties": {
+                    "map": "grid",
+                    "shorthand": "grid-template",
+                    "types": [
                         "Perc",
                         "Length",
                         "Flex",
-                        "LineNames",
-                        "GridTemplateFunc"
+                        "LineNames"
                     ],
                     "default": [
                         "none"
@@ -3586,6 +3605,41 @@
                         "auto-fill",
                         "min-content",
                         "max-content"
+                    ],
+                    "interleave": {
+                        "with": "grid-template-areas",
+                        "exclude": [
+                            "repeat"
+                        ]
+                    }
+                }
+            },
+            {
+                "shorthand": "grid-template-columns",
+                "properties": {
+                    "map": "grid",
+                    "shorthand": "grid-template",
+                    "types": [
+                        "Length",
+                        "Flex",
+                        "Perc",
+                        "Iden",
+                        "LineNames"
+                    ],
+                    "default": [
+                        "none"
+                    ],
+                    "keepDefault": true,
+                    "previous": "grid-template-rows",
+                    "prefix": {
+                        "typ": "Literal",
+                        "val": "/"
+                    },
+                    "multiple": true,
+                    "keywords": [
+                        "none",
+                        "auto",
+                        "subgrid"
                     ]
                 }
             },
@@ -3626,6 +3680,7 @@
     [
         {
             "shorthand": "grid-template",
+            "map": "grid",
             "pattern": "grid-template-areas grid-template-rows grid-template-columns",
             "keywords": [
                 "none"
@@ -3639,6 +3694,8 @@
             {
                 "shorthand": "grid-template-areas",
                 "properties": {
+                    "map": "grid",
+                    "shorthand": "grid-template",
                     "types": [
                         "String"
                     ],
@@ -3655,6 +3712,8 @@
             {
                 "shorthand": "grid-template-rows",
                 "properties": {
+                    "map": "grid",
+                    "shorthand": "grid-template",
                     "types": [
                         "Perc",
                         "Length",
@@ -3687,6 +3746,8 @@
             {
                 "shorthand": "grid-template-columns",
                 "properties": {
+                    "map": "grid",
+                    "shorthand": "grid-template",
                     "types": [
                         "Length",
                         "Flex",

@@ -45,7 +45,12 @@ pub fn dirname(path: &str) -> String {
     }
     let mut parts: Vec<&str> = path.split('/').collect();
     parts.pop();
-    parts.join("/")
+    let result = parts.join("/");
+    // the directory of a file at the root is the root: dirname("/a.css") is "/"
+    if result.is_empty() && path.starts_with('/') {
+        return "/".to_string();
+    }
+    result
 }
 
 fn split_path(result: &str) -> Vec<String> {
@@ -103,7 +108,8 @@ pub fn normalize(path: &str) -> String {
         if k as usize >= parts.len() {
             break;
         }
-        if k > 0 && parts[k as usize] == ".." {
+        // a leading '..' is kept: '../../a' is not 'a'
+        if k > 0 && parts[k as usize] == ".." && parts[k as usize - 1] != ".." {
             parts.drain((k - 1) as usize..(k + 1) as usize);
             k -= 2;
         }
@@ -230,7 +236,8 @@ mod tests {
             ("./a/../b.css", "", None, "b.css", "b.css", "./a/.."),
             ("C:\\x\\y.css", "/z", None, "/x/y.css", "../x/y.css", ""),
             ("a.css", "x/y", Some("/cwd"), "/cwd/a.css", "a.css", ""),
-            ("../../q.css?x#y", "a/b/c", None, "a/b/c/q.css", "q.css", "../.."),
+            // the leading '..' segments are kept: they were dropped
+            ("../../q.css?x#y", "a/b/c", None, "a/q.css", "../../q.css", "../.."),
         ];
         for (url, dir, cwd, absolute, relative, dn) in cases {
             let r = resolve(url, dir, cwd);

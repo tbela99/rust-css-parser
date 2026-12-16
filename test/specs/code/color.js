@@ -377,6 +377,17 @@ color: hsl(from green calc(h * 2) s l / calc(alpha / 2))
             ).deep.equals(["incompatible types in math function in oklch()"]);
         });
 
+        it("relative color hue math with nested functions", function () {
+            expect(transformSync(".a{color:lch(from red l c min(h,10))}").code).equals(".a{color:#ff006a}");
+            expect(transformSync(".a{color:lch(from red l c min(h,10deg))}").code).equals(".a{color:lch(from red l c min(h,10deg))}");
+            expect(transformSync(".b{color:lch(from red l c calc(min(h,max(10deg,.1turn))))}").code).equals(".b{color:lch(from red l c min(h,max(10deg,36deg)))}");
+            expect(transformSync(".c{color:lch(from red l c min(h,.1rad))}").code).equals(".c{color:lch(from red l c min(h,.1rad))}");
+            expect(transformSync(".d{color:lch(from red l c min(h,10grad))}").code).equals(".d{color:lch(from red l c min(h,9deg))}");
+            expect(
+                transformSync(".e{color:lch(from red l c min(h / 6, 10deg))}", { convertColor: ColorType.LCH }).code,
+            ).equals(".e{color:lch(from red l c min(h/6,10deg))}");
+        });
+
         it("relative color calc() and var() #25", function () {
             return parse(
                 `

@@ -61,4 +61,4 @@ export async function load(url, currentDirectory = ".", responseType = false) {
     throw new Error(`File not found: '${resolved.absolute || url}'`);
 }
 
-export const { render, parse, parseSync, transform, transformSync } = createApi({ load, cwd: () => cwd() });
+export const { render, parse, parseSync, transform, transformSync, bundle } = createApi({ load, cwd: () => cwd() });

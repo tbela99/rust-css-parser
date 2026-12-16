@@ -53,5 +53,17 @@ export function run(describe, expect, it, transform, parse, render, dirname, rea
             expect(resolve('https://a.b/c.css', '/x').absolute).equals('https://a.b/c.css');
             expect(resolve('a.css', '/x/y')).deep.equals({absolute: '/x/y/a.css', relative: 'a.css'});
         });
+
+        it('the leading parent segments of a relative path are kept #9', function () {
+            expect(resolve('../../q.css', 'a/b/c')).deep.equals({absolute: 'a/q.css', relative: '../../q.css'});
+            expect(resolve('c.css', '../../x/sub').absolute).equals('../../x/sub/c.css');
+        });
+
+        it('the directory of a file at the root is the root #10', function () {
+            expect(dirname('/a.css')).equals('/');
+            expect(dirname('/')).equals('/');
+            expect(dirname('/x/a.css')).equals('/x');
+            expect(resolve('b.css', dirname('/a.css')).absolute).equals('/b.css');
+        });
     });
 }

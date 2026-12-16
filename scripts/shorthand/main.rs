@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 /// the css definitions of the W3C Webref repository, see scripts/webref.rs (same version): the shorthands, the
 /// properties they reset and the logical property groups. `CSS_WEBREF` is a local file or an url that replaces it
-const WEBREF_URL: &str = "https://cdn.jsdelivr.net/npm/@webref/css@8.8.2/css.json";
+const WEBREF_URL: &str = "https://cdn.jsdelivr.net/npm/@webref/css@8.8.3/css.json";
 
 /// the constants of the library: the vendor prefixed aliases (`pseudoAliases`, see `pseudo_alias_map()`)
 const CONSTANTS_JSON: &str = include_str!("../../crates/css-parser/src/data/constants.json");

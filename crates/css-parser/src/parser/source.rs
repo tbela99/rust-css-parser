@@ -36,6 +36,22 @@ impl SourceFile {
         })
     }
 
+    /// a source file of another thread (an arena transferred to a worker): it keeps its id, the next ids follow it
+    pub fn with_id(content: Rc<str>, lines: Vec<u32>, file: Option<Rc<str>>, id: u32) -> Rc<Self> {
+        SOURCE_ID.with(|s| {
+            if id >= s.get() {
+                s.set(id + 1);
+            }
+        });
+        Rc::new(Self {
+            id,
+            file,
+            line_starts: RefCell::new(LineMap::new(lines)),
+            content: RefCell::new(content),
+            input_source_map: RefCell::new(None),
+        })
+    }
+
     /// append content
     pub fn append(&self, content: &str) {
         let mut current = self.content.borrow_mut();

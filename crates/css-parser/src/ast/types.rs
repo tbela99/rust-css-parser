@@ -878,7 +878,10 @@ pub mod Features {
     pub const EXPAND_IF_SYNTAX: u32 = 2;
     pub const MIXINS: u32 = 4;
     pub const REMOVE_PREFIXES: u32 = 8;
+    /// alias of [`LOWER_HDR_COLORS`]
+    #[deprecated(note = "use `LOWER_HDR_COLORS`")]
     pub const HDR_COLORS: u32 = 16;
+    pub const LOWER_HDR_COLORS: u32 = 16;
     pub const COMPUTE_CALC_EXPRESSION: u32 = 32;
     pub const COMPUTE_SHORTHAND: u32 = 64;
     pub const COMPUTE_TRANSFORM: u32 = 128;
@@ -892,10 +895,11 @@ pub mod Features {
     pub const REMOVE_CHARSET: u32 = 4096;
     pub const REMOVE_DUPLICATE_DECLARATIONS: u32 = 8192;
     pub const KEEP_MIXINS: u32 = 16384;
+    pub const INLINE_CUSTOM_MEDIA: u32 = 32768;
     pub const DEFAULT: u32 = 16096;
-    pub const ALL: u32 = 16383;
+    pub const ALL: u32 = 49135;
 
-    /// member name of a value (last declared member: `EXPAND_IF_SYNTAX` and `REMOVE_EMPTY_RULES`, not their aliases `IF_SYNTAX` and `REMOVE_EMPTY`), like `Features[value]` in TypeScript
+    /// member name of a value (last declared member: `EXPAND_IF_SYNTAX`, `LOWER_HDR_COLORS` and `REMOVE_EMPTY_RULES`, not their aliases `IF_SYNTAX`, `HDR_COLORS` and `REMOVE_EMPTY`), like `Features[value]` in TypeScript
     pub fn name(value: u32) -> Option<&'static str> {
         match value {
             0 => Some("NONE"),
@@ -903,7 +907,7 @@ pub mod Features {
             2 => Some("EXPAND_IF_SYNTAX"),
             4 => Some("MIXINS"),
             8 => Some("REMOVE_PREFIXES"),
-            16 => Some("HDR_COLORS"),
+            16 => Some("LOWER_HDR_COLORS"),
             32 => Some("COMPUTE_CALC_EXPRESSION"),
             64 => Some("COMPUTE_SHORTHAND"),
             128 => Some("COMPUTE_TRANSFORM"),
@@ -914,8 +918,9 @@ pub mod Features {
             4096 => Some("REMOVE_CHARSET"),
             8192 => Some("REMOVE_DUPLICATE_DECLARATIONS"),
             16384 => Some("KEEP_MIXINS"),
+            32768 => Some("INLINE_CUSTOM_MEDIA"),
             16096 => Some("DEFAULT"),
-            16383 => Some("ALL"),
+            49135 => Some("ALL"),
             _ => Option::None,
         }
     }
@@ -928,7 +933,7 @@ pub mod Features {
             "EXPAND_IF_SYNTAX" | "IF_SYNTAX" => Some(2),
             "MIXINS" => Some(4),
             "REMOVE_PREFIXES" => Some(8),
-            "HDR_COLORS" => Some(16),
+            "LOWER_HDR_COLORS" | "HDR_COLORS" => Some(16),
             "COMPUTE_CALC_EXPRESSION" => Some(32),
             "COMPUTE_SHORTHAND" => Some(64),
             "COMPUTE_TRANSFORM" => Some(128),
@@ -939,8 +944,9 @@ pub mod Features {
             "REMOVE_CHARSET" => Some(4096),
             "REMOVE_DUPLICATE_DECLARATIONS" => Some(8192),
             "KEEP_MIXINS" => Some(16384),
+            "INLINE_CUSTOM_MEDIA" => Some(32768),
             "DEFAULT" => Some(16096),
-            "ALL" => Some(16383),
+            "ALL" => Some(49135),
             _ => Option::None,
         }
     }

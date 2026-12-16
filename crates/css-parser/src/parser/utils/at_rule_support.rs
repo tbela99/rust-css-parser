@@ -4,6 +4,8 @@ use crate::ast::arena::{AstArena, TokenField, TokenValue};
 use crate::ast::types::EnumToken;
 use crate::options::ParserOptions;
 use crate::parser::utils::declaration::parse_declaration;
+use crate::parser::utils::nth::is_nth_function;
+use crate::parser::utils::text::lowercase;
 use crate::syntax::constants::{is_function_def_type, tokens_func_def_map, PSEUDO_ELEMENTS};
 use crate::types::ErrorDescription;
 use crate::validation::config::get_syntax_config;
@@ -68,7 +70,7 @@ pub fn parse_at_rule_support_syntax(arena: &AstArena, stream: &mut Vec<u32>, con
                 let val = format!(":{}", arena.resolve_string(arena.string_value.get(next)));
                 arena.data_types.set(
                     current,
-                    if get_syntax_config()["selectors"].get(format!("{}()", val)).is_some() {
+                    if get_syntax_config()["selectors"].get(format!("{}()", lowercase(&val))).is_some() {
                         EnumToken::PseudoClassFunctionTokenDefType
                     } else {
                         t(next)
@@ -150,7 +152,7 @@ pub fn parse_at_rule_support_syntax(arena: &AstArena, stream: &mut Vec<u32>, con
                         }
                         // the an+b expression: the sign of the offset is kept, `2n+1` was written `2n1`
                         let name = arena.resolve_string(arena.string_value.get(tokens[index as usize]));
-                        if matches!(&*name, ":nth-child" | ":nth-last-child" | ":nth-of-type" | ":nth-last-of-type") {
+                        if is_nth_function(&name) {
                             crate::parser::utils::selector::minify_nth_expression(arena, tokens[index as usize]);
                         }
                         stack.pop();

@@ -137,7 +137,18 @@ pub struct ArenaProperties {
     pub strings: StringTableData,
     pub errors: Vec<(u32, Vec<ErrorDescription>)>,
     pub sources: Option<Vec<u32>>,
+    /// the source files of the nodes (`sourceFiles`): their text is the text of the source in `strings`
+    pub source_files: Option<Vec<ExportedSourceFile>>,
     pub input_lengths: Option<Vec<Option<u32>>>,
+}
+
+/// a source file exported with an arena: its id, file name, line starts and input source map (json)
+#[derive(Clone, Debug, Default)]
+pub struct ExportedSourceFile {
+    pub id: u32,
+    pub file: Option<Rc<str>>,
+    pub lines: Vec<u32>,
+    pub map: Option<String>,
 }
 
 /// column buffers of an arena, in the order of [`ARENA_COLUMNS`]
@@ -1831,6 +1842,7 @@ impl Arena {
             strings: self.strings().export(),
             errors: self.errors.borrow().iter().map(|(k, v)| (*k, v.clone())).collect(),
             sources: None,
+            source_files: None,
             input_lengths: None,
         }
     }
@@ -2024,6 +2036,9 @@ pub struct AstArena {
     pub(crate) memos: RefCell<crate::ast::cache::ArenaMemos>,
     /// source ids. `spans` store the index in this table (8 bits)
     pub sources: RefCell<Vec<u32>>,
+    /// the source files of the nodes, by source id (`sourceFiles`): the source maps are rendered from them when the
+    /// render options do not hold the sources (`render(arena, ast, {sourcemap: true})` after `parse()`)
+    pub source_files: crate::options::SourcesMap,
     /// length of the css parsed into a stylesheet, by stylesheet id
     pub input_lengths: RefCell<HashMap<u32, u32>>,
     /// the shared handle of the arena when it is created by [`AstArena::shared`]: the functions that receive a
@@ -2072,6 +2087,7 @@ impl AstArena {
             selector_prefixes: RefCell::new((0, HashMap::default())),
             memos: RefCell::new(crate::ast::cache::ArenaMemos::default()),
             sources: RefCell::new(Vec::new()),
+            source_files: Default::default(),
             input_lengths: RefCell::new(HashMap::default()),
             this: RefCell::new(std::rc::Weak::new()),
         };
@@ -2854,6 +2870,21 @@ impl AstArena {
         let mut properties = self.base.export_properties();
         properties.kind = "AstArena".into();
         properties.sources = Some(self.sources.borrow().clone());
+        let sources = self.sources.borrow();
+        properties.source_files = Some(
+            self.source_files
+                .borrow()
+                .iter()
+                .filter(|entry| sources.contains(&entry.0))
+                .map(|(id, source)| ExportedSourceFile {
+                    id: *id,
+                    file: source.file.clone(),
+                    lines: source.line_starts.borrow().line_starts.clone(),
+                    map: source.get_input_source_map().map(|map| map.to_json().to_json()),
+                })
+                .collect(),
+        );
+        drop(sources);
         let lengths = self.input_lengths.borrow();
         let max = lengths.keys().max().map_or(0, |&m| m as usize + 1);
         properties.input_lengths = Some((0..max).map(|i| lengths.get(&(i as u32)).copied()).collect());
@@ -2864,6 +2895,26 @@ impl AstArena {
     pub fn import_properties(&self, properties: &ArenaProperties, transferables: ArenaTransferables) {
         self.base.import_properties(properties, transferables);
         *self.sources.borrow_mut() = properties.sources.clone().unwrap_or_default();
+        // the source files keep their id: the ids allocated by this thread follow them
+        let mut files = crate::options::Sources::default();
+        for exported in properties.source_files.iter().flatten() {
+            let Some(index) = self.sources.borrow().iter().position(|&id| id == exported.id) else {
+                continue;
+            };
+            let (codes, utf8) = self.strings().source_text(index);
+            let content: Rc<str> = match codes {
+                Some(CodeUnits::Bytes(bytes)) => Rc::from(String::from_utf8_lossy(&bytes).as_ref()),
+                Some(CodeUnits::Utf16(units)) => Rc::from(String::from_utf16_lossy(&units).as_str()),
+                None => Rc::from(""),
+            };
+            let source = crate::parser::source::SourceFile::with_id(content, exported.lines.clone(), exported.file.clone(), exported.id);
+            source.line_starts.borrow_mut().utf8 = utf8;
+            if let Some(map) = &exported.map {
+                source.set_input_source_map(Some(map));
+            }
+            files.insert(source.id, source);
+        }
+        *self.source_files.borrow_mut() = files;
         self.raw.borrow_mut().clear();
         self.optimized.borrow_mut().clear();
         *self.input_lengths.borrow_mut() = properties

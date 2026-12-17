@@ -21,6 +21,10 @@ Prebuilt binaries are available for these platforms, so you don't need to instal
 - macOS: x64 (Intel), arm64 (Apple Silicon)
 - Windows: x64, arm64
 
+npm 12 and pnpm may warn that the install script is blocked. You don't need to approve it: the binary is downloaded the
+first time you import the package. To have it before the first import (for example, in a container image without network
+access), run `npm install-scripts approve @tbela99/rust-css-parser-napi` once: the next `npm ci` downloads it.
+
 ## Usage
 
 ```js

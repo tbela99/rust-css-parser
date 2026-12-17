@@ -108,7 +108,7 @@ const result = await transform(css, {
 });
 
 console.debug(result.code);
-````
+```
 
 result:
 

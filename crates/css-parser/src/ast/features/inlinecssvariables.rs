@@ -95,9 +95,44 @@ fn has_replaceable_variable(arena: &AstArena, node: u32, variable_scope: &Variab
     false
 }
 
+/// replace the variables that are declared after the declaration of the variable that references them:
+/// `--a: var(--b); --b: red`. a circular reference is not replaced. `stack`: the declarations of the variables that are
+/// being resolved
+fn resolve_variable(arena: &AstArena, node: u32, variable_scope: &VariableScope, stack: &mut Vec<u32>) {
+    if !stack.contains(&node) && has_replaceable_variable(arena, node, variable_scope) {
+        stack.push(node);
+        replace(arena, node, variable_scope, None, stack);
+        stack.pop();
+    }
+}
+
+/// the declaration of a variable is important
+fn is_important(arena: &AstArena, node: u32) -> bool {
+    let mut token = arena.last_token.get(node);
+    while token != 0 {
+        if arena.data_types.get(token) == EnumToken::ImportantTokenType {
+            return true;
+        }
+        token = arena.previous_sibling.get(token);
+    }
+    false
+}
+
+/// a copy of the value of a variable. `!important` applies to the declaration of the variable, it is not a part of its
+/// value: `--a: red !important` is `red`
+fn clone_variable_value(arena: &AstArena, node: u32) -> Vec<u32> {
+    let mut tokens = arena.tokens(node);
+    if is_important(arena, node) {
+        while tokens.last().is_some_and(|&t| matches!(arena.data_types.get(t), EnumToken::ImportantTokenType | EnumToken::WhitespaceTokenType)) {
+            tokens.pop();
+        }
+    }
+    tokens.into_iter().map(|t| arena.clone_node_deep(t, true, None)).collect()
+}
+
 /// replace the variables of a declaration with their values. `replaced_variables` records the variables that are
 /// replaced (their name and their declaration). returns true if a variable is replaced
-fn replace(arena: &AstArena, node: u32, variable_scope: &VariableScope, mut replaced_variables: Option<&mut Vec<(SharedStr, u32)>>) -> bool {
+fn replace(arena: &AstArena, node: u32, variable_scope: &VariableScope, mut replaced_variables: Option<&mut Vec<(SharedStr, u32)>>, stack: &mut Vec<u32>) -> bool {
     let mut replaced = false;
     let mut walker = ValueWalker::of_node(arena, node, WalkerValueOptions::default(), false);
     while let Some(value) = walker.next(arena) {
@@ -112,8 +147,9 @@ fn replace(arena: &AstArena, node: u32, variable_scope: &VariableScope, mut repl
     }
     let mut walker = ValueWalker::of_node(arena, node, WalkerValueOptions::default(), false);
     while let Some(value) = walker.next(arena) {
-        if let Some((name, declaration)) = get_replaceable_variable(arena, value, variable_scope) {
-            let tokens: Vec<u32> = arena.tokens(declaration).into_iter().map(|t| arena.clone_node_deep(t, true, None)).collect();
+        if let Some((name, declaration)) = get_replaceable_variable(arena, value, variable_scope).filter(|(_, d)| *d != node) {
+            resolve_variable(arena, declaration, variable_scope, stack);
+            let tokens = clone_variable_value(arena, declaration);
             arena.replace_token(value, &tokens);
             // the value of the variable contains an hdr color: the declaration is lowered, see Features::LOWER_HDR_COLORS
             arena.flags.set(node, arena.flags.get(node) | (arena.flags.get(declaration) & crate::ast::types::EnumAstNodeStatus::HdrColor));
@@ -673,6 +709,15 @@ impl MinifyFeature for InlineCssVariablesFeature {
                 if arena.string_starts_with(arena.name.get(node), "--") {
                     // css variable: the last declaration wins
                     let name = arena.resolve_string(arena.name.get(node));
+                    // an important declaration is not overridden: `:root{--a:red!important}:root{--a:blue}`
+                    let previous = variable_scope.borrow().get(&name).filter(|info| info.replaceable).map(|info| info.node);
+                    if is_root
+                        && previous.is_some_and(|p| arena.name.get(p) != 0 && is_important(arena, p))
+                        && !is_important(arena, node)
+                    {
+                        node = next;
+                        continue;
+                    }
                     let values = arena.tokens(node).into_iter().map(|t| arena.clone_node_deep(t, true, None)).collect();
                     variable_scope.borrow_mut().set(name, VariableScopeInfo { replaceable: is_root, parent: ast, node, values, referenced: false });
                     let mut recursive = false;
@@ -688,14 +733,14 @@ impl MinifyFeature for InlineCssVariablesFeature {
                         }
                     }
                     // a custom property is any value: its invalid colors are not converted, it is kept
-                    if recursive && replace(arena, node, &variable_scope, None) {
+                    if recursive && replace(arena, node, &variable_scope, None, &mut Vec::new()) {
                         has_invalid_color(arena, node, None, _options);
                     }
                 } else if has_replaceable_variable(arena, node, &variable_scope) {
                     // the values are restored when the substitution produces an invalid value
                     let values: Vec<u32> = arena.tokens(node).into_iter().map(|t| arena.clone_node_deep(t, true, None)).collect();
                     let mut replaced_variables: Vec<(SharedStr, u32)> = Vec::new();
-                    if replace(arena, node, &variable_scope, Some(&mut replaced_variables))
+                    if replace(arena, node, &variable_scope, Some(&mut replaced_variables), &mut Vec::new())
                         && has_invalid_color(arena, node, context.errors.as_mut(), _options)
                     {
                         // the substitution produces an invalid color: the declaration is kept as it is written
@@ -717,7 +762,7 @@ impl MinifyFeature for InlineCssVariablesFeature {
                         }
                     }
                 } else {
-                    replace(arena, node, &variable_scope, None);
+                    replace(arena, node, &variable_scope, None, &mut Vec::new());
                 }
             }
             node = next;

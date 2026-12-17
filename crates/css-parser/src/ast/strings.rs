@@ -47,6 +47,8 @@ pub enum StringFlag {
     /// the string is the name of a declaration that is not a plain property for the duplicates of the fast mode:
     /// `all`, `composes`, `--foo`, `-ms-flex-pack`, `justify-content` (see `drop_fast_duplicate()`)
     SpecialDeclaration = 5,
+    /// a selector or the prelude of an at-rule that may contain a comment (see `strip_comments()`)
+    Comment = 6,
 }
 
 /// values derived from the strings computed once per string id

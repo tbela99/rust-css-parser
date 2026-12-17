@@ -8,6 +8,10 @@ The changes of the port. The changes of the parser itself are in the changelog o
 ## Fix
 
 - [x] options: `preserveDeclarations` was ignored: `transformSync('.a{color:red;color:blue}', {preserveDeclarations: 'color'})` dropped `color:red`
+- [x] source maps: with `sourcemap: true`, an input css that refers to a missing source map file (`/*# sourceMappingURL=missing.css.map */`) ended the process with an unhandled rejection. the error is logged, like the TypeScript library
+- [x] bindings: `arena.setErrors()` was missing: it was documented and typed, the call threw an error
+- [x] bindings: `arena.compact(errors)` and `arena.trim(errors)` did not update the `node` of the errors, nor of the errors stored by the arena
+- [x] bindings: the strings of an arena parsed from a css that is not ascii were corrupted by `AstArena.fromTransferableArenaObjects()`: `color` was `or:re`
 
 # v2.5.0
 

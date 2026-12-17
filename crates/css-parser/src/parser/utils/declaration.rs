@@ -505,6 +505,15 @@ fn get_declaration_syntax(lower_nam: &str, is_at_rule: bool, pn: Option<&str>) -
     syntax_rules
 }
 
+/// the text of a token in an error message: `solid`, `5px`, `rgb()`
+fn unexpected_token_text(arena: &AstArena, token: u32) -> String {
+    let mut text = crate::printer::render::render_value_default(arena, token);
+    if is_function_def_type(arena.data_types.get(token)) {
+        text.push(')');
+    }
+    text
+}
+
 /// `isVendorPrefixed()`: true if a value token is vendor prefixed: an identifier or a function whose name starts with a
 /// vendor prefix, `-webkit-box`, `-moz-calc()`
 fn is_vendor_prefixed(arena: &AstArena, token: u32) -> bool {
@@ -516,6 +525,27 @@ fn is_vendor_prefixed(arena: &AstArena, token: u32) -> bool {
         let bytes = value.as_bytes();
         bytes.first() == Some(&b'-') && bytes.get(1) != Some(&b'-') && value.get(2..).is_some_and(|rest| rest.contains('-'))
     })
+}
+
+/// `!important` may contain whitespace and comments: `top: 0 ! important`. the tokens are replaced by a single token
+fn join_important(arena: &AstArena, tokens: &mut Vec<u32>) {
+    let t = |x: u32| arena.data_types.get(x);
+    let Some(&last) = tokens.last() else { return };
+    if tokens.len() < 2 || t(last) != EnumToken::IdenTokenType || !arena.string_equals_ignore_case(arena.string_value.get(last), "important") {
+        return;
+    }
+    let mut i = tokens.len() - 2;
+    while i > 0 && matches!(t(tokens[i]), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType) {
+        i -= 1;
+    }
+    let token = tokens[i];
+    if t(token) != EnumToken::LiteralTokenType || !arena.string_equals(arena.string_value.get(token), "!") {
+        return;
+    }
+    arena.data_types.set(token, EnumToken::ImportantTokenType);
+    arena.string_value.set(token, arena.intern_string("!important"));
+    arena.span_location(token, token, last);
+    tokens.truncate(i + 1);
 }
 
 /// parse a declaration: the name token followed by the colon and the value tokens
@@ -564,6 +594,7 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
     // the value tokens, trimmed in place: the buffer of the caller is reused for the next statement
     tokens.truncate(end);
     tokens.drain(..start.min(end));
+    join_important(arena, tokens);
     // an Internet Explorer 10 flexbox property is renamed when its value does not contain a vendor prefixed value:
     // `-ms-flex-pack: justify` is `justify-content: space-between`. it precedes the standard property, it is dropped as
     // a duplicate. with the validation, the renamed value matches the syntax of the standard property
@@ -626,13 +657,19 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
         if do_not_validate {
             arena.visit_values(&tokens, |_, v| parse_color_token(arena, v));
         } else {
-            let result = match_declaration_syntax(arena, rules, &tokens, options);
+            let mut result = match_declaration_syntax(arena, rules, &tokens, options);
             has_result = true;
             success = result.success;
             result_success = result.success;
             if success {
                 arena.visit_values(&tokens, |_, v| parse_color_token(arena, v));
             } else {
+                // the errors are shared by the properties that have the same syntax: the property is added here
+                for error in result.errors.iter_mut() {
+                    if let (Some(node), "unexpected token") = (error.node, error.message.as_str()) {
+                        error.message = format!("unexpected token '{}' in '{}'", unexpected_token_text(arena, node), &*nam);
+                    }
+                }
                 errors.extend(result.errors.iter().cloned());
                 validation_end = errors.len();
             }
@@ -872,6 +909,14 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
                 }
             }
             EnumToken::ImportantTokenType => has_important_flag = true,
+            // a string that contains a newline: `content: "a`. the error is reported by the parser. an invalid url is
+            // rendered as `url()`
+            EnumToken::BadStringTokenType => {
+                if !malformed_value && validation_end > validation_start {
+                    errors.drain(validation_start..validation_end);
+                }
+                malformed_value = true;
+            }
             _ => {}
         }
         // an operator of the calc() expression: one value follows the operator on the stack, or the start of the

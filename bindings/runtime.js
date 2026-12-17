@@ -360,6 +360,12 @@ export class Runtime {
             const id = this.nextPromise++;
 
             this.promises.set(id, value);
+            // a promise that rust does not wait for: the error is logged. the promises awaited by run() are removed from the map before they are settled
+            value.then(undefined, (error) => {
+                if (this.promises.delete(id)) {
+                    console.error({ error });
+                }
+            });
             out.u8(TAG.promise);
             out.u32(id);
             return;

@@ -34,9 +34,10 @@ pub fn dirname(path: &str) -> String {
     if path.is_empty() {
         return String::new();
     }
-    if path.starts_with("data:") {
-        return path.to_string();
-    }
+    // not reachable: the data urls are not files, the callers do not pass them
+    // if path.starts_with("data:") {
+    //     return path.to_string();
+    // }
     // the origin of a url is not split: dirname("https://cdn.example.com") is "https://cdn.example.com"
     if let Some((origin, rest)) = url_origin(path) {
         if !rest.contains('/') {
@@ -54,9 +55,10 @@ pub fn dirname(path: &str) -> String {
 }
 
 fn split_path(result: &str) -> Vec<String> {
-    if result.is_empty() {
-        return Vec::new();
-    }
+    // not reachable: diff() is called with paths that are not empty
+    // if result.is_empty() {
+    //     return Vec::new();
+    // }
     let mut parts: Vec<String> = if result == "/" { Vec::new() } else { vec![String::new()] };
     for c in result.chars() {
         if c == '/' {
@@ -164,12 +166,13 @@ fn resolve_uncached(url: &str, current_directory: &str, cwd: &str) -> ResolvedPa
     let url = normalize(url);
     let cwd = if cwd.is_empty() { String::new() } else { normalize(cwd) };
     let current_directory = if current_directory.is_empty() { String::new() } else { normalize(current_directory) };
-    let mut dir = if cwd.is_empty() { current_directory } else { cwd };
-    let w = windows_prefix(&dir);
-    if w > 0 {
-        dir = dir[w..].to_string();
-    }
-    let absolute = if dir.is_empty() || url.starts_with('/') || url.starts_with(&dir) || windows_prefix(&url) > 0 {
+    let dir = if cwd.is_empty() { current_directory } else { cwd };
+    // not reachable: the drive letter of the directory and of the url is removed by normalize()
+    // let w = windows_prefix(&dir);
+    // if w > 0 {
+    //     dir = dir[w..].to_string();
+    // }
+    let absolute = if dir.is_empty() || url.starts_with('/') || url.starts_with(&dir) /* || windows_prefix(&url) > 0 */ {
         resolve_path(&[&url])
     } else {
         resolve_path(&[&dir, &url])

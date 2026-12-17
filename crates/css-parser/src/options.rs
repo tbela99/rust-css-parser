@@ -173,6 +173,8 @@ pub struct ParserOptions {
     pub visitor: Option<Rc<crate::host::HostDef>>,
     /// host callback id of `load`
     pub load: Option<u32>,
+    /// host callback id of the loader of the input source map file: the url of the file, the json of the map or null
+    pub load_source_map: Option<u32>,
     /// host callback id of the reader of a stream input: it returns the next chunk (bytes or text), `null` at the end
     /// of the stream. the bindings set it when the input is a `ReadableStream`
     pub stream: Option<u32>,
@@ -344,6 +346,11 @@ impl ParserOptions {
                 }
                 "resolveImport" => o.resolve_import = b(),
                 "visitor" => o.visitor = Some(Rc::new(value.clone())),
+                "loadSourceMap" => {
+                    if let HostDef::Fn { id, .. } = &value {
+                        o.load_source_map = Some(*id)
+                    }
+                }
                 "load" => {
                     if let HostDef::Fn { id, .. } = &value {
                         o.load = Some(*id)

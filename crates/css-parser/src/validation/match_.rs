@@ -666,8 +666,10 @@ pub fn match_selector_syntax(
             | EnumToken::ColumnCombinatorTokenType
             | EnumToken::ChildCombinatorTokenType
             | EnumToken::NextSiblingCombinatorTokenType
-            | EnumToken::SubsequentSiblingCombinatorTokenType => {
-                if !nested {
+            | EnumToken::SubsequentSiblingCombinatorTokenType
+            // a selector is missing before the comma: `,a`
+            | EnumToken::CommaTokenType => {
+                if !nested || t(stream[i]) == EnumToken::CommaTokenType {
                     return fail(format!("Unexpected token {}", token_type_name(t(stream[i]))), stream[i]);
                 }
             }
@@ -724,7 +726,12 @@ pub fn match_selector_syntax(
                 let syntax = selector_function_syntax(arena, token);
                 // the children of the syntax are borrowed: the parsed syntax is shared (Rc)
                 let chi: &[Syntax] = syntax.as_ref().and_then(|s| s.first()).map_or(&[], |f| f.children());
-                let result = match_all_syntaxes(arena, Some(chi), &create_validation_context(arena, &arena.tokens(token)), options);
+                let result = match_all_syntaxes(
+                    arena,
+                    Some(chi),
+                    &create_validation_context(arena, &arena.tokens(token)),
+                    options,
+                );
                 if !result.success {
                     success = false;
                     errors.extend(result.errors);
@@ -732,11 +739,8 @@ pub fn match_selector_syntax(
             }
             EnumToken::PseudoClassFuncTokenType => {}
             EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType | EnumToken::CDOCOMMTokenType => {}
-            EnumToken::NestingSelectorTokenType => {
-                if !nested && options.nested_rule != Some(true) {
-                    return fail("Nesting selector is not allowed".into(), token);
-                }
-            }
+            // `&` is allowed in every selector: outside of a nested rule, it is `:scope`
+            EnumToken::NestingSelectorTokenType => {}
             EnumToken::Plus => {
                 arena.data_types.set(token, EnumToken::NextSiblingCombinatorTokenType);
                 stack.push(token);
@@ -858,7 +862,12 @@ pub fn match_selector_syntax(
                     let chi: &[Syntax] = syntax.as_ref().and_then(|s| s.first()).map_or(&[], |f| f.children());
                     let end = tokens.len().saturating_sub(1);
                     let start = ((index + 1) as usize).min(end);
-                    let result = match_all_syntaxes(arena, Some(chi), &create_validation_context(arena, &tokens[start..end]), options);
+                    let result = match_all_syntaxes(
+                        arena,
+                        Some(chi),
+                        &create_validation_context(arena, &tokens[start..end]),
+                        options,
+                    );
                     if !result.success {
                         success = false;
                         errors.extend(result.errors);

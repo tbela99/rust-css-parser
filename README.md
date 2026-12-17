@@ -37,6 +37,17 @@ version (verified with the checksums of the package): Linux (glibc 2.28 or later
 and Windows, x64 and arm64. When the install script did not run (JSR, npm versions that block install scripts), the
 addon is downloaded the first time the package is imported.
 
+npm 12 and pnpm block the install scripts by default: npm prints a warning. **No approval is needed**, the addon is
+downloaded on the first import. Approve the script only when the addon must be there before the first import (no network
+access at run time, a read-only `node_modules`):
+
+```shell
+npm install-scripts approve @tbela99/rust-css-parser-napi
+```
+
+The approval is saved in `package.json` for the installed version: the next clean installs (`npm ci`) download the
+addon. With pnpm, add the package to `allowBuilds` in `pnpm-workspace.yaml`.
+
 No Rust toolchain is needed, but the addon can still be built from the Rust sources of the package (`rust/`), with
 the [Rust toolchain](https://rustup.rs): `node install.js --build` in the package directory, or
 `CSS_PARSER_NAPI_BUILD_FROM_SOURCE=1` on install.

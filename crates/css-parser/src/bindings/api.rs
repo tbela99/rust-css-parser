@@ -202,34 +202,53 @@ fn append_result(result: &mut ParseResult, append_to: u32, options: &ParserOptio
     result.ast = append_to;
 }
 
+/// the url of the source map of the css: the comment that ends it. None when there is none, or when the source map is set
+fn source_map_url(result: &ParseResult, options: &ParserOptions) -> Option<String> {
+    if options.sourcemap.is_none_or(|s| s == SourceMapOption::Off)
+        || options.input_source_map.is_some()
+        || options.source.as_ref().is_none_or(|source| source.get_input_source_map().is_some())
+    {
+        return None;
+    }
+    let arena = &result.arena;
+    let token = arena.last_child.get(result.ast);
+    if token == 0 || arena.data_types.get(token) != EnumToken::CommentTokenType || !arena.starts_with(token, "val", "/*# sourceMappingURL=") {
+        return None;
+    }
+    let value = arena.resolve_string(arena.string_value.get(token));
+    Some(value["/*# sourceMappingURL=".len()..].trim_end_matches("*/").trim().to_string())
+}
+
+/// load the source map file of the css: `sourceMappingURL=style.css.map`. the url is relative to the css. an error is
+/// logged by the javascript callback, the css is rendered without input source map
+async fn load_input_source_map(result: &ParseResult, options: &ParserOptions) {
+    let (Some(load), Some(source), Some(url)) = (options.load_source_map, &options.source, source_map_url(result, options)) else {
+        return;
+    };
+    if !url.ends_with(".map") || url.starts_with("data:") {
+        return;
+    }
+    let base = match options.src.as_deref() {
+        Some(src) if !src.is_empty() => dirname(src),
+        _ => options.cwd.clone().unwrap_or_default(),
+    };
+    let map = crate::host::Host::call(&JsHost, load, None, vec![crate::host::HostValue::Str(Rc::from(resolve(&url, &base, None).absolute))]);
+    if let Ok(crate::host::HostValue::Str(map)) = crate::host::resolve(map).await {
+        source.set_input_source_map(Some(&map));
+    }
+}
+
 /// `parseResult()`: the input source map of the source maps, the reverse mapping of the css modules is dropped
 fn finish_parse(result: &ParseResult, options: &ParserOptions) -> Val {
-    if options.sourcemap.is_some_and(|s| s != SourceMapOption::Off) {
+    if let (Some(source), Some(input)) = (&options.source, &options.input_source_map) {
+        if options.sourcemap.is_some_and(|s| s != SourceMapOption::Off) && source.get_input_source_map().is_none() {
+            source.set_input_source_map(Some(input));
+        }
+    }
+    // a source map file is loaded by the asynchronous functions, see load_input_source_map()
+    if let Some(url) = source_map_url(result, options).filter(|url| url.starts_with("data:")) {
         if let Some(source) = &options.source {
-            if source.get_input_source_map().is_none() {
-                if let Some(input) = &options.input_source_map {
-                    source.set_input_source_map(Some(input));
-                } else {
-                    // extract the inline source map of the input css
-                    let arena = &result.arena;
-                    let token = arena.last_child.get(result.ast);
-                    if token != 0 && arena.data_types.get(token) == EnumToken::CommentTokenType && arena.starts_with(token, "val", "/*# sourceMappingURL=") {
-                        let value = arena.resolve_string(arena.string_value.get(token));
-                        let units: Vec<u16> = value.encode_utf16().collect();
-                        let data = String::from_utf16_lossy(&units[21.min(units.len())..units.len().saturating_sub(2).max(21.min(units.len()))]).trim().to_string();
-                        if data.ends_with(".map") {
-                            // the map file is loaded asynchronously by the typescript port: the render does not wait
-                            if let Some(load) = options.load {
-                                let base = dirname(options.src.as_deref().unwrap_or(""));
-                                let absolute = resolve(&data, &base, None).absolute;
-                                let _ = super::call_js(load, None, vec![Val::str(&absolute), Val::str("."), Val::Num(3.0)]);
-                            }
-                        } else {
-                            source.set_input_source_map(Some(&data));
-                        }
-                    }
-                }
-            }
+            source.set_input_source_map(Some(&url));
         }
     }
     parse_result_val(result, options.module.is_none())
@@ -434,6 +453,7 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
                 if let Some(append_to) = append_to {
                     append_result(&mut result, append_to, &options);
                 }
+                load_input_source_map(&result, &options).await;
                 Ok(finish_parse(&result, &options))
             }))
         }
@@ -454,6 +474,7 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             let options = prepared.options.clone();
             start_task(Box::pin(async move {
                 let result = do_parse(prepared.tokenizer, prepared.options, prepared.arena, Rc::new(JsHost)).await?;
+                load_input_source_map(&result, &options).await;
                 Ok(transform_result(&result, &options, start))
             }))
         }
@@ -1008,6 +1029,10 @@ fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
             Val::Undefined
         }
         "getErrors" => ar.get_errors(id()).map_or(Val::Null, |e| errors_val(&e)),
+        "setErrors" => {
+            ar.set_errors(id(), if let NodeInput::Errors(e) = node_input(ar, "errors", arg(a, 1)) { e } else { None });
+            Val::Undefined
+        }
         "getState" => Val::Num(ar.get_state(id()) as f64),
         "setState" => {
             ar.set_state(id(), arg(a, 1).u32());
@@ -1423,7 +1448,15 @@ fn import_properties(arena: &AstArena, properties: &Val, columns: &Val) {
         starts: i32s("starts"),
         ends: i32s("ends"),
         texts: match s.get("texts") {
-            Val::Array(items) => items.iter().map(|t| if t.is_nullish() { None } else { Some(code_units(t.get("codes"), t.get("utf16").truthy())) }).collect(),
+            Val::Array(items) => items
+                .iter()
+                .map(|t| match t.get("codes") {
+                    _ if t.is_nullish() => None,
+                    // the offsets of the strings of a utf-8 css are byte offsets: the bytes are not decoded
+                    Val::Bytes(b) if !t.get("utf16").truthy() => Some(crate::parser::utils::codes::CodeUnits::Bytes(b.clone())),
+                    codes => Some(code_units(codes, t.get("utf16").truthy())),
+                })
+                .collect(),
             _ => Vec::new(),
         },
         pool: from_le(s.get("pool"), u16::from_le_bytes),

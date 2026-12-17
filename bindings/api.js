@@ -6,6 +6,7 @@ import { getStreamSize } from "./runtime.js";
 import "./ast/arena.js";
 import { ModuleScopeEnumOptions } from "./ast/types.js";
 import { ResponseType } from "./enums-extra.js";
+import { resolve } from "./fs/resolve.js";
 import { formatStats, RenderResult, TransformResult } from "./printer/result.js";
 import { renderResult } from "./printer/render.js";
 import { resolveFeatures } from "./parser/feature-options.js";
@@ -20,12 +21,63 @@ export function isCssInput(value) {
     return typeof value === "string" || value instanceof ArrayBuffer || ArrayBuffer.isView(value);
 }
 
+/**
+ * true if an input source map is the path or the url of a `.map` file
+ * @param map
+ */
+function isSourceMapFile(map) {
+    return typeof map === "string" && map.endsWith(".map") && !map.startsWith("data:");
+}
+
+/**
+ * the options with the file of the input source map:
+ *
+ * - `inputSourceMap: "style.css.map"`: the file is loaded, its path is relative to the working directory
+ * - `sourceMappingURL=style.css.map`: the option `loadSourceMap` is the loader of the file, it returns the json of the
+ *   map, or null
+ *
+ * an error is logged, the css is rendered without the file
+ * @param options
+ */
+async function withSourceMap(options) {
+    const isFile = isSourceMapFile(options.inputSourceMap);
+
+    if (!options.sourcemap || (options.inputSourceMap != null && !isFile)) {
+        return options;
+    }
+
+    const loadSourceMap = async (url) => {
+        try {
+            const map = await options.load(url, ".", ResponseType.JSON);
+
+            // a custom loader may return the text of the file
+            return typeof map === "string" ? map : JSON.stringify(map);
+        } catch (error) {
+            console.error({ error });
+            return null;
+        }
+    };
+
+    return isFile
+        ? { ...options, inputSourceMap: (await loadSourceMap(resolve(options.inputSourceMap, options.cwd).absolute)) ?? undefined }
+        : { ...options, loadSourceMap };
+}
+
+/**
+ * the options of a synchronous function: the file of the input source map is ignored
+ * @param options
+ */
+function withoutSourceMapFile(options) {
+    return isSourceMapFile(options.inputSourceMap) ? { ...options, inputSourceMap: undefined } : options;
+}
+
 export function validateSyncArguments(options, prefix = "options.") {
     for (const [key, value] of Object.entries(options)) {
-        if (typeof value === "function") {
-            if (value instanceof Promise || Object.getPrototypeOf(value).constructor.name == "AsyncFunction") {
-                throw new Error(`[${prefix + key}]: Async functions are not supported in sync mode. Use parse() or transform() instead.`);
-            }
+        if (
+            value instanceof Promise ||
+            (typeof value === "function" && Object.getPrototypeOf(value).constructor.name === "AsyncFunction")
+        ) {
+            throw new Error(`[${prefix + key}]: Async functions are not supported in sync mode. Use parse() or transform() instead.`);
         } else if (
             value != null &&
             typeof value === "object" &&
@@ -170,6 +222,11 @@ export function createApi(host) {
     }
 
     function parseSync(...args) {
+        if (args[0] instanceof Promise || args[0]?.input != null) {
+            // a promise is not a css input
+            validateSyncArguments({ input: args[0].input ?? args[0] });
+        }
+
         const [input, options] = splitArguments(args, false);
 
         options?.signal?.throwIfAborted();
@@ -182,10 +239,15 @@ export function createApi(host) {
         const [stream, inputs] = splitInputs(input, options?.src);
         const opts = { ...options, inputs, cwd: options?.cwd ?? host.cwd() };
 
-        return registerAppender(parseResult(rt.call("parseSync", stream, opts)), opts);
+        return registerAppender(parseResult(rt.call("parseSync", stream, withoutSourceMapFile(opts))), opts);
     }
 
     function transformSync(...args) {
+        if (args[0] instanceof Promise || args[0]?.input != null) {
+            // a promise is not a css input
+            validateSyncArguments({ input: args[0].input ?? args[0] });
+        }
+
         const [input, opts] = splitArguments(args, false);
 
         opts?.signal?.throwIfAborted();
@@ -201,7 +263,7 @@ export function createApi(host) {
         options.inputs = inputs;
         options.cwd ??= host.cwd();
 
-        const result = transformResult(rt.call("transformSync", stream, options));
+        const result = transformResult(rt.call("transformSync", stream, withoutSourceMapFile(options)));
 
         registerAppender(result, options);
         return result;
@@ -251,7 +313,7 @@ export function createApi(host) {
      * @param options
      */
     async function parseInput(stream, options) {
-        const result = await rt.run(rt.call("parse", ...streamArguments(stream, options))).catch(rethrowParseError);
+        const result = await rt.run(rt.call("parse", ...streamArguments(stream, await withSourceMap(options)))).catch(rethrowParseError);
 
         // the signal is checked before the result is returned
         options.signal?.throwIfAborted();
@@ -307,7 +369,7 @@ export function createApi(host) {
         options.load ??= load;
         options.cwd ??= host.cwd();
 
-        const result = await rt.run(rt.call("transform", ...streamArguments(stream, options))).catch(rethrowParseError);
+        const result = await rt.run(rt.call("transform", ...streamArguments(stream, await withSourceMap(options)))).catch(rethrowParseError);
 
         // the signal is checked before the result is returned
         options.signal?.throwIfAborted();

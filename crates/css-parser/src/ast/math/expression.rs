@@ -590,8 +590,10 @@ fn compute_infinity(arena: &AstArena, l: u32, r: u32, op: u8, default_return: &d
                 arena.data_types.set(l, EnumToken::NaNTokenType);
                 return l;
             }
-            if l_type != r_type {
-                arena.data_types.set(l, EnumToken::NegativeInfinityTokenType);
+            // Infinity * -Infinity is -Infinity, -Infinity * -Infinity is Infinity. the sign of a sum is the sign of its
+            // left operand: -Infinity - Infinity is -Infinity
+            if op == EnumToken::Mul {
+                arena.data_types.set(l, if l_type == r_type { EnumToken::InfinityTokenType } else { EnumToken::NegativeInfinityTokenType });
             }
             return l;
         }
@@ -614,7 +616,8 @@ fn compute_infinity(arena: &AstArena, l: u32, r: u32, op: u8, default_return: &d
             }
             return default_return(l, r);
         }
-        if sign == -1.0 {
+        // Infinity * -1 is -Infinity, Infinity + -1 is Infinity
+        if sign == -1.0 && op == EnumToken::Mul {
             arena.data_types.set(
                 l,
                 if l_type == EnumToken::InfinityTokenType { EnumToken::NegativeInfinityTokenType } else { EnumToken::InfinityTokenType },
@@ -639,6 +642,13 @@ fn compute_infinity(arena: &AstArena, l: u32, r: u32, op: u8, default_return: &d
                 return l;
             }
             return default_return(l, r);
+        }
+        // 1 - Infinity is -Infinity, -1 * Infinity is -Infinity
+        if is_number && (op == EnumToken::Sub || (op == EnumToken::Mul && sign < 0.0)) {
+            arena.data_types.set(
+                r,
+                if r_type == EnumToken::InfinityTokenType { EnumToken::NegativeInfinityTokenType } else { EnumToken::InfinityTokenType },
+            );
         }
         return if is_number || value == 0.0 { r } else { default_return(l, r) };
     }
@@ -853,10 +863,12 @@ pub fn evaluate_func(arena: &AstArena, token: u32) -> Option<Vec<u32>> {
                 return None;
             }
             let computed = math_function(&name, value_or_nan(first));
+            // `abs(-1px)` is `1px`
+            let unit = if name == "abs" && arena.unit.get(first) != 0 { Some(arena.resolve_string(arena.unit.get(first))) } else { None };
             Some(vec![if matches!(name.as_str(), "asin" | "acos" | "atan") {
                 token_at(arena, EnumToken::AngleTokenType, first, TokenValue::Num(computed), Some("rad"))
             } else {
-                token_at(arena, if NUMBERS.contains(&name.as_str()) { EnumToken::NumberTokenType } else { t(first) }, first, TokenValue::Num(computed), None)
+                token_at(arena, if NUMBERS.contains(&name.as_str()) { EnumToken::NumberTokenType } else { t(first) }, first, TokenValue::Num(computed), unit.as_deref())
             }])
         }
         "hypot" => {
@@ -869,7 +881,8 @@ pub fn evaluate_func(arena: &AstArena, token: u32) -> Option<Vec<u32>> {
             for &c in &chi {
                 // `Number.isNaN(undefined)` is false
                 let val = get_value(arena, c);
-                if val.is_some_and(f64::is_nan) {
+                // the arguments have the same type and the same unit: `hypot(3px, 4em)` is not computed
+                if val.is_some_and(f64::is_nan) || t(c) != t(chi[0]) || arena.unit.get(c) != arena.unit.get(chi[0]) {
                     return None;
                 }
                 all.push(val.unwrap_or(f64::NAN));
@@ -884,7 +897,10 @@ pub fn evaluate_func(arena: &AstArena, token: u32) -> Option<Vec<u32>> {
             let typ = if first == 0 { 0 } else { t(first) };
             let mut tk = if first == 0 { 0 } else { arena.next_sibling.get(first) };
             while tk != 0 {
-                if !matches!(t(tk), EnumToken::WhitespaceTokenType | EnumToken::CommaTokenType | EnumToken::CommentTokenType) && t(tk) != typ {
+                // the units are the same: `mod(5px, 3em)` is not computed. the angles of atan2() are converted
+                if !matches!(t(tk), EnumToken::WhitespaceTokenType | EnumToken::CommaTokenType | EnumToken::CommentTokenType)
+                    && (t(tk) != typ || (arena.unit.get(tk) != arena.unit.get(first) && (name != "atan2" || typ != EnumToken::AngleTokenType)))
+                {
                     return None;
                 }
                 tk = arena.next_sibling.get(tk);
@@ -978,14 +994,20 @@ pub fn evaluate_func(arena: &AstArena, token: u32) -> Option<Vec<u32>> {
                     return Some(vec![ret]);
                 }
                 if name == "round" {
-                    let mut val = value_or_nan(values[0]);
-                    let val2 = value_or_nan(values.get(1).copied().unwrap_or(0));
-                    match strategy.as_deref() {
-                        None | Some("down") => val -= val % val2,
-                        Some("to-zero") => val = (val / val2).trunc() * val2,
-                        Some("nearest") => val = js_round(val / val2) * val2,
-                        Some(_) => val = (val / val2).ceil() * val2,
+                    // the step is 1 when it is omitted, the value is a number
+                    if values.len() == 1 && is_dimension_type(t(values[0])) {
+                        return None;
                     }
+                    let step = if values.len() == 1 { 1.0 } else { value_or_nan(values[1]).abs() };
+                    let quotient = value_or_nan(values[0]) / step;
+                    // `nearest` is the default strategy
+                    let val = step
+                        * match strategy.as_deref() {
+                            Some("up") => quotient.ceil(),
+                            Some("down") => quotient.floor(),
+                            Some("to-zero") => quotient.trunc(),
+                            _ => js_round(quotient),
+                        };
                     let result = arena.clone_node_deep(values[0], true, None);
                     set_numeric_value(arena, result, NumOrFraction::Num(val));
                     arena.copy_location(result, token);

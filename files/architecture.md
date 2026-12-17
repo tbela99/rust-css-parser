@@ -70,21 +70,21 @@ REMOVE_CHARSET | REMOVE_DUPLICATE_DECLARATIONS`.
     - **Transforms** (`Features.COMPUTE_TRANSFORM`, on by default): the transform functions are made shorter
     - **Shorthands** (`Features.COMPUTE_SHORTHAND`, on by default): the longhand properties are merged into
       shorthands
-5. **HDR colors** (`Features.HDR_COLORS`): a fallback is added for the declarations that use HDR colors (see
-   [Colors](./colors.md))
-6. **CSS modules** (`module`): the class names are made unique (see [CSS Modules](./css-module.md))
+5. **CSS modules** (`module`): the class names are made unique (see [CSS Modules](./css-module.md))
 
 `minify: true` (the default) runs the four default flags. With `minify: false`, the features that run inside the
 minifier are skipped, even when their flag is set. Mixins, nesting and HDR colors run either way. When you call
 the minifier on a tree yourself, it runs each of the seven features whose flag is set, mixins included.
 
 To add a flag to the defaults, use `features: Features.DEFAULT | Features.INLINE_CSS_VARIABLES`. To remove one, use
-`features: Features.DEFAULT & ~Features.COMPUTE_SHORTHAND`. `Features.ALL` turns every flag on.
+`features: Features.DEFAULT & ~Features.COMPUTE_SHORTHAND`. `Features.ALL` turns every flag on but
+`Features.LOWER_HDR_COLORS` and `Features.KEEP_MIXINS`.
 
 ## Render
 
 The renderer turns the tree back into CSS, minified or readable (`beautify`), with a
-[source map](./sourcemap.md) if you ask for one.
+[source map](./sourcemap.md) if you ask for one. With `Features.LOWER_HDR_COLORS`, a converted copy is written before each
+declaration that uses HDR colors (see [Colors](./colors.md)).
 
 ## The tree
 
@@ -102,7 +102,7 @@ fast and the memory usage low. You can still work with the nodes as plain object
 | nesting | `ast::arena::AstArena::expand()` |
 | visitors | `parser::parse_main::apply_visitors()`, called through the `host` |
 | minify AST | `ast::minify::minify()` and `ast::features` |
-| HDR colors | `parser::lowering::lower_hdr_colors()` |
+| HDR colors | `printer::render` (`render_hdr_fallback()`), `parser::lowering::lower_color()` |
 | CSS module | `parser::parse_main` (`generate_scoped_name()`) |
 | render AST, source map | `printer::render::do_render()`, `printer::sourcemap` |
 

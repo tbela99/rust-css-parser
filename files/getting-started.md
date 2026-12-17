@@ -67,6 +67,17 @@ version (verified with the checksums of the package): Linux (glibc 2.28 or later
 and Windows, x64 and arm64. When the install script did not run (JSR, npm versions that block install scripts), the
 addon is downloaded the first time the package is imported.
 
+npm 12 and pnpm block the install scripts by default: npm prints a warning. **No approval is needed**, the addon is
+downloaded on the first import. Approve the script only when the addon must be there before the first import (no network
+access at run time, a read-only `node_modules`):
+
+```shell
+$ npm install-scripts approve @tbela99/rust-css-parser-napi
+```
+
+The approval is saved in `package.json` for the installed version: the next clean installs (`npm ci`) download the
+addon. With pnpm, add the package to `allowBuilds` in `pnpm-workspace.yaml`.
+
 No Rust toolchain is needed, but the addon can still be built from the Rust sources of the package (`rust/`), with
 the [Rust toolchain](https://rustup.rs): `node install.js --build` in the package directory, or
 `CSS_PARSER_NAPI_BUILD_FROM_SOURCE=1` on install.
@@ -130,18 +141,18 @@ console.debug(result.code);
 
 The library is published as two packages:
 
-- `css-parser-napi` (or `css-parser-napi/node`) which relies on node fs and fs/promises to read files. It loads the
+- `@tbela99/rust-css-parser-napi` (or `@tbela99/rust-css-parser-napi/node`) which relies on node fs and fs/promises to read files. It loads the
   N-API addon
-- `css-parser-wasm`, which loads the WebAssembly module: `css-parser-wasm/node` relies on node fs and fs/promises,
-  `css-parser-wasm/web` on the web fetch api to read files. `css-parser-wasm` selects the entry point of the
+- `@tbela99/rust-css-parser-wasm`, which loads the WebAssembly module: `@tbela99/rust-css-parser-wasm/node` relies on node fs and fs/promises,
+  `@tbela99/rust-css-parser-wasm/web` on the web fetch api to read files. `@tbela99/rust-css-parser-wasm` selects the entry point of the
   environment
 
 The library is an ES module. The WebAssembly module is loaded when the entry point is imported (top-level `await`).
 
 ## From the web browser
 
-Load as javascript module. The WebAssembly module (`dist/css_parser.wasm` of `css-parser-wasm`) is fetched next to the
-javascript modules: serve the `dist/` directory of the `css-parser-wasm` package.
+Load as javascript module. The WebAssembly module (`dist/css_parser.wasm` of `@tbela99/rust-css-parser-wasm`) is fetched next to the
+javascript modules: serve the `dist/` directory of the `@tbela99/rust-css-parser-wasm` package.
 
 ```html
 <script type="module">

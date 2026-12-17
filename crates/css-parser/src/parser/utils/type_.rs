@@ -1,27 +1,26 @@
 //! Port of `src/parser/utils/type.ts` (`type` is a rust keyword: the module is `type_`).
 
 use crate::ast::arena::AstArena;
-use crate::ast::types::{ColorType, EnumToken};
-use crate::syntax::constants::is_function_type;
+use crate::ast::types::EnumToken;
 use crate::syntax::syntax::is_color;
 
-const MATH_TOKEN_TYPES: [u8; 15] = [
-    EnumToken::Add,
-    EnumToken::Mul,
-    EnumToken::Div,
-    EnumToken::Sub,
-    EnumToken::LiteralTokenType,
-    EnumToken::CommaTokenType,
-    EnumToken::WhitespaceTokenType,
-    EnumToken::DimensionTokenType,
-    EnumToken::NumberTokenType,
-    EnumToken::LengthTokenType,
-    EnumToken::AngleTokenType,
-    EnumToken::PercentageTokenType,
-    EnumToken::ResolutionTokenType,
-    EnumToken::TimeTokenType,
-    EnumToken::BinaryExpressionTokenType,
-];
+// const MATH_TOKEN_TYPES: [u8; 15] = [
+//     EnumToken::Add,
+//     EnumToken::Mul,
+//     EnumToken::Div,
+//     EnumToken::Sub,
+//     EnumToken::LiteralTokenType,
+//     EnumToken::CommaTokenType,
+//     EnumToken::WhitespaceTokenType,
+//     EnumToken::DimensionTokenType,
+//     EnumToken::NumberTokenType,
+//     EnumToken::LengthTokenType,
+//     EnumToken::AngleTokenType,
+//     EnumToken::PercentageTokenType,
+//     EnumToken::ResolutionTokenType,
+//     EnumToken::TimeTokenType,
+//     EnumToken::BinaryExpressionTokenType,
+// ];
 
 thread_local! {
     /// the token types of the shorthand configurations (`EnumToken[name]` of `types`), by configuration address: the
@@ -46,11 +45,11 @@ fn config_types(properties: &serde_json::Value) -> std::rc::Rc<[u8]> {
 
 /// check if a token matches a shorthand property type (`PropertyMapType`: `keywords`, `types`)
 pub fn match_type(arena: &AstArena, val: u32, properties: &serde_json::Value) -> bool {
-    let mut typ = arena.data_types.get(val);
-    // `light-dark()` whose arguments are not colors is an image: `light-dark(url(a.png), url(b.png))`
-    if typ == EnumToken::ColorTokenType && arena.color_type.get(val) == ColorType::LIGHT_DARK && !crate::syntax::syntax::is_valid_color(arena, val, None) {
-        typ = EnumToken::ImageFunctionTokenType;
-    }
+    let typ = arena.data_types.get(val);
+    // not reachable: the parser converts `light-dark()` of images to an image (EnumToken::ImageFunctionTokenType)
+    // if typ == EnumToken::ColorTokenType && arena.color_type.get(val) == ColorType::LIGHT_DARK && !crate::syntax::syntax::is_valid_color(arena, val, None) {
+    //     typ = EnumToken::ImageFunctionTokenType;
+    // }
     let types = config_types(properties);
     // `none`, a constant that matches `<image>`, is the keyword `none` of the property: `background-image: none`
     let keyword = (typ == EnumToken::IdenTokenType || typ == EnumToken::ImageTokenType)
@@ -63,8 +62,9 @@ pub fn match_type(arena: &AstArena, val: u32, properties: &serde_json::Value) ->
     if typ == EnumToken::NumberTokenType && arena.numeric_value.get(val) == 0.0 {
         return types.iter().any(|&t| t == EnumToken::LengthTokenType || t == EnumToken::AngleTokenType);
     }
-    if is_function_type(typ) && typ == EnumToken::MathFunctionTokenType {
-        return arena.token_iter(val).all(|t| MATH_TOKEN_TYPES.contains(&arena.data_types.get(t)) || match_type(arena, t, properties));
-    }
+    // not reachable: the type of a math function is checked by the caller, see `Grammar::type_()`
+    // if is_function_type(typ) && typ == EnumToken::MathFunctionTokenType {
+    //     return arena.token_iter(val).all(|t| MATH_TOKEN_TYPES.contains(&arena.data_types.get(t)) || match_type(arena, t, properties));
+    // }
     false
 }

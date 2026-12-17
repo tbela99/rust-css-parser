@@ -3,7 +3,6 @@
 use crate::ast::arena::{AstArena, TokenField, TokenValue};
 use crate::ast::types::EnumToken;
 use crate::options::ParserOptions;
-use crate::parser::utils::text::equals_ignore_case;
 use crate::syntax::constants::{is_function_def_type, mFGT, mFLT, tokens_func_def_map};
 use crate::types::ErrorDescription;
 use crate::validation::config::get_syntax_rule;
@@ -376,56 +375,6 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
                             }
                             tokens.truncate(l + 1);
                             expect_and_or = true;
-                            if t(op) == EnumToken::AndTokenType {
-                                let not_name_or_space = |x: &u32| !matches!(t(*x), EnumToken::WhitespaceTokenType | EnumToken::IdenTokenType);
-                                let lc = left.iter().copied().find(not_name_or_space);
-                                let rc = right.iter().copied().find(not_name_or_space);
-                                if let (Some(lc), Some(rc)) = (lc, rc) {
-                                    if t(lc) == EnumToken::ParensTokenType && t(rc) == EnumToken::ParensTokenType {
-                                        let lc = arena.tokens(lc).into_iter().find(not_name_or_space);
-                                        let rc = arena.tokens(rc).into_iter().find(not_name_or_space);
-                                        if let (Some(lc), Some(rc)) = (lc, rc) {
-                                            if t(lc) == EnumToken::MediaQueryConditionTokenType && t(rc) == EnumToken::MediaQueryConditionTokenType {
-                                                let left_op = arena.field(lc, TokenField::Op);
-                                                let right_op = arena.field(rc, TokenField::Op);
-                                                let is_cmp = |o: u32| mFLT.contains(&t(o)) || mFGT.contains(&t(o));
-                                                if is_cmp(left_op) && is_cmp(right_op) {
-                                                    let name = arena.field_tokens(lc, TokenField::L).into_iter().find(|&x| t(x) == EnumToken::IdenTokenType);
-                                                    let name2 = arena.field_tokens(rc, TokenField::L).into_iter().find(|&x| t(x) == EnumToken::IdenTokenType);
-                                                    if let (Some(name), Some(name2)) = (name, name2) {
-                                                        if equals_ignore_case(
-                                                            &arena.resolve_string(arena.string_value.get(name)),
-                                                            &arena.resolve_string(arena.string_value.get(name2)),
-                                                        ) {
-                                                            let flipped = match t(left_op) {
-                                                                EnumToken::LtTokenType => Some(EnumToken::GtTokenType),
-                                                                EnumToken::LteTokenType => Some(EnumToken::GteTokenType),
-                                                                EnumToken::GtTokenType => Some(EnumToken::LtTokenType),
-                                                                EnumToken::GteTokenType => Some(EnumToken::LteTokenType),
-                                                                _ => None,
-                                                            };
-                                                            if let Some(f) = flipped {
-                                                                arena.data_types.set(left_op, f);
-                                                            }
-                                                            let range_query = arena.create_token(EnumToken::MediaRangeQueryTokenType, TokenValue::None, None);
-                                                            arena.set_token_list(arena.field_list(range_query, TokenField::L), &arena.field_tokens(lc, TokenField::R));
-                                                            arena.set_token_list(arena.field_list(range_query, TokenField::Val), &[name]);
-                                                            arena.set_token_list(arena.field_list(range_query, TokenField::Op), &[left_op]);
-                                                            arena.set_token_list(arena.field_list(range_query, TokenField::Op2), &[right_op]);
-                                                            arena.set_token_list(arena.field_list(range_query, TokenField::R), &arena.field_tokens(rc, TokenField::R));
-                                                            arena.span_location(range_query, lc, rc);
-                                                            let parens = arena.create_token(EnumToken::ParensTokenType, TokenValue::None, None);
-                                                            arena.set_token_list(parens, &[range_query]);
-                                                            arena.copy_location(parens, range_query);
-                                                            tokens[l] = parens;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                     _ => {}

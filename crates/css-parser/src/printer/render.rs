@@ -10,10 +10,9 @@ use crate::fs::resolve::{dirname, resolve};
 use crate::options::{ConvertColor, ParserOptions, SourceMapOption};
 use crate::parser::feature_options::resolve_features;
 use crate::ast::types::Features;
-use crate::parser::linesmap::LineMap;
 use crate::parser::source::SourceFile;
 use crate::parser::utils::angle::to_degrees;
-use crate::parser::utils::text::{equals_ignore_case, lowercase};
+use crate::parser::utils::text::{equals_ignore_case, lowercase, strip_comments};
 use crate::ast::strings::StringFlag;
 use crate::printer::result::RenderResult;
 use crate::printer::sourcemap::SourceMap;
@@ -25,10 +24,10 @@ use crate::syntax::constants::{anglePrecision, hdrConversionColorType, is_functi
 use crate::syntax::color::utils::color_type::is_hdr_color;
 use crate::parser::lowering::lower_color;
 use crate::syntax::syntax::{
-    is_color, is_white_space, minify_hdr_number, minify_number, minify_number_str, parse_color, reduce_color_stops, reduce_conic_color_stops,
+    is_color, minify_hdr_number, minify_number, minify_number_str, parse_color, reduce_color_stops, reduce_conic_color_stops,
     reducegradient_background_position, to_precision_angle, to_precision_value,
 };
-use crate::types::{ErrorDescription, SourceLocation};
+use crate::types::ErrorDescription;
 use crate::utils::number::{js_number_to_string, js_parse_number, to_fixed};
 use crate::utils::time::{now, Millis};
 use crate::ast::cache::{ArenaMemos, StructuralMemo};
@@ -205,7 +204,37 @@ impl From<Rendered> for String {
 #[derive(Default)]
 struct SourceMapRecords {
     sources: Vec<u32>,
-    maps: Vec<[i64; 5]>,
+    /// `[position in the generated css, source id, original line, original column]`, see [`generated_positions`]
+    maps: Vec<[i64; 4]>,
+    /// the last position read by [`SourceMapRecords::follows_at`]: source id, utf-16 offset, byte offset
+    cursor: (u32, usize, usize),
+}
+
+impl SourceMapRecords {
+    /// true if the character before a position of the source is `@`
+    fn follows_at(&mut self, source: &SourceFile, position: u32) -> bool {
+        let Some(previous) = (position as usize).checked_sub(1) else {
+            return false;
+        };
+        let content = source.content.borrow();
+        if source.line_starts.borrow().utf8.is_some() {
+            return content.as_bytes().get(previous) == Some(&b'@');
+        }
+        // utf-16 offsets: the content is read from the last position
+        let (id, mut units, mut bytes) = self.cursor;
+        if id != source.id || units > previous {
+            (units, bytes) = (0, 0);
+        }
+        for c in content[bytes..].chars() {
+            if units >= previous {
+                break;
+            }
+            units += c.len_utf16();
+            bytes += c.len_utf8();
+        }
+        self.cursor = (source.id, units, bytes);
+        units == previous && content.as_bytes().get(bytes) == Some(&b'@')
+    }
 }
 
 fn add_source(sourcemaps: &mut SourceMapRecords, src_id: u32) {
@@ -380,8 +409,7 @@ impl NodeRenderer {
         let (size, _) = node_size(arena, node, &self.resolved, &reducer, &self.cache, 0);
         if size_check() {
             self.writer.reset();
-            let mut location = SourceLocation::default();
-            render_ast_node(arena, node, &self.resolved, None, &mut location, None, &reducer, &self.cache, &mut self.writer, 0, &mut self.indents);
+            render_ast_node(arena, node, &self.resolved, None, &reducer, &self.cache, &mut self.writer, 0, &mut self.indents);
             assert_eq!(size, self.writer.code_length(), "computed size of node {} differs from its rendered size", node);
         }
         size
@@ -450,8 +478,6 @@ pub fn do_render_with(arena: &AstArena, data: u32, options: &RenderOptions, mapp
     let start_time = now();
     let with_map = !matches!(options.sourcemap, None | Some(SourceMapOption::Off));
     let mut sourcemaps = if with_map { Some(SourceMapRecords::default()) } else { None };
-    let mut source_location = SourceLocation::default();
-    let mut lines_map = if with_map { Some(LineMap::new(Vec::new())) } else { None };
     let mut writer = Writer::new(capacity);
     let indent = options.indent.clone().unwrap_or_default();
     let new_line = options.new_line.clone().unwrap_or_default();
@@ -476,9 +502,6 @@ pub fn do_render_with(arena: &AstArena, data: u32, options: &RenderOptions, mapp
         let body = mapping.mapping.iter().map(|(k, v)| format!("{}{}:{}{};", indent, k, indent, v)).collect::<Vec<_>>().join(&new_line);
         code.push_str(&format!(":export{}{{{}{}{}}}{}", indent, new_line, body, new_line, new_line));
         writer.write(&code);
-        if let Some(lines_map) = lines_map.as_mut() {
-            move_location(&mut source_location, lines_map, &code, 0, None);
-        }
     }
     if let Some(output) = &options.output {
         options.output = Some(resolve(output, &cwd, None).absolute);
@@ -493,8 +516,6 @@ pub fn do_render_with(arena: &AstArena, data: u32, options: &RenderOptions, mapp
         data,
         &options,
         sourcemaps.as_mut(),
-        &mut source_location,
-        lines_map.as_mut(),
         &reducer,
         &cache,
         &mut writer,
@@ -516,7 +537,7 @@ pub fn do_render_with(arena: &AstArena, data: u32, options: &RenderOptions, mapp
                 sourcemap.add_source_content(source.id as i64, source.file.as_deref(), Some(&content));
             }
         }
-        let _ = sourcemap.add(&records.maps);
+        let _ = sourcemap.add(&generated_positions(&writer, &records.maps));
         if options.sourcemap == Some(SourceMapOption::Inline) {
             writer.write(&format!("\n/*# sourceMappingURL={} */", sourcemap.to_url()));
         }
@@ -527,6 +548,8 @@ pub fn do_render_with(arena: &AstArena, data: u32, options: &RenderOptions, mapp
 }
 
 /// update the source map with the location of a node
+///
+/// - `offset`: position of the node in the generated css, in UTF-16 code units
 #[allow(clippy::too_many_arguments)]
 fn update_source_map(
     arena: &AstArena,
@@ -534,27 +557,24 @@ fn update_source_map(
     options: &RenderOptions,
     cache: &RenderCache,
     sourcemaps: &mut SourceMapRecords,
-    source_location: &mut SourceLocation,
-    lines_map: &mut LineMap,
-    str: &str,
+    offset: usize,
 ) {
-    let offset = str.encode_utf16().take_while(|&u| is_white_space(u as u32)).count();
-    if offset > 0 {
-        move_location(source_location, lines_map, str, 0, Some(offset + 1));
-    }
     if arena.flags.get(node) & EnumAstNodeStatus::HasLocation != 0 {
         let mut src_id = arena.get_source(node);
         // the sources of the parse, or the source files of the arena
         let sources = options.sources_map.clone().unwrap_or_else(|| arena.source_files.clone());
         let Some(source) = sources.borrow().get(src_id) else {
-            move_location(source_location, lines_map, str, offset, None);
             return;
         };
         let input_source_map = source.get_input_source_map();
-        let (mut line, mut column) = source.line_starts.borrow().get_offsets(arena.get_span_start(node));
-        let generated_line = lines_map.search(source_location.end);
-        let new_line = generated_line + 1;
-        let new_column = source_location.end as i64 - lines_map.line_starts[generated_line.max(0) as usize] as i64 + if generated_line == 0 { 1 } else { 0 };
+        let mut start = arena.get_span_start(node);
+        // the location of an at-rule follows `@`
+        if matches!(arena.data_types.get(node), EnumToken::AtRuleNodeType | EnumToken::KeyframesAtRuleNodeType)
+            && sourcemaps.follows_at(&source, start)
+        {
+            start -= 1;
+        }
+        let (mut line, mut column) = source.line_starts.borrow().get_offsets(start);
         let records = input_source_map.and_then(|m| {
             let mut m = (*m).clone();
             m.find(line as i64, column as i64)
@@ -604,44 +624,47 @@ fn update_source_map(
                 };
                 src_id = new_id;
                 add_source(sourcemaps, src_id);
-                sourcemaps.maps.push([new_line, new_column, src_id as i64, line as i64, column as i64]);
+                sourcemaps.maps.push([offset as i64, src_id as i64, line as i64, column as i64]);
             }
         } else {
             add_source(sourcemaps, src_id);
-            sourcemaps.maps.push([new_line, new_column, src_id as i64, line as i64, column as i64]);
+            sourcemaps.maps.push([offset as i64, src_id as i64, line as i64, column as i64]);
         }
     }
-    move_location(source_location, lines_map, str, offset, None);
 }
 
-/// update the position (`move()`): the offsets are computed from the rendered string, its utf-16 code units are read
-/// in place (no copy)
-pub fn move_location(source_location: &mut SourceLocation, lines_map: &mut LineMap, str: &str, start: usize, end: Option<usize>) {
-    let end = end.unwrap_or(usize::MAX);
-    let mut units = str.encode_utf16().enumerate().peekable();
-    let mut previous: u16 = 0;
-    while let Some((i, unit)) = units.next() {
-        if i >= end {
+/// the line and the column of the generated positions: `[line, column, source, original line, original column]`. the
+/// positions are in ascending order
+fn generated_positions(writer: &Writer, maps: &[[i64; 4]]) -> Vec<[i64; 5]> {
+    let mut result = Vec::with_capacity(maps.len());
+    let buffer = &writer.buffer;
+    let mut line = 1;
+    // the position of the byte, and the start of the line, in UTF-16 code units
+    let mut position = 0;
+    let mut line_start = 0;
+    let mut index = 0;
+    for (i, &byte) in buffer.iter().enumerate() {
+        // continuation byte
+        if byte & 0xc0 == 0x80 {
+            continue;
+        }
+        while index < maps.len() && maps[index][0] <= position {
+            let [_, src_id, ln, col] = maps[index];
+            result.push([line, position - line_start + 1, src_id, ln, col]);
+            index += 1;
+        }
+        if index == maps.len() {
             break;
         }
-        if i >= start {
-            source_location.end += 1;
-            let codepoint = unit as u32;
-            if matches!(codepoint, 0xa | 0xb | 0xc | 0xd | 0x2028 | 0x2029) {
-                let crlf_start = codepoint == 0xd && units.peek().is_some_and(|&(_, n)| n == 0xa);
-                let crlf_end = codepoint == 0xa && i > 0 && previous == 0xd;
-                if !crlf_start && !crlf_end {
-                    lines_map.line_starts.push(source_location.end);
-                }
-            }
+        // a character encoded with 4 bytes is a surrogate pair
+        position += if byte >= 0xf0 { 2 } else { 1 };
+        // \n \r \r\n
+        if byte == 0xa || (byte == 0xd && buffer.get(i + 1) != Some(&0xa)) {
+            line += 1;
+            line_start = position;
         }
-        previous = unit;
     }
-    // `end` beyond the string: the missing code units are counted (`codepoint` is undefined in typescript)
-    let length = str.encode_utf16().count();
-    if end != usize::MAX && end > length {
-        source_location.end += (end - length.max(start)) as u32;
-    }
+    result
 }
 
 /// write an interned string (copied from the string table when ascii)
@@ -654,6 +677,51 @@ fn write_string(arena: &AstArena, id: u32, writer: &mut Writer) {
     }
 }
 
+/// a selector or the prelude of an at-rule without the comments that are removed, see [`strip_comments`]. none when
+/// there is nothing to remove: the string is not created
+fn without_comments(arena: &AstArena, id: u32, options: &RenderOptions, selector: bool) -> Option<String> {
+    // computed once per string
+    if options.remove_comments != Some(true) || !arena.string_flag(id, StringFlag::Comment, |value| value.contains("/*")) {
+        return None;
+    }
+    Some(arena.with_string(id, |value| strip_comments(value, options.preserve_license == Some(true), selector)))
+}
+
+/// write a selector or the prelude of an at-rule
+fn write_prelude(arena: &AstArena, id: u32, options: &RenderOptions, selector: bool, writer: &mut Writer) {
+    let length = writer.length();
+    let extra = writer.extra;
+    let separator = options.indent.as_deref().filter(|indent| !indent.is_empty()).unwrap_or(" ");
+    if !selector && arena.string_length(id) > 0 {
+        writer.write(separator);
+    }
+    let start = writer.length();
+    write_string(arena, id, writer);
+    // the comments are looked up in the bytes that are written: the string is not created
+    if options.remove_comments != Some(true) || !writer.buffer[start..].windows(2).any(|w| w == b"/*") {
+        return;
+    }
+    let value = arena.with_string(id, |value| strip_comments(value, options.preserve_license == Some(true), selector));
+    writer.truncate(length, extra);
+    // the prelude of an at-rule is separated from its name, unless it only contained comments
+    if !value.is_empty() {
+        if !selector {
+            writer.write(separator);
+        }
+        writer.write(&value);
+    }
+}
+
+/// the length of a selector or of the prelude of an at-rule with its separator, see [`write_prelude`]
+fn prelude_length(arena: &AstArena, id: u32, options: &RenderOptions, selector: bool) -> usize {
+    let length = without_comments(arena, id, options, selector).map_or_else(|| arena.string_length(id), |value| units(&value));
+    if selector || length == 0 {
+        length
+    } else {
+        length + options.indent.as_deref().filter(|indent| !indent.is_empty()).map_or(1, units)
+    }
+}
+
 /// render an ast node to the writer
 #[allow(clippy::too_many_arguments)]
 fn render_ast_node(
@@ -661,8 +729,6 @@ fn render_ast_node(
     data: u32,
     options: &RenderOptions,
     mut sourcemaps: Option<&mut SourceMapRecords>,
-    source_location: &mut SourceLocation,
-    mut lines_map: Option<&mut LineMap>,
     reducer: &Reducer,
     cache: &RenderCache,
     writer: &mut Writer,
@@ -711,16 +777,13 @@ fn render_ast_node(
                     writer.write(&new_line);
                 }
                 let start = writer.length();
-                render_ast_node(arena, node, options, sourcemaps.as_deref_mut(), source_location, lines_map.as_deref_mut(), reducer, cache, writer, level, indents);
+                render_ast_node(arena, node, options, sourcemaps.as_deref_mut(), reducer, cache, writer, level, indents);
                 if writer.length() == start {
                     writer.truncate(mark, mark_extra);
                     node = arena.next_sibling.get(node);
                     continue;
                 }
                 empty = false;
-                if sourcemaps.is_some() && !new_line.is_empty() {
-                    move_location(source_location, lines_map.as_deref_mut().unwrap(), &new_line, 0, None);
-                }
                 node = arena.next_sibling.get(node);
             }
         }
@@ -730,47 +793,31 @@ fn render_ast_node(
             let value_id = arena.string_value.get(data);
             let start = writer.length();
             let start_extra = writer.extra;
+            let mappings = sourcemaps.as_ref().map_or(0, |sm| sm.maps.len());
             if !indent.is_empty() && !new_line.is_empty() {
                 writer.write(&new_line);
             }
             if !indent.is_empty() {
                 writer.write(&indent);
             }
+            if let Some(sm) = sourcemaps.as_deref_mut() {
+                update_source_map(arena, data, options, cache, sm, writer.code_length());
+            }
             if is_at_rule {
                 writer.write_byte(0x40);
                 write_string(arena, name_id, writer);
-                if arena.string_length(value_id) > 0 {
-                    writer.write(if opt_indent.is_empty() { " " } else { &opt_indent });
-                    write_string(arena, value_id, writer);
-                }
+                write_prelude(arena, value_id, options, false, writer);
                 if arena.flags.get(data) & EnumAstNodeStatus::HasChildren == 0 {
                     writer.write_byte(0x3b);
                     return;
                 }
             } else {
-                write_string(arena, name_id, writer);
+                write_prelude(arena, name_id, options, true, writer);
             }
             if !opt_indent.is_empty() {
                 writer.write(&opt_indent);
             }
             writer.write_byte(0x7b);
-            let line_map_length = lines_map.as_ref().map_or(0, |l| l.line_starts.len());
-            let mut prelude = String::new();
-            if let Some(sm) = sourcemaps.as_deref_mut() {
-                let nam = arena.resolve_string(name_id);
-                let val = arena.resolve_string(value_id);
-                prelude = format!(
-                    "{}{}{}",
-                    if !indent.is_empty() { new_line.as_str() } else { "" },
-                    indent,
-                    if is_at_rule {
-                        format!("@{}{}{}{}{{", nam, if val.is_empty() { "" } else if opt_indent.is_empty() { " " } else { &opt_indent }, val, opt_indent)
-                    } else {
-                        format!("{}{}{{", nam, opt_indent)
-                    }
-                );
-                update_source_map(arena, data, options, cache, sm, source_location, lines_map.as_deref_mut().unwrap(), &prelude);
-            }
             let indent_sub = indents[level + 1].clone();
             let body = writer.length();
             let record_declaration_source_map = typ == EnumToken::AtRuleNodeType;
@@ -821,7 +868,7 @@ fn render_ast_node(
                         writer.write_byte(0x3b);
                     }
                     let child_start = writer.length();
-                    render_ast_node(arena, node, options, sourcemaps.as_deref_mut(), source_location, lines_map.as_deref_mut(), reducer, cache, writer, level + 1, indents);
+                    render_ast_node(arena, node, options, sourcemaps.as_deref_mut(), reducer, cache, writer, level + 1, indents);
                     if writer.length() == child_start {
                         writer.buffer.truncate(mark);
                         node = next;
@@ -841,20 +888,18 @@ fn render_ast_node(
                 if semicolon {
                     writer.write_byte(0x3b);
                 }
-                let written: String;
-                if sourcemaps.is_none() {
-                    if !new_line.is_empty() {
-                        writer.write(&new_line);
-                    }
-                    if !indent_sub.is_empty() {
-                        writer.write(&indent_sub);
-                    }
-                    writer.write(&str);
-                    written = str;
-                } else {
-                    written = format!("{}{}{}", new_line, indent_sub, str);
-                    writer.write(&written);
+                if !new_line.is_empty() {
+                    writer.write(&new_line);
                 }
+                if !indent_sub.is_empty() {
+                    writer.write(&indent_sub);
+                }
+                if let Some(sm) = sourcemaps.as_deref_mut() {
+                    if node_type == EnumToken::DeclarationNodeType && record_declaration_source_map {
+                        update_source_map(arena, node, options, cache, sm, writer.code_length());
+                    }
+                }
+                writer.write(&str);
                 if node_type == EnumToken::DeclarationNodeType {
                     semicolon = true;
                 } else {
@@ -863,31 +908,15 @@ fn render_ast_node(
                         writer.buffer.pop();
                     }
                 }
-                if let Some(sm) = sourcemaps.as_deref_mut() {
-                    if node_type == EnumToken::DeclarationNodeType && record_declaration_source_map {
-                        update_source_map(arena, node, options, cache, sm, source_location, lines_map.as_deref_mut().unwrap(), &written);
-                    } else {
-                        move_location(source_location, lines_map.as_deref_mut().unwrap(), &written, 0, None);
-                    }
-                    if node_type == EnumToken::DeclarationNodeType {
-                        source_location.end += 1;
-                    }
-                }
                 node = next;
-            }
-            if semicolon {
-                source_location.end = source_location.end.saturating_sub(1);
             }
             if options.has_feature(Features::REMOVE_EMPTY_RULES)
                 && writer.length() == body
                 && !(typ == EnumToken::AtRuleNodeType
                     && (arena.string_equals(name_id, "apply") || arena.string_equals(name_id, "mixin") || arena.string_equals(name_id, "function")))
             {
-                if sourcemaps.is_some() {
-                    source_location.end = source_location.end.saturating_sub(prelude.encode_utf16().count() as u32);
-                    if let Some(l) = lines_map.as_deref_mut() {
-                        l.line_starts.truncate(line_map_length);
-                    }
+                if let Some(sm) = sourcemaps {
+                    sm.maps.truncate(mappings);
                 }
                 writer.truncate(start, start_extra);
                 return;
@@ -899,9 +928,6 @@ fn render_ast_node(
                 writer.write(&indent);
             }
             writer.write_byte(0x7d);
-            if sourcemaps.is_some() {
-                move_location(source_location, lines_map.as_deref_mut().unwrap(), &format!("{}{}}}", new_line, indent), 0, None);
-            }
         }
         _ => {}
     }
@@ -1131,15 +1157,12 @@ fn node_size(arena: &AstArena, data: u32, options: &RenderOptions, reducer: &Red
             }
             size += indent_len;
             if is_at_rule {
-                size += 1 + arena.string_length(name_id);
-                if arena.string_length(value_id) > 0 {
-                    size += if opt_indent.is_empty() { 1 } else { units(opt_indent) } + arena.string_length(value_id);
-                }
+                size += 1 + arena.string_length(name_id) + prelude_length(arena, value_id, options, false);
                 if arena.flags.get(data) & EnumAstNodeStatus::HasChildren == 0 {
                     return (size + 1, true);
                 }
             } else {
-                size += arena.string_length(name_id);
+                size += prelude_length(arena, name_id, options, true);
             }
             size += units(opt_indent) + 1;
             let indent_sub_len = units(opt_indent) * (level + 1);

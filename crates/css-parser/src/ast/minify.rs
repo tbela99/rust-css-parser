@@ -19,7 +19,7 @@ use crate::parser::utils::eq::eq_token;
 use crate::parser::utils::text::equals_ignore_case;
 use crate::printer::render::{render_value_default, NodeRenderer};
 use crate::syntax::constants::COMBINATORS;
-use crate::syntax::syntax::{is_function, is_ident, is_white_space};
+use crate::syntax::syntax::{escape_end, is_function, is_ident, is_ident_codepoint, is_white_space};
 use crate::types::ErrorDescription;
 use crate::validation::match_::trim_array;
 use std::any::Any;
@@ -301,8 +301,130 @@ fn is_compound_part(part: &str) -> bool {
         && !matches!(&*lower, ":before" | ":after" | ":first-line" | ":first-letter")
 }
 
-/// factor the common prefix of the selectors of a rule into `:is()`. `None` when the selectors cannot be factored
-fn factor_selector(optimized: &OptimizedSelector) -> Option<String> {
+const SPECIFICITY_TYPE: u32 = 1;
+const SPECIFICITY_CLASS: u32 = 0x400;
+const SPECIFICITY_ID: u32 = 0x100000;
+const SPECIFICITY_NESTING: u32 = 0x40000000;
+
+/// the specificity of a complex selector, as a number: two selectors have the same specificity when the numbers are
+/// equal. `&` is counted apart, its specificity is the specificity of the parent rule
+fn selector_specificity(selector: &str) -> u32 {
+    let bytes = selector.as_bytes();
+    let length = bytes.len();
+    // the delimiters are ascii, the bytes of the other characters are name code units
+    let code_at = |index: usize| bytes.get(index).map_or(u32::MAX, |&b| b as u32);
+    let is_name = |code: u32| code != u32::MAX && is_ident_codepoint(code);
+    let mut result: u32 = 0;
+    let mut i = 0;
+    // the index that follows a name
+    let skip_name = |mut position: usize| {
+        while is_name(code_at(position)) {
+            position = if code_at(position) == 0x5c { escape_end(code_at, position) + 1 } else { position + 1 };
+        }
+        position.min(length)
+    };
+    while i < length {
+        match bytes[i] {
+            b'#' => {
+                result += SPECIFICITY_ID;
+                i = skip_name(i + 1);
+            }
+            b'.' => {
+                result += SPECIFICITY_CLASS;
+                i = skip_name(i + 1);
+            }
+            b'[' => {
+                let mut quote = 0;
+                result += SPECIFICITY_CLASS;
+                i += 1;
+                while i < length && (quote != 0 || bytes[i] != b']') {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    } else if quote != 0 {
+                        quote = if bytes[i] == quote { 0 } else { quote };
+                    } else if bytes[i] == b'"' || bytes[i] == b'\'' {
+                        quote = bytes[i];
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'&' => {
+                result = result.saturating_add(SPECIFICITY_NESTING);
+                i += 1;
+            }
+            b':' => {
+                let element = code_at(i + 1) == 0x3a;
+                let start = if element { i + 2 } else { i + 1 };
+                i = skip_name(start);
+                let name = selector.get(start..i).unwrap_or("").to_ascii_lowercase();
+                let mut args = "";
+                if code_at(i) == 0x28 {
+                    match function_end(&selector[i..]) {
+                        Some(end) => {
+                            args = &selector[i + 1..i + end];
+                            i += end + 1;
+                        }
+                        None => {
+                            args = &selector[i + 1..];
+                            i = length;
+                        }
+                    }
+                }
+                if name == "where" {
+                    continue;
+                }
+                if element || matches!(name.as_str(), "before" | "after" | "first-line" | "first-letter") {
+                    result += SPECIFICITY_TYPE;
+                } else if !matches!(name.as_str(), "is" | "not" | "has" | "matches" | "-webkit-any" | "-moz-any") {
+                    result += SPECIFICITY_CLASS;
+                    if matches!(name.as_str(), "nth-child" | "nth-last-child") {
+                        // `:nth-child(2n of .a)`
+                        args = nth_selectors(args);
+                    } else if !matches!(name.as_str(), "host" | "host-context") {
+                        args = "";
+                    }
+                }
+                // the most specific argument
+                if !args.is_empty() && name != "part" {
+                    result = result.saturating_add(split_rule(args).iter().map(|curr| selector_specificity(&curr.concat())).max().unwrap_or(0));
+                }
+            }
+            // a type selector
+            _ if is_name(code_at(i)) => {
+                i = skip_name(i);
+                // `svg|a`: the namespace is not a type selector
+                if code_at(i) != 0x7c || code_at(i + 1) == 0x7c {
+                    result += SPECIFICITY_TYPE;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    result
+}
+
+/// the selectors of the arguments of `:nth-child()`: `.a` for `2n of .a`
+fn nth_selectors(args: &str) -> &str {
+    let bytes = args.as_bytes();
+    (1..bytes.len().saturating_sub(2))
+        .find(|&i| bytes[i].eq_ignore_ascii_case(&b'o') && bytes[i + 1].eq_ignore_ascii_case(&b'f') && is_white_space(bytes[i - 1] as u32) && is_white_space(bytes[i + 2] as u32))
+        .map_or("", |i| args[i + 3..].trim_start())
+}
+
+/// true if the selectors have the same specificity. the specificity of `:is()` is the specificity of its most specific
+/// argument: `.a:is(#b,.c)` is not `.a#b,.a.c`, the specificity of `.a.c` is lower
+fn has_same_specificity<S: AsRef<str>>(selectors: &[S]) -> bool {
+    if selectors.len() < 2 {
+        return true;
+    }
+    let specificity = selector_specificity(selectors[0].as_ref());
+    selectors[1..].iter().all(|selector| selector_specificity(selector.as_ref()) == specificity)
+}
+
+/// factor the common prefix of the selectors of a rule into `:is()`. the selectors have the same specificity. `None`
+/// when the selectors cannot be factored, or when the result is not shorter than the selector, whose length is `length`
+fn factor_selector(optimized: &OptimizedSelector, length: usize) -> Option<String> {
     let prefix = &optimized.optimized;
     if prefix.is_empty() || !prefix.iter().all(|part| part == " " || is_compound_part(part) || is_combinator(part)) {
         return None;
@@ -343,9 +465,14 @@ fn factor_selector(optimized: &OptimizedSelector) -> Option<String> {
             return None;
         }
         combinator = Some(current);
-        members.push(compound.concat());
+        // `.a.b,.a:is(c,d)` is `.a:is(.b,c,d)`
+        members.push(match compound {
+            [part] if is_is_function(part) => part[4..part.len() - 1].to_string(),
+            _ => compound.concat(),
+        });
     }
-    Some(format!("{}{}:is({})", prefix.concat(), combinator.unwrap_or_default(), members.join(",")))
+    let result = format!("{}{}:is({})", prefix.concat(), combinator.unwrap_or_default(), members.join(","));
+    (js_len(&result) < length && has_same_specificity(&members)).then_some(result)
 }
 
 fn optimized_of(arena: &AstArena, node: u32) -> Option<Rc<RefCell<OptimizedSelector>>> {
@@ -363,7 +490,8 @@ fn reducible_selector(arena: &AstArena, node: u32, optimized: &Rc<RefCell<Optimi
         let prefix = o.optimized[0].clone();
         let sel1 = format!("{}:is({})", prefix, reduce_join(&mut o.selector));
         let sel2 = o.selector.iter().map(|curr| format!("{}{}", prefix, curr.concat())).collect::<Vec<_>>().join(",");
-        set_selector(arena, node, if js_len(&sel1) < js_len(&sel2) { &sel1 } else { &sel2 });
+        let factored = js_len(&sel1) < js_len(&sel2) && has_same_specificity(&o.selector.iter().map(|parts| parts.concat()).collect::<Vec<_>>());
+        set_selector(arena, node, if factored { &sel1 } else { &sel2 });
         arena.set_token_list(node, &[]);
     } else if o.optimized.is_empty() {
         // `/^[a-zA-Z]/.test(curr[0])`: `undefined` is tested as "undefined"
@@ -644,9 +772,9 @@ fn do_minify(
                 } else if let Some(optimized) = optimized.as_ref().filter(|o| o.borrow().match_ && o.borrow().selector.len() > 1) {
                     let w = arena.clone_node(n);
                     arena.optimized.borrow_mut().insert(w, optimized.clone());
-                    let first = optimized.borrow().optimized[0].clone();
-                    set_selector(arena, w, &first);
-                    arena.raw.borrow_mut().insert(w, Rc::<RawSelector>::new(RawSelector::from(vec![vec![first]])));
+                    let prefix = optimized.borrow().optimized.clone();
+                    set_selector(arena, w, &prefix.concat());
+                    arena.raw.borrow_mut().insert(w, Rc::<RawSelector>::new(RawSelector::from(vec![prefix])));
                     arena.set_token_list(w, &[]);
                     let (sel, raw) = {
                         let mut o = optimized.borrow_mut();
@@ -669,12 +797,10 @@ fn do_minify(
                 let optimized = optimized_of(arena, n);
                 match optimized {
                     Some(o) if o.borrow().match_ => {
-                        let sel = factor_selector(&o.borrow());
+                        let sel = factor_selector(&o.borrow(), arena.string_length(arena.name.get(n)));
                         if let Some(sel) = sel {
-                            if js_len(&sel) < arena.string_length(arena.name.get(n)) {
-                                set_selector(arena, n, &sel);
-                                arena.set_token_list(n, &[]);
-                            }
+                            set_selector(arena, n, &sel);
+                            arena.set_token_list(n, &[]);
                         }
                     }
                     Some(o) if o.borrow().reducible => reducible_selector(arena, n, &o, nesting_content),
@@ -815,14 +941,205 @@ fn has_declaration_child(arena: &AstArena, node: u32) -> bool {
     false
 }
 
+/// the selectors `:is()` is replaced by, when it is the last part of a selector: `a:is(.b,.c)` is `a.b,a.c`. None when
+/// they do not match the same elements:
+///
+/// - a complex selector is not relative to the part that precedes `:is()`: `.a:is(.b .c)` is not `.a.b .c`
+/// - a type selector must be the first part of a compound selector: `.a:is(b)` is not `.ab`, `&b` is not valid
+/// - in a nested rule, `& ` is added before a selector that does not contain `&`: `:is(&.b,.c)` is not `&.b,.c`
+/// - the selectors have the same specificity, see has_same_specificity()
+fn expand_is(part: &[String], rules: Vec<Vec<String>>, nested: bool) -> Option<Vec<Vec<String>>> {
+    let is_compound = |rule: &Vec<String>| rule.iter().all(|token| token != " " && !is_combinator(token));
+    if !has_same_specificity(&rules.iter().map(|rule| rule.concat()).collect::<Vec<_>>()) {
+        return None;
+    }
+    let Some(last) = part.last() else {
+        if !nested {
+            return Some(rules);
+        }
+        let count = rules.iter().filter(|rule| rule.iter().any(|token| token.contains('&'))).count();
+        let valid = if count == 0 { rules.iter().all(is_compound) } else { count == rules.len() };
+        return valid.then_some(rules);
+    };
+    if !rules.iter().all(is_compound) {
+        return None;
+    }
+    let join = |rule: &[String]| part.iter().chain(rule).cloned().collect::<Vec<String>>();
+    if last == " " || is_combinator(last) {
+        return Some(rules.iter().map(|rule| join(rule)).collect());
+    }
+    if !rules.iter().all(|rule| rule.first().is_some_and(|part| part.starts_with(['.', '#', '[', ':', '&']))) {
+        return None;
+    }
+    Some(rules.iter().map(|rule| if last == "&" && rule.first().is_some_and(|r| r == "&") { join(&rule[1..]) } else { join(rule) }).collect())
+}
+
+/// index of the parenthesis that closes the function of a selector part: `:not(.a)[b]`. None when it is not closed
+fn function_end(part: &str) -> Option<usize> {
+    let bytes = part.as_bytes();
+    let mut depth = 0;
+    let mut i = part.find('(')?;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// true if the selector part is `:is()`. the part may contain other selectors: `:is(.a,.b)[c]`
+fn is_is_function(part: &str) -> bool {
+    part.starts_with(":is(") && function_end(part) == Some(part.len() - 1)
+}
+
+/// true if a part of the selector that is not the first part contains `&`: `.a &`, `&.a:not(&.b)`. `&` is the parent of
+/// the rule: the parts of the selector cannot be moved into the selector of another rule. `.a &,.a .b` is not
+/// `.a{&,.b}`
+///
+/// - `start`: index of the first part tested
+fn has_nesting_selector<S: AsRef<str>>(selector: &[S], start: usize) -> bool {
+    selector.iter().enumerate().skip(start).any(|(i, part)| {
+        let part = part.as_ref();
+        // `&` is a part, or it is in the arguments of a function: `:not(&)`
+        (i > 0 && part.starts_with('&')) || (part.starts_with(':') && part.contains('&'))
+    })
+}
+
+/// true if the selector part separates two compound selectors: a whitespace or a combinator. `|` is the namespace
+/// separator of a type selector
+fn is_selector_separator(part: &str) -> bool {
+    part == " " || (part != "|" && is_combinator(part))
+}
+
+/// the selectors joined with a comma
+fn join_selectors(selectors: &[Vec<String>]) -> String {
+    selectors.iter().map(|parts| parts.concat()).collect::<Vec<_>>().join(",")
+}
+
+/// the selector that represents `&` in a compound selector: the selector of the parent rule, or `:is()` when the
+/// selector cannot be part of the compound selector
+///
+/// - `start`: `&` is the first part of the selector
+/// - `first`: `&` is the first part of the compound selector
+fn nesting_selector(parents: &[Vec<String>], start: bool, first: bool) -> String {
+    let selector = join_selectors(parents);
+    if parents.len() == 1
+        // `.a .b` is followed by the other parts: `.a .b:hover`. `.c .a .b` is not `.c :is(.a .b)`
+        && (start || !parents[0].iter().any(|part| is_selector_separator(part)))
+        // a type selector is the first part of a compound selector: `.c:is(a)`
+        && (first || selector.is_empty() || selector.starts_with(['.', '#', '[', ':']))
+    {
+        return selector;
+    }
+    format!(":is({})", selector)
+}
+
+/// replace the nesting selectors `&` of the parts of a selector
+fn replace_nesting(parents: &[Vec<String>], selector: &[String]) -> String {
+    let mut selector = std::borrow::Cow::Borrowed(selector);
+    // the type selector is the first part of the compound selector: `&b` is `b&`
+    if selector.len() > 1
+        && selector[0] == "&"
+        && selector[1].chars().next().is_some_and(|c| !matches!(c, '.' | '#' | '[' | ':' | '&' | '*' | '+' | '>' | '~' | '|' | ' '))
+    {
+        selector.to_mut().swap(0, 1);
+    }
+    let mut result = String::new();
+    for (index, part) in selector.iter().enumerate() {
+        if part == "&" {
+            result += &nesting_selector(parents, index == 0, index == 0 || is_selector_separator(&selector[index - 1]));
+            continue;
+        }
+        // the arguments of a function: `:not(&)`, `:has(> &)`
+        match (part.starts_with(':') && part.contains('&')).then(|| part.find('(').zip(function_end(part))).flatten() {
+            Some((open, end)) => {
+                result += &part[..=open];
+                result += &split_rule(&part[open + 1..end])
+                    .iter()
+                    .map(|argument| if argument.len() == 1 && argument[0] == "&" { join_selectors(parents) } else { replace_nesting(parents, argument) })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                result += &part[end..];
+            }
+            None => result += part,
+        }
+    }
+    result
+}
+
+/// resolve the selectors of a nested rule against the selectors of the parent rule:
+///
+/// - a selector that does not contain `&` is relative to the parent: `.a{.b{…}}` is `.a .b`, `.a{>.b{…}}` is `.a>.b`
+/// - `&` is replaced by the selector of the parent, or by `:is()` when the parent has several selectors or when its
+///   selector cannot be part of the compound selector: `.a .b{.c &{…}}` is `.c :is(.a .b)`
+/// - the descendants of the parent that are compound selectors and have the same specificity are grouped:
+///   `.a{.b,.c{…}}` is `.a :is(.b,.c)`
+pub(crate) fn expand_selector(parents: &[Vec<String>], selectors: Vec<Vec<String>>) -> String {
+    let mut result: Vec<String> = Vec::new();
+    // the descendants that have the same specificity: the specificity, the index in the result and the selectors. they are
+    // grouped in `:is()`
+    let mut descendants: Vec<(u32, usize, Vec<String>)> = Vec::new();
+    for mut parts in selectors {
+        if parts.first().is_none_or(|part| part != "&") && !has_nesting_selector(&parts, 0) {
+            if !parts.first().is_some_and(|part| is_selector_separator(part)) {
+                parts.insert(0, " ".into());
+            }
+            parts.insert(0, "&".into());
+        }
+        if parts.len() > 2 && parts[0] == "&" && parts[1] == " " && parts[2..].iter().all(|part| is_compound_part(part)) {
+            let descendant = parts[2..].concat();
+            let specificity = selector_specificity(&descendant);
+            match descendants.iter_mut().find(|group| group.0 == specificity) {
+                Some(group) => group.2.push(descendant),
+                None => {
+                    descendants.push((specificity, result.len(), vec![descendant]));
+                    result.push(String::new());
+                }
+            }
+            continue;
+        }
+        result.push(replace_nesting(parents, &parts));
+    }
+    for (_, index, selectors) in descendants {
+        let selectors = if selectors.len() == 1 { selectors.concat() } else { format!(":is({})", selectors.join(",")) };
+        result[index] = format!("{} {}", nesting_selector(parents, true, true), selectors);
+    }
+    result.join(",")
+}
+
+/// true if the rule is nested in a rule, directly or in an at-rule
+fn is_nested_rule(arena: &AstArena, node: u32) -> bool {
+    let mut parent = arena.parents.get(node);
+    while arena.data_types.get(parent) == EnumToken::AtRuleNodeType {
+        parent = arena.parents.get(parent);
+    }
+    arena.data_types.get(parent) == EnumToken::RuleNodeType
+}
+
 /// optimize a selector
-pub fn optimize_selector(selector: &[Vec<String>]) -> Option<OptimizedSelector> {
+pub fn optimize_selector(selector: &[Vec<String>], nested: bool) -> Option<OptimizedSelector> {
     if selector.is_empty() {
+        return None;
+    }
+    // outside of a nested rule, `&` is `:scope`: `& .b` is not `.b`
+    if !nested && selector.iter().any(|parts| parts.first().is_some_and(|part| part == "&")) {
         return None;
     }
     if selector.len() == 1 {
         let current = &selector[0];
-        if current.last().is_none_or(|last| !last.starts_with(":is(")) {
+        if has_nesting_selector(current, 0) {
+            return None;
+        }
+        if !current.last().is_some_and(|last| is_is_function(last)) {
             let mut end = current.len();
             while end > 0 && (current[end - 1] == " " || is_combinator(&current[end - 1])) {
                 end -= 1;
@@ -842,30 +1159,22 @@ pub fn optimize_selector(selector: &[Vec<String>]) -> Option<OptimizedSelector> 
     }
     let mut expanded: Vec<Vec<String>> = Vec::new();
     for curr in selector {
-        if curr.last().is_some_and(|l| l.starts_with(":is(")) {
-            let last = curr.last().unwrap();
+        if let Some(last) = curr.last().filter(|l| is_is_function(l)) {
             let inner: Vec<u16> = last.encode_utf16().collect();
             let inner = String::from_utf16_lossy(&inner[4..inner.len().saturating_sub(1).max(4)]);
-            let rules = split_rule(&inner).into_iter().map(|x| {
-                if x.first().map(String::as_str) == Some("&") && x.len() > 1 {
-                    x[if x[1] == " " { 2 } else { 1 }..].to_vec()
-                } else {
-                    x
-                }
-            });
-            let part = &curr[..curr.len() - 1];
-            for rule in rules {
-                let mut v = part.to_vec();
-                v.extend(rule);
-                expanded.push(v);
+            if let Some(rules) = expand_is(&curr[..curr.len() - 1], split_rule(&inner), nested) {
+                expanded.extend(rules);
+                continue;
             }
-            continue;
         }
         expanded.push(curr.clone());
     }
     let mut seen: HashSet<String> = HashSet::default();
     let mut selector: Vec<Vec<String>> = expanded.into_iter().filter(|x| seen.insert(x.concat())).collect();
     let k = selector.iter().fold(0usize, |acc, curr| if acc == 0 { curr.len() } else if curr.is_empty() { acc } else { acc.min(curr.len()) });
+    if selector.iter().any(|parts| has_nesting_selector(parts, 0)) {
+        return None;
+    }
     let mut optimized: Vec<String> = Vec::new();
     for i in 0..k {
         let item = selector[0].get(i);
@@ -997,6 +1306,15 @@ fn split_units<U: Copy + Into<u32>>(units: &[U], slice: impl Fn(usize, usize) ->
             i += 1;
             continue;
         }
+        // &: a part
+        if code == 0x26 {
+            if let Some(s) = start.take() {
+                group.push(slice(s, i));
+            }
+            group.push("&".into());
+            i += 1;
+            continue;
+        }
         // : ::
         if code == 0x3a {
             if let Some(s) = start {
@@ -1014,7 +1332,7 @@ fn split_units<U: Copy + Into<u32>>(units: &[U], slice: impl Fn(usize, usize) ->
         }
         // \: the escaped character
         if code == 0x5c {
-            i += 2;
+            i = escape_end(code_at, i) + 1;
             continue;
         }
         // ( [: the part ends with the matching ) ]
@@ -1205,6 +1523,10 @@ fn match_selectors(selector1: &[Vec<String>], selector2: &[Vec<String>]) -> Opti
         return None;
     }
     if match_ == vec![vec!["&".to_string()]] {
+        return None;
+    }
+    // the selectors relative to the common prefix must not contain `&`
+    if selector1.iter().chain(selector2).any(|selector| has_nesting_selector(selector, match_[0].len())) {
         return None;
     }
     let selector1: Vec<Vec<String>> = selector1.iter().map(|curr| reduce_selector(&match_, curr)).collect();
@@ -1641,15 +1963,13 @@ fn diff(arena: &AstArena, n1: u32, n2: u32, options: &ParserOptions, context: &m
     let optimized = if !options.has_feature(Features::OPTIMIZE_SELECTORS) {
         None
     } else {
-        optimize_selector(&split_rule(&arena.resolve_string(arena.name.get(result))))
+        optimize_selector(&split_rule(&arena.resolve_string(arena.name.get(result))), is_nested_rule(arena, node1))
     };
     if let Some(optimized) = optimized {
         if optimized.match_ {
-            if let Some(sel) = factor_selector(&optimized) {
-                if js_len(&sel) < arena.string_length(arena.name.get(result)) {
-                    set_selector(arena, result, &sel);
-                    arena.set_token_list(result, &[]);
-                }
+            if let Some(sel) = factor_selector(&optimized, arena.string_length(arena.name.get(result))) {
+                set_selector(arena, result, &sel);
+                arena.set_token_list(result, &[]);
             }
         }
     }
@@ -1713,7 +2033,7 @@ fn selector_ranges(arena: &AstArena, id: u32, codes: &mut Vec<u16>, bounds: &mut
             bounds.push((start, i));
             start = i + 1;
         } else if code == 0x5c {
-            i += 1;
+            i = escape_end(|index| codes.get(index).map_or(u32::MAX, |&c| c as u32), i);
         } else if code == 0x28 || code == 0x5b {
             i = matching_close(codes, i, offset + length);
         }
@@ -1823,7 +2143,7 @@ fn first_part_units(arena: &AstArena, id: u32) -> Option<Vec<u16>> {
             start = Some(i);
         }
         if code == 0x5c {
-            i += 2;
+            i = escape_end(code_at, i) + 1;
             continue;
         }
         if code == 0x28 || code == 0x5b {
@@ -1840,6 +2160,10 @@ fn first_part_units(arena: &AstArena, id: u32) -> Option<Vec<u16>> {
 
 /// false when the selectors of two rules cannot match: the first parts of their first selectors are different
 fn may_match_selectors(arena: &AstArena, node1: u32, node2: u32) -> bool {
+    // outside of a nested rule, `&` is `:scope`: the selectors are not relative to a parent rule
+    if arena.with_string(arena.name.get(node1), |name| name.starts_with('&')) && !is_nested_rule(arena, node2) {
+        return false;
+    }
     // the first part of a split selector is its first token (a string), the first part of a selector string is read
     // from its code units: the parts are compared without a copy
     let raw = arena.raw.borrow();
@@ -1888,40 +2212,15 @@ fn is_simple_selector(arena: &AstArena, id: u32) -> bool {
 /// reduce a rule selector
 fn reduce_rule_selector(arena: &AstArena, node: u32) {
     let raw = raw_selector(arena, node);
-    let Some(mut optimized) = optimize_selector(&raw) else {
+    let Some(optimized) = optimize_selector(&raw, is_nested_rule(arena, node)) else {
         return;
     };
-    if optimized.match_ && optimized.reducible && optimized.selector.len() > 1 {
-        for selector in optimized.selector.iter_mut() {
-            if selector.len() > 1
-                && selector[0] == "&"
-                && (is_combinator(&selector[1]) || !selector[1].chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == ':'))
-            {
-                selector.remove(0);
-            }
-        }
-        let mut unique: HashSet<String> = HashSet::default();
-        let mut reduced: Vec<String> = Vec::new();
-        for curr in &optimized.selector {
-            if unique.insert(curr.concat()) {
-                if !reduced.is_empty() {
-                    reduced.push(",".into());
-                }
-                reduced.extend(curr.iter().cloned());
-            }
-        }
-        let mut first = vec![optimized.optimized[0].clone(), if reduced.len() == 1 { reduced.concat() } else { ":is(".into() }];
-        first.extend(reduced);
-        first.push(")".into());
-        let sel = first.concat();
-        let shared = Rc::new(RefCell::new(optimized));
-        arena.optimized.borrow_mut().insert(node, shared);
-        if js_len(&sel) < arena.string_length(arena.name.get(node)) {
-            set_selector(arena, node, &sel);
-            arena.raw.borrow_mut().insert(node, Rc::<RawSelector>::new(RawSelector::from(vec![first])));
-            arena.set_token_list(node, &[]);
-        }
-        return;
-    }
+    // `a.b,a.c` -> `a:is(.b,.c)`
+    let sel = if optimized.match_ && optimized.reducible && optimized.selector.len() > 1 { factor_selector(&optimized, arena.string_length(arena.name.get(node))) } else { None };
     arena.optimized.borrow_mut().insert(node, Rc::new(RefCell::new(optimized)));
+    if let Some(sel) = sel {
+        set_selector(arena, node, &sel);
+        arena.raw.borrow_mut().insert(node, Rc::<RawSelector>::new(RawSelector::from(split_rule(&sel))));
+        arena.set_token_list(node, &[]);
+    }
 }

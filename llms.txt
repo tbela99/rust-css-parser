@@ -8,7 +8,7 @@ Packages:
 - `@tbela99/rust-css-parser-wasm` (npm, JSR): Node.js, Deno, Bun and the browser (import `@tbela99/rust-css-parser-wasm/web` in the browser).
 - `rust-css-parser` (crates.io): the Rust library.
 
-No Rust toolchain is needed to use the npm or JSR packages.
+No Rust toolchain is needed to use the npm or JSR packages. The N-API addon is downloaded by the install script or, when install scripts are blocked (npm 12, pnpm, JSR), the first time the package is imported: no approval is needed. To download it at install time, run `npm install-scripts approve @tbela99/rust-css-parser-napi` once (saved in package.json for the installed version), the next `npm ci` downloads it.
 
 ```js
 import { transform } from "@tbela99/rust-css-parser-napi"; // or "@tbela99/rust-css-parser-wasm"
@@ -18,12 +18,21 @@ const result = await transform(".a { color: rgb(255 0 0); width: calc(1px + 2px)
 console.log(result.code);
 ```
 
-The main functions are `parse()`, `transform()`, `render()`, `parseSync()` and `transformSync()`. Options and results are the same as in @tbela99/css-parser 2.x.
+The main functions are `parse()`, `transform()`, `bundle()`, `render()`, `parseSync()` and `transformSync()`. Options and results are the same as in @tbela99/css-parser 2.x.
+
+`bundle(input, options)` merges CSS files into one stylesheet, in order, and resolves their `@import` at-rules. It is `transform()` with `resolveImport` enabled by default. A string or an array is a list of files, never CSS: CSS text is passed with `{ input }`. It is asynchronous only.
+
+```js
+import { bundle } from "@tbela99/rust-css-parser-napi"; // or "@tbela99/rust-css-parser-wasm"
+
+const result = await bundle(["reset.css", "theme.css", "app.css"], { beautify: true });
+const fromText = await bundle({ input: ['@import "reset.css";', ".app { color: red }"] });
+```
 
 ## Docs
 
 - [Getting started](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/getting-started.md): install from npm, JSR, crates.io or the sources, and use it from Node.js, Bun, Deno or the browser
-- [Usage](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/usage.md): `parse()`, `transform()`, `parseSync()`, `transformSync()` and `render()`, their inputs, options and results
+- [Usage](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/usage.md): `parse()`, `transform()`, `bundle()`, `parseSync()`, `transformSync()` and `render()`, their inputs, options and results
 - [Validation](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/validation.md): validate CSS against the W3C definitions, validation errors and node validation state
 - [Minification](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/minification.md): values, colors, math functions, shorthands, transforms, CSS variables, rule merging, selectors and nesting
 - [Colors](https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/colors.md): supported color spaces, parsing, conversion, minification, HDR colors and color utilities

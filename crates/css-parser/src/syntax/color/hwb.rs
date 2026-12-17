@@ -1,5 +1,6 @@
 //! Port of `src/syntax/color/hwb.ts`.
 
+use crate::ast::types::EnumToken;
 use super::color::{get_angle, get_number};
 use super::tokens::{number, percentage, slash};
 use super::utils::components::get_color_components;
@@ -29,8 +30,9 @@ pub fn hwbvalues(arena: &AstArena, token: u32) -> Option<HwbValues> {
     let components = get_color_components(arena, token)?;
     let n = |i: usize| components.get(i).map_or(f64::NAN, |&t| get_number(arena, t));
     let h = components.first().map_or(f64::NAN, |&t| get_angle(arena, t)) * 360.0;
-    let w = n(1) * 100.0;
-    let b = n(2) * 100.0;
+    let percentage = |i: usize| components.get(i).is_some_and(|&t| arena.data_types.get(t) == EnumToken::PercentageTokenType);
+    let w = if percentage(1) { n(1) * 100.0 } else { n(1) };
+    let b = if percentage(2) { n(2) * 100.0 } else { n(2) };
     let a = if components.len() == 4 { Some(n(3)) } else { None };
     Some(HwbValues { h, w, b, a })
 }

@@ -702,7 +702,7 @@ fn parse_visitors(def: &HostDef, errors: &mut Vec<ErrorDescription>) -> ParsedVi
         if let Some(token) = EnumToken::value(&key) {
             match &value {
                 HostDef::Fn { .. } => map_push(&mut values, MapKey::Token(token), value.clone()),
-                v if v.is_object() || matches!(v, HostDef::Null) => {
+                v if v.is_object() => {
                     let event = v.get("type").and_then(walker_event);
                     if let (Some(event), Some(handler)) = (event.filter(|_| v.get("handler").is_some()), v.get("handler")) {
                         if event & WalkerEvent::Enter != 0 {
@@ -749,7 +749,7 @@ fn parse_visitors(def: &HostDef, errors: &mut Vec<ErrorDescription>) -> ParsedVi
                         }
                     }
                 }
-                _ => {}
+                _ => invalid(errors),
             }
         } else {
             invalid(errors);
@@ -843,15 +843,17 @@ async fn apply_visitors(arena: &Rc<AstArena>, ast: u32, visitor: &HostDef, error
                 for handler in list {
                     if handler.is_fn() {
                         push_fn(&mut handlers, handler);
-                    } else if let HostDef::Array(items) = handler {
-                        for h in items {
-                            push_fn(&mut handlers, h);
-                        }
-                    } else if let Some(h) = handler.get("handler").filter(|h| h.is_fn()) {
-                        push_fn(&mut handlers, h);
-                    } else if let Some(h) = keyed(handler) {
-                        push_fn(&mut handlers, &h);
                     }
+                    // not reachable: parse_visitors() records the functions, the `handler` of `{type, handler}` is a function
+                    // else if let HostDef::Array(items) = handler {
+                    //     for h in items {
+                    //         push_fn(&mut handlers, h);
+                    //     }
+                    // } else if let Some(h) = handler.get("handler").filter(|h| h.is_fn()) {
+                    //     push_fn(&mut handlers, h);
+                    // } else if let Some(h) = keyed(handler) {
+                    //     push_fn(&mut handlers, &h);
+                    // }
                 }
             }
         }
@@ -1135,6 +1137,16 @@ fn unquote(s: &str) -> String {
     }
 }
 
+/// the names of `composes: <name>+ [from <file> | global]`. the other tokens are not class names: the whitespace, the
+/// comments, the commas, `!important`, the numbers, the strings, ...
+fn composed_names(arena: &AstArena, composes: u32) -> Vec<u32> {
+    arena
+        .field_tokens(composes, TokenField::L)
+        .into_iter()
+        .filter(|&x| matches!(arena.data_types.get(x), EnumToken::IdenTokenType | EnumToken::DashedIdenTokenType) || is_ident_color(arena, x))
+        .collect()
+}
+
 /// `[...new Set([...a.split(" "), ...b])].join(" ")`
 fn merge_names(current: &str, more: &[String]) -> String {
     let mut out: Vec<String> = Vec::new();
@@ -1152,16 +1164,27 @@ const ANIMATION_KEYWORDS: [&str; 27] = [
     "jump-both", "start", "end", "inherit", "initial", "unset",
 ];
 
-const GRID_PROPERTIES: [&str; 9] = [
+const GRID_PROPERTIES: [&str; 11] = [
     "grid-column",
     "grid-column-start",
     "grid-column-end",
     "grid-row",
     "grid-row-start",
     "grid-row-end",
+    "grid",
+    "grid-area",
     "grid-template",
     "grid-template-columns",
     "grid-template-rows",
+];
+
+/// the grid properties that contain the names of the areas, in strings
+const GRID_AREAS_PROPERTIES: [&str; 3] = ["grid", "grid-template", "grid-template-areas"];
+
+/// the keywords of the grid properties that are not scoped by the css modules: they are not the name of an area or a line
+const GRID_KEYWORDS: [&str; 15] = [
+    "auto", "auto-fill", "auto-fit", "auto-flow", "dense", "max-content", "min-content", "none", "span", "subgrid", "inherit",
+    "initial", "revert", "revert-layer", "unset",
 ];
 
 async fn process_module(result: &mut ParseResult, options: &ParserOptions, host: &Rc<dyn Host>, is_sync: bool) -> Result<(), HostError> {
@@ -1238,7 +1261,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
         }
     }
     if settings.scoped & Scope::Shortest != 0 {
-        settings.generator = if is_sync { Generator::Sync } else { Generator::Short };
+        settings.generator = Generator::Short;
     }
     settings.file_path = file_path.clone();
     settings.pattern = match pattern.filter(|p| !p.is_empty()) {
@@ -1252,7 +1275,9 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
         }
     };
     let mut global: crate::utils::fx::HashSet<u32> = std::collections::HashSet::default();
-    let mut processed: crate::utils::fx::HashSet<u32> = std::collections::HashSet::default();
+    let mut global_rules: crate::utils::fx::HashSet<u32> = std::collections::HashSet::default();
+    // not needed: the walker visits a token once
+    // let mut processed: crate::utils::fx::HashSet<u32> = std::collections::HashSet::default();
     let mut import_mapping: Vec<(String, StrMap)> = Vec::new();
     let mut css_variables_map: HashMap<String, Vec<(String, u32)>> = HashMap::default();
     let mut imported_css_variables: Vec<(String, u32)> = Vec::new();
@@ -1337,7 +1362,8 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
             }
             let name = s(a.name.get(node));
             if equals_ignore_case("composes", &name) {
-                let compose_selectors: Vec<u32> = a.token_iter(node).filter(|&x| t(x) == EnumToken::ComposesSelectorNodeType).collect();
+                let compose_selectors: Vec<u32> =
+                    a.token_iter(node).filter(|&x| t(x) == EnumToken::ComposesSelectorNodeType && !composed_names(a, x).is_empty()).collect();
                 let mut parent_rule = parent;
                 while parent_rule != 0 && t(parent_rule) != EnumToken::RuleNodeType {
                     parent_rule = a.parents.get(parent_rule);
@@ -1350,10 +1376,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                 let resolved_src = resolve(&src, &cwd, None);
                 for token in compose_selectors {
                     if !a.has_field(token, TokenField::R) {
-                        for rule in a.field_tokens(token, TokenField::L) {
-                            if matches!(t(rule), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType) {
-                                continue;
-                            }
+                        for rule in composed_names(a, token) {
                             let rv = s(a.string_value.get(rule));
                             if !mapping.has(&rv) {
                                 let value = settings.scoped_name(host, &rv, &settings.file_path).await?;
@@ -1405,10 +1428,6 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                         let mut root_rev = root.rev_mapping.take().unwrap_or_default();
                         if !root_mapping.is_empty() && !import_mapping.iter().any(|(k, _)| *k == src_index) {
                             import_mapping.push((src_index.clone(), StrMap::default()));
-                        } else if !root_mapping.is_empty() {
-                            if let Some(entry) = import_mapping.iter_mut().find(|(k, _)| *k == src_index) {
-                                entry.1 = StrMap::default();
-                            }
                         }
                         if parent_rule != 0 {
                             for tk in a.token_iter(parent_rule) {
@@ -1416,10 +1435,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                                     let val: String = s(a.string_value.get(tk)).chars().skip(1).collect();
                                     if let Some(key) = rev_mapping.get(&val).map(String::from) {
                                         let mut values: Vec<String> = Vec::new();
-                                        for iden in a.field_tokens(token, TokenField::L) {
-                                            if !matches!(t(iden), EnumToken::IdenTokenType | EnumToken::DashedIdenTokenType) {
-                                                continue;
-                                            }
+                                        for iden in composed_names(a, token) {
                                             let iv = s(a.string_value.get(iden));
                                             if !root_mapping.has(&iv) {
                                                 let value = settings.scoped_name(host, &iv, &src_index).await?;
@@ -1430,8 +1446,12 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                                             let mapped = root_mapping.get(&iv).unwrap().to_string();
                                             match import_mapping.iter_mut().find(|(k, _)| *k == src_index) {
                                                 Some(entry) => entry.1.set(&iv, mapped.clone()),
-                                                // typescript: `importMapping[srcIndex][...]` throws when the entry is missing
-                                                None => return Err(HostError("Cannot set properties of undefined".into())),
+                                                // the file may not contain a class name
+                                                None => {
+                                                    let mut entry = StrMap::default();
+                                                    entry.set(&iv, mapped.clone());
+                                                    import_mapping.push((src_index.clone(), entry));
+                                                }
                                             }
                                             values.push(mapped);
                                         }
@@ -1441,26 +1461,21 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                                 }
                             }
                         }
-                    } else if t(a.field(token, TokenField::R)) == EnumToken::IdenTokenType && parent_rule != 0 {
+                    } else if parent_rule != 0 {
                         let from = a.field(token, TokenField::R);
-                        if equals_ignore_case("global", &s(a.string_value.get(from))) {
+                        if t(from) == EnumToken::IdenTokenType && equals_ignore_case("global", &s(a.string_value.get(from))) {
                             for tk in a.token_iter(parent_rule) {
                                 if t(tk) == EnumToken::ClassSelectorTokenType {
                                     let val: String = s(a.string_value.get(tk)).chars().skip(1).collect();
                                     if let Some(key) = rev_mapping.get(&val).map(String::from) {
-                                        let composed: Vec<String> = a
-                                            .field_tokens(token, TokenField::L)
-                                            .into_iter()
-                                            .filter(|&c| t(c) == EnumToken::IdenTokenType)
-                                            .map(|c| s(a.string_value.get(c)))
-                                            .collect();
+                                        let composed: Vec<String> = composed_names(a, token).into_iter().map(|c| s(a.string_value.get(c))).collect();
                                         let merged = merge_names(mapping.get(&key).unwrap_or(""), &composed);
                                         mapping.set(&key, merged);
                                     }
                                 }
                             }
                         } else {
-                            result.errors.push(ErrorDescription::drop(format!("composes '{}' is not supported", s(a.string_value.get(from)))).with_node(node));
+                            result.errors.push(ErrorDescription::drop(format!("composes '{}' is not supported", render_value_default(a, from))).with_node(node));
                         }
                     }
                 }
@@ -1470,7 +1485,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
             if GRID_PROPERTIES.contains(&name.as_str()) {
                 let mut values = ValueWalker::of_node(a, node, WalkerValueOptions::default(), false);
                 while let Some(value) = values.next(a) {
-                    if t(value) != EnumToken::IdenTokenType {
+                    if t(value) != EnumToken::IdenTokenType || GRID_KEYWORDS.contains(&s(a.lower_string_id(a.string_value.get(value))).as_str()) {
                         continue;
                     }
                     let mut iden = s(a.string_value.get(value));
@@ -1486,17 +1501,20 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                         let generated = settings.scoped_name(host, &iden, &settings.file_path).await?;
                         mapping.set(&iden, generated.clone());
                         rev_mapping.set(&generated, iden.clone());
-                        if !suffix.is_empty() {
-                            iden.push_str(suffix);
-                            if !mapping.has(&iden) {
-                                mapping.set(&iden, format!("{}{}", generated, suffix));
-                                rev_mapping.set(&format!("{}{}", generated, suffix), iden.clone());
-                            }
+                    }
+                    // the lines `foo-start` and `foo-end` are named after the area `foo`
+                    let scoped_name = format!("{}{}", mapping.get(&iden).unwrap_or("undefined"), suffix);
+                    if !suffix.is_empty() {
+                        iden.push_str(suffix);
+                        if !mapping.has(&iden) {
+                            mapping.set(&iden, scoped_name.clone());
+                            rev_mapping.set(&scoped_name, iden);
                         }
                     }
-                    a.string_value.set(value, a.intern_string(mapping.get(&iden).unwrap_or("undefined")));
+                    a.string_value.set(value, a.intern_string(&scoped_name));
                 }
-            } else if name == "grid-template-areas" || name == "grid-template" {
+            }
+            if GRID_AREAS_PROPERTIES.contains(&name.as_str()) {
                 for token in a.token_iter(node) {
                     if t(token) == EnumToken::StringTokenType {
                         let str = s(a.string_value.get(token));
@@ -1549,14 +1567,18 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                     }
                 }
             }
-        } else if node_type == EnumToken::RuleNodeType {
-            let mut tokens = parse_string(a, &s(a.name.get(node)));
-            let mut ignored = Vec::new();
-            match_selector_syntax(a, &mut tokens, &mut ignored, options, true);
-            trim_array(a, &mut tokens);
-            a.set_token_list(node, &tokens);
+        } else if node_type == EnumToken::RuleNodeType || is_scope_at_rule(a, node) {
+            if node_type == EnumToken::RuleNodeType {
+                let mut tokens = parse_string(a, &s(a.name.get(node)));
+                let mut ignored = Vec::new();
+                match_selector_syntax(a, &mut tokens, &mut ignored, options, true);
+                trim_array(a, &mut tokens);
+                a.set_token_list(node, &tokens);
+                collect_global_tokens(a, node, &tokens, &mut global, &mut global_rules);
+            } else {
+                set_scope_tokens(a, node, options, &mut global, &mut global_rules);
+            }
             let mut has_id_or_class = false;
-            let mut global_tokens: Vec<u32> = Vec::new();
             let mut values = ValueWalker::of_node(
                 a,
                 node,
@@ -1576,9 +1598,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                             let val = ar.resolve_string(ar.lower_string_id(ar.string_value.get(value)));
                             if val == ":global" || val == ":local" {
                                 let children = ar.tokens(value);
-                                if val == ":global" {
-                                    global_tokens.extend(children.iter().copied());
-                                }
+                                set_global_tokens(a, &children, &mut global, val == ":global");
                                 a.replace_child(value, &children);
                                 return WalkerValueResult::Tokens(children);
                             }
@@ -1594,14 +1614,18 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                 visited.push(value);
             }
             drop(values);
-            global.extend(global_tokens);
             for value in visited {
+                // an id is parsed as a color: `#abc`, see parse_selector()
+                if t(value) == EnumToken::ColorTokenType && a.resolve_string(a.string_value.get(value)).starts_with('#') {
+                    a.data_types.set(value, EnumToken::HashTokenType);
+                }
                 if matches!(t(value), EnumToken::HashTokenType | EnumToken::ClassSelectorTokenType) {
                     has_id_or_class = true;
                 }
-                if !processed.insert(value) {
-                    continue;
-                }
+                // not reachable: the walker visits a token once
+                // if !processed.insert(value) {
+                //     continue;
+                // }
                 if matches!(t(value), EnumToken::PseudoClassTokenType | EnumToken::PseudoElementTokenType | EnumToken::PseudoClassFuncTokenType) {
                     continue;
                 }
@@ -1618,6 +1642,11 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                     }
                     a.string_value.set(value, a.intern_string(&format!(".{}", mapping.get(&val).unwrap())));
                 }
+            }
+            if node_type != EnumToken::RuleNodeType {
+                let rendered = render_tokens(a, &a.tokens(node), Some(options));
+                a.string_value.set(node, a.intern_string(&rendered));
+                continue;
             }
             if settings.scoped & Scope::Pure != 0 && !has_id_or_class {
                 let (line, column) = options.source.as_ref().map_or((0, 0), |s| s.line_starts.borrow().get_offsets(a.get_span_start(node)));
@@ -1652,20 +1681,14 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
         }
     }
     if settings.naming & Case::IgnoreCase == 0 {
-        if is_sync {
-            // typescript (`doParseSync()`): the mapping is reset before it is iterated
-            rev_mapping = StrMap::default();
-            mapping = StrMap::default();
-        } else {
-            let mut renamed = StrMap::default();
-            rev_mapping = StrMap::default();
-            for (key, value) in mapping.entries() {
-                let key_name = get_key_name(key, settings.naming);
-                renamed.set(&key_name, value.clone());
-                rev_mapping.set(value, key_name);
-            }
-            mapping = renamed;
+        let mut renamed = StrMap::default();
+        rev_mapping = StrMap::default();
+        for (key, value) in mapping.entries() {
+            let key_name = get_key_name(key, settings.naming);
+            renamed.set(&key_name, value.clone());
+            rev_mapping.set(value, key_name);
         }
+        mapping = renamed;
     }
     result.mapping = Some(mapping);
     result.rev_mapping = Some(rev_mapping);
@@ -1679,5 +1702,84 @@ fn set_pair(list: &mut Vec<(String, u32)>, key: &str, value: u32) {
     match list.iter_mut().find(|(k, _)| k == key) {
         Some(entry) => entry.1 = value,
         None => list.push((key.to_string(), value)),
+    }
+}
+
+/// record that the tokens and their children are global, or local: the names of the global selectors are not scoped
+fn set_global_tokens(arena: &AstArena, tokens: &[u32], global: &mut crate::utils::fx::HashSet<u32>, is_global: bool) {
+    for &token in tokens {
+        if is_global {
+            global.insert(token);
+        } else {
+            global.remove(&token);
+        }
+        if arena.first_token.get(token) != 0 {
+            set_global_tokens(arena, &arena.tokens(token), global, is_global);
+        }
+    }
+}
+
+/// true if the node is `@scope`: its prelude contains selectors
+fn is_scope_at_rule(arena: &AstArena, node: u32) -> bool {
+    arena.data_types.get(node) == EnumToken::AtRuleNodeType && arena.string_equals_ignore_case(arena.name.get(node), "scope")
+}
+
+/// parse the prelude of `@scope`: the tokens are parsed from its value because `&` was replaced when the nested rules
+/// were expanded. the parentheses and the selectors are siblings, see parse_scope_selector()
+///
+/// - `global`: the global tokens
+/// - `global_rules`: the rules whose selectors end in the global scope
+fn set_scope_tokens(arena: &AstArena, node: u32, options: &ParserOptions, global: &mut crate::utils::fx::HashSet<u32>, global_rules: &mut crate::utils::fx::HashSet<u32>) {
+    let mut tokens = Vec::new();
+    let value = arena.resolve_string(arena.string_value.get(node)).to_string();
+    for token in parse_string(arena, &value) {
+        if arena.data_types.get(token) != EnumToken::ParensTokenType {
+            tokens.push(token);
+            continue;
+        }
+        let mut selector = arena.tokens(token);
+        let mut ignored = Vec::new();
+        match_selector_syntax(arena, &mut selector, &mut ignored, options, true);
+        trim_array(arena, &mut selector);
+        collect_global_tokens(arena, node, &selector, global, global_rules);
+        tokens.push(arena.create_token(EnumToken::StartParensTokenType, crate::ast::arena::TokenValue::None, None));
+        tokens.extend(selector);
+        tokens.push(arena.create_token(EnumToken::EndParensTokenType, crate::ast::arena::TokenValue::None, None));
+    }
+    arena.set_token_list(node, &tokens);
+}
+
+/// record the tokens that follow the keyword `:global` in the selectors of a rule, until `:local` or the end of the
+/// selector: `:global .a :local .b`. the rules nested in a rule whose selectors end in the global scope are global:
+/// `:global { .a {} }`
+///
+/// - `global`: the global tokens
+/// - `global_rules`: the rules whose selectors end in the global scope
+fn collect_global_tokens(arena: &AstArena, rule: u32, tokens: &[u32], global: &mut crate::utils::fx::HashSet<u32>, global_rules: &mut crate::utils::fx::HashSet<u32>) {
+    let mut parent = arena.parents.get(rule);
+    while parent != 0 && arena.data_types.get(parent) != EnumToken::RuleNodeType {
+        parent = arena.parents.get(parent);
+    }
+    let inherited = global_rules.contains(&parent);
+    // every selector ends in the global scope
+    let mut global_rule = true;
+    let mut is_global = inherited;
+    for &token in tokens {
+        let typ = arena.data_types.get(token);
+        if typ == EnumToken::CommaTokenType {
+            global_rule &= is_global;
+            is_global = inherited;
+        } else if typ == EnumToken::PseudoClassTokenType || typ == EnumToken::PseudoElementTokenType {
+            if arena.string_equals_ignore_case(arena.string_value.get(token), ":global") {
+                is_global = true;
+            } else if arena.string_equals_ignore_case(arena.string_value.get(token), ":local") {
+                is_global = false;
+            }
+        } else if is_global {
+            set_global_tokens(arena, &[token], global, true);
+        }
+    }
+    if global_rule && is_global {
+        global_rules.insert(rule);
     }
 }

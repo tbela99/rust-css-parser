@@ -1701,8 +1701,12 @@ impl Arena {
             .errors
             .borrow_mut()
             .drain()
-            .filter_map(|(id, list)| {
+            .filter_map(|(id, mut list)| {
                 let target = mapping.get(id as usize).copied().unwrap_or(0);
+                // the errors are copies of the errors of the caller: their nodes are renumbered too
+                for error in list.iter_mut() {
+                    error.node = error.node.and_then(|node| mapping.get(node as usize).copied()).filter(|&node| node != 0);
+                }
                 (target != 0).then_some((target, list))
             })
             .collect();
@@ -3099,117 +3103,22 @@ impl AstArena {
                 if typ == EnumToken::RuleNodeType {
                     let rule = child;
                     let rule_sel = self.resolve_string(self.name.get(rule));
-                    if !rule_sel.contains('&') {
-                        let mut sel_rule = crate::ast::minify::split_rule(&rule_sel);
-                        let ar_self = crate::ast::minify::split_rule(&sel)
-                            .into_iter()
-                            .filter(|r| r.iter().all(|t| !is_pseudo_element(t)))
-                            .map(|r| r.concat())
-                            .collect::<Vec<_>>()
-                            .join(",");
-                        if ar_self.is_empty() {
-                            self.detach(rule);
-                            child = next;
-                            continue;
-                        }
-                        for arr in sel_rule.iter_mut() {
-                            let first = arr.first().and_then(|s| s.chars().next()).map(String::from).unwrap_or_default();
-                            if crate::syntax::constants::COMBINATORS.contains(&first.as_str()) {
-                                arr.insert(0, ar_self.clone());
-                            } else {
-                                arr.insert(0, " ".into());
-                                arr.insert(0, ar_self.clone());
-                            }
-                        }
-                        let selector = sel_rule.iter().map(|r| r.concat()).collect::<Vec<_>>().join(",");
-                        self.name.set(rule, self.intern_string(&selector));
-                    } else {
-                        let mut child_selector_compound: Vec<String> = Vec::new();
-                        let mut with_compound: Vec<String> = Vec::new();
-                        let mut without_compound: Vec<String> = Vec::new();
-                        let rules: Vec<Vec<String>> = crate::ast::minify::split_rule(&sel)
-                            .into_iter()
-                            .filter(|r| r.iter().all(|t| !is_pseudo_element(t)))
-                            .collect();
-                        let parent_selector = !sel.contains('&');
-                        if rules.is_empty() {
-                            self.detach(rule);
-                            child = next;
-                            continue;
-                        }
-                        let raw = self.raw.borrow().get(&rule).cloned().unwrap_or_else(|| Rc::new(RawSelector::from(crate::ast::minify::split_rule(&rule_sel))));
-                        for sel in raw.iter() {
-                            let s: String = sel.concat();
-                            if s.contains('&') || parent_selector {
-                                if s.get(1..).is_none_or(|rest| !rest.contains('&')) {
-                                    if s.starts_with('&') {
-                                        if s.as_bytes().get(1) == Some(&b' ') {
-                                            child_selector_compound.push(s[2..].to_string());
-                                        } else if s == "&" || parent_selector {
-                                            with_compound.push(s);
-                                        }
-                                    } else {
-                                        without_compound.push(s);
-                                    }
-                                } else {
-                                    with_compound.push(s);
-                                }
-                            }
-                        }
-                        let mut selectors: Vec<String> = Vec::new();
-                        let selector: String = if rules.len() > 1 {
-                            format!(":is({})", rules.iter().map(|a| a.concat()).collect::<Vec<_>>().join(","))
-                        } else {
-                            rules[0].concat()
-                        };
-                        if !child_selector_compound.is_empty() {
-                            if child_selector_compound.len() == 1 {
-                                selectors.push(self.replace_compound(&format!("& {}", js_trim(&child_selector_compound[0])), &selector));
-                            } else {
-                                let joined = child_selector_compound.iter().map(|c| js_trim(c)).collect::<Vec<_>>().join(",");
-                                selectors.push(self.replace_compound(&format!("& :is({})", joined), &selector));
-                            }
-                        }
-                        if !with_compound.is_empty() && with_compound.iter().all(|t| t.starts_with('&') && !t[1..].contains('&')) {
-                            without_compound.extend(with_compound.iter().map(|t| t[1..].to_string()));
-                            with_compound.clear();
-                        }
-                        if !without_compound.is_empty() {
-                            if without_compound.len() == 1 {
-                                let w = &without_compound[0];
-                                let all_alpha = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic());
-                                let use_is = rules.len() == 1
-                                    && selector.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'.' || b == b':')
-                                    && selector.contains(' ')
-                                    && all_alpha(w);
-                                let compound = if use_is { ":is(&)" } else { "&" };
-                                let input = if rules.len() == 1 {
-                                    if use_is {
-                                        format!("{}:is(&)", w)
-                                    } else if selector.bytes().next().is_some_and(|b| b == b'.' || b == b':') && all_alpha(w) {
-                                        format!("{}{}", w, compound)
-                                    } else {
-                                        format!("{}{}", compound, w)
-                                    }
-                                } else if !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphabetic() || b == b':') {
-                                    format!("{}{}", js_trim(w), compound)
-                                } else if !w.is_empty() && !w.chars().any(is_js_whitespace) {
-                                    format!("&{}", js_trim(w))
-                                } else {
-                                    format!("&:is({})", js_trim(w))
-                                };
-                                selectors.push(self.replace_compound(&input, &selector));
-                            } else {
-                                let joined = without_compound.iter().map(|c| js_trim(c)).collect::<Vec<_>>().join(",");
-                                selectors.push(self.replace_compound(&format!("&:is({})", joined), &selector));
-                            }
-                        }
-                        if with_compound.len() == 1 {
-                            selectors.push(self.replace_compound(&with_compound[0], &selector));
-                        }
-                        let joined = selectors.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(",");
-                        self.name.set(rule, self.intern_string(&joined));
+                    // pseudo elements cannot be used with '&'
+                    // https://www.w3.org/TR/css-nesting-1/#example-7145ff1e
+                    let rules: Vec<Vec<String>> = crate::ast::minify::split_rule(&sel)
+                        .into_iter()
+                        .filter(|r| r.iter().all(|t| !is_pseudo_element(t)))
+                        .collect();
+                    if rules.is_empty() {
+                        self.detach(rule);
+                        child = next;
+                        continue;
                     }
+                    let selector = crate::ast::minify::expand_selector(&rules, crate::ast::minify::split_rule(&rule_sel));
+                    self.name.set(rule, self.intern_string(&selector));
+                    // the selector was replaced
+                    self.raw.borrow_mut().remove(&rule);
+                    self.optimized.borrow_mut().remove(&rule);
                     place(rule);
                     self.expand_rule(rule, parent, before);
                 } else if typ == EnumToken::AtRuleNodeType

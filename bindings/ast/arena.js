@@ -397,6 +397,21 @@ class Walker {
 
 const epochs = new Map();
 
+/**
+ * replace the node ids of the error descriptions after the nodes are renumbered, see compact()
+ * @param mapping old id to new id
+ * @param errors
+ */
+function remapErrors(mapping, errors) {
+    for (const error of errors ?? []) {
+        if (typeof error.node === "number") {
+            error.node = mapping[error.node] || null;
+        }
+    }
+
+    return mapping;
+}
+
 function call(arena, method, ...args) {
     return state(arena).runtime.call("a." + method, arena, ...args);
 }
@@ -658,11 +673,11 @@ export class Arena {
     }
 
     compact(errors) {
-        return Uint32Array.from(call(this, "compact", errors));
+        return remapErrors(Uint32Array.from(call(this, "compact")), errors);
     }
 
     trim(errors) {
-        return Uint32Array.from(call(this, "trim", errors));
+        return remapErrors(Uint32Array.from(call(this, "trim")), errors);
     }
 }
 
@@ -759,6 +774,7 @@ for (const method of [
     "isMarked",
     "release",
     "getErrors",
+    "setErrors",
     "childCount",
 ]) {
     Arena.prototype[method] = function (...args) {

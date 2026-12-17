@@ -16,7 +16,7 @@ use crate::syntax::constants::{
     TIMELINE_FUNC, TIMING_FUNC, TRANSFORM_FUNCTIONS, URL_FUNC, WHEN_ELSE_FUNC, WILD_CARD_FUNCS, ATTR_FUNCS,
 };
 use crate::syntax::syntax::{
-    is_digit, is_ident_codepoint, is_ident_start, is_letter, is_new_line, is_non_printable, is_white_space, ANGLE_UNITS,
+    escape_end, is_hex_digit, is_digit, is_ident_codepoint, is_ident_start, is_letter, is_new_line, is_non_printable, is_white_space, ANGLE_UNITS,
     DIMENSION_UNITS, FLEX_UNITS, FREQUENCY_UNITS, RESOLUTION_UNITS, TIME_UNITS,
 };
 use crate::utils::fx::HashMap;
@@ -442,11 +442,6 @@ fn parse_long_number(codes: &CodeUnits, start: usize, end: usize) -> f64 {
         s = &trimmed;
     }
     s.parse::<f64>().unwrap_or(f64::NAN)
-}
-
-#[inline]
-fn is_hex_digit(codepoint: u32) -> bool {
-    (0x30..=0x39).contains(&codepoint) || (0x41..=0x46).contains(&codepoint) || (0x61..=0x66).contains(&codepoint)
 }
 
 /// true if the character may follow a numeric token: the end of the stream, a whitespace, `)`, `;`, `!` (`0!important`),
@@ -1080,6 +1075,13 @@ impl Tokenizer {
                 if matches!(codepoint, 0xa | 0xb | 0xc | 0xd | 0x2028 | 0x2029) {
                     return 0;
                 }
+                // `\31 0`: the whitespace that follows the hexadecimal digits is a part of the escape
+                if is_hex_digit(codepoint) {
+                    position = escape_end(|index| pi.at(index), position) + 1;
+                    // the whitespace may be a new line
+                    self.ident_non_ascii = true;
+                    continue;
+                }
                 position += 2;
                 continue;
             }
@@ -1092,7 +1094,9 @@ impl Tokenizer {
                 match codepoint {
                     COLON | LEFT_BRACE | RIGHT_BRACE | LEFT_PARENTHESIS | RIGHT_PARENTHESIS | LEFT_BRACKETS | RIGHT_BRACKETS
                     | SEMICOLON | EXCLAMATION | SLASH | HASH | STAR | EQUALS | TILDA | PIPE | CARET | DOLLAR | COMMA
-                    | GREATERTHAN | DOT | PLUS => return position - offset,
+                    | LOWERTHAN | GREATERTHAN | DOT | PLUS
+                    // `b&`, `.b&`
+                    | AMPERSAND => return position - offset,
                     _ => {}
                 }
                 if is_white_space(codepoint) {
@@ -1145,12 +1149,10 @@ impl Tokenizer {
         if char_code == DOUBLE_QUOTE || char_code == SINGLE_QUOTE {
             return self.consume_string_as_url_token();
         }
-        loop {
-            self.advance_code();
+        while char_code != RIGHT_PARENTHESIS && !is_white_space(char_code) && self.parse_info.current_position < end_position {
+            // an escaped character: `url(a\)b.png)`
+            self.advance(if char_code == REVERSE_SOLIDUS { 2 } else { 1 });
             char_code = self.parse_info.cur();
-            if !(char_code != RIGHT_PARENTHESIS && !is_white_space(char_code) && self.parse_info.current_position < end_position) {
-                break;
-            }
         }
         if char_code != RIGHT_PARENTHESIS {
             let mut k = 1;
@@ -1498,31 +1500,34 @@ impl Tokenizer {
     fn is_url_token(&self) -> bool {
         let pi = &self.parse_info;
         let mut i = pi.position - pi.offset;
-        loop {
+        let end = pi.current_position - pi.offset;
+        // the whitespace before the url
+        while i < end && is_white_space(pi.at(i)) {
             i += 1;
-            if i >= pi.current_position {
-                break;
-            }
+        }
+        while i < end {
             let mut c = pi.at(i);
             if is_non_printable(c) || c == 0x27 || c == 0x22 || c == 0x28 || c == 0x29 {
                 return false;
             }
             if c == REVERSE_SOLIDUS {
                 i += 1;
-                if i >= pi.current_position {
+                if i >= end {
                     return false;
                 }
                 c = pi.at(i);
-                if c == 0x6e || c == 0x72 || c == 0x66 {
+                if c == 0x0a || c == 0x0d || c == 0x0c {
                     return false;
                 }
+                i += 1;
                 continue;
             }
             if c == 0x20 || c == 0x09 {
                 break;
             }
+            i += 1;
         }
-        i == pi.current_position
+        i == end
     }
 
     pub fn done(&self) -> bool {
@@ -1794,6 +1799,10 @@ impl Tokenizer {
                         let pi = &self.parse_info;
                         let hint = get_symbol_hint(pi, pi.position - pi.offset, pi.current_position - pi.offset);
                         return self.make_token(hint, None, false);
+                    }
+                    // the characters that precede the comment are a token: `!/**/important`
+                    if pending {
+                        return self.make_token(None, None, false);
                     }
                     self.skip(2);
                     loop {

@@ -30,10 +30,12 @@ export async function createBackend() {
     }
 
     let host = null;
+    let hostDirect = null;
     const { instance } = await WebAssembly.instantiate(bytes, {
         env: {
             css_now: () => performance.now(),
             css_host: (length) => host(length),
+            css_host_direct: (callback, arena, a, b) => hostDirect(callback, arena, a, b),
         },
     });
     const exports = instance.exports;
@@ -42,16 +44,28 @@ export async function createBackend() {
     // negative numbers, they are read as unsigned
     const u32 = (value) => value >>> 0;
 
+    // the view of the exchange buffer, created again when the buffer moves or when the memory grows
+    let buffer = new Uint8Array(0);
+
     return {
         exchange(capacity) {
             const ptr = u32(exports.css_buffer(capacity));
-            return new Uint8Array(memory.buffer, ptr, capacity);
+
+            if (buffer.buffer !== memory.buffer || buffer.byteOffset !== ptr || buffer.length < capacity) {
+                buffer = new Uint8Array(memory.buffer, ptr, Math.max(capacity, 1 << 16));
+            }
+
+            return buffer;
         },
         invoke(length) {
             return exports.css_call(length);
         },
-        setHost(fn) {
+        direct(method, arena, a, b) {
+            return exports.css_direct(method, arena, a, b);
+        },
+        setHost(fn, direct) {
             host = fn;
+            hostDirect = direct;
         },
         column(handle, index) {
             const Type = columnTypes[index];
@@ -74,9 +88,6 @@ export async function createBackend() {
             new Uint8Array(buffer).set(new Uint8Array(memory.buffer, u32(exports.css_output_ptr()), length));
             exports.css_output_free();
             return buffer;
-        },
-        stale(view) {
-            return view.buffer !== memory.buffer;
         },
     };
 }

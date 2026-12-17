@@ -55,14 +55,28 @@ export async function createBackend() {
 
             return result;
         },
-        setHost(host) {
+        direct(method, arena, a, b) {
+            const result = native.direct(method, arena, a, b);
+
+            if (typeof result === "string" || result >= 0) {
+                return result;
+            }
+
+            if (result % 2 !== 0) {
+                // the exchange buffer moved
+                refresh(0);
+            }
+
+            return Math.ceil(result / 2);
+        },
+        setHost(host, direct) {
             native.setHost((length, changed) => {
                 if (changed) {
                     refresh(0);
                 }
 
                 return host(length);
-            });
+            }, direct);
         },
         column(handle, index) {
             return new columnTypes[index](native.column(handle, index));
@@ -72,9 +86,6 @@ export async function createBackend() {
         },
         output(id) {
             return native.output(id);
-        },
-        stale(view) {
-            return view.buffer.byteLength === 0 && view.length > 0;
         },
     };
 }

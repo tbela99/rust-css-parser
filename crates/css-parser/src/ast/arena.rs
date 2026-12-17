@@ -2545,11 +2545,25 @@ impl AstArena {
         if flags & EnumAstNodeStatus::HasValues == 0 && self.first_token.get(id) != 0 {
             node.set("tokens", Plain::Array(self.tokens(id).into_iter().map(|t| self.token_to_object(t)).collect()));
         }
+        for (key, value) in self.plain_extras(id) {
+            node.set(key, value);
+        }
+        Plain::Object(node)
+    }
+
+    /// true when [`AstArena::plain_extras`] is not empty
+    pub fn has_plain_extras(&self, id: u32) -> bool {
+        self.errors.borrow().contains_key(&id) || self.raw.borrow().contains_key(&id) || self.optimized.borrow().contains_key(&id)
+    }
+
+    /// the properties of a plain node that few nodes have: the errors, the selectors kept by the minifier
+    pub fn plain_extras(&self, id: u32) -> Vec<(&'static str, Plain)> {
+        let mut extras = Vec::new();
         if let Some(errors) = self.errors.borrow().get(&id) {
-            node.set("errors", Plain::Array(errors.iter().map(|e| e.to_plain()).collect()));
+            extras.push(("errors", Plain::Array(errors.iter().map(|e| e.to_plain()).collect())));
         }
         if let Some(raw) = self.raw.borrow().get(&id) {
-            node.set("raw", raw_to_plain(raw));
+            extras.push(("raw", raw_to_plain(raw)));
         }
         if let Some(optimized) = self.optimized.borrow().get(&id) {
             let optimized = optimized.borrow();
@@ -2558,9 +2572,9 @@ impl AstArena {
             o.set("optimized", Plain::Array(optimized.optimized.iter().map(|s| Plain::from(s.as_str())).collect()));
             o.set("selector", raw_to_plain(&optimized.selector));
             o.set("reducible", optimized.reducible);
-            node.set("optimized", o);
+            extras.push(("optimized", Plain::Object(o)));
         }
-        Plain::Object(node)
+        extras
     }
 
     /// export a token as a plain object (deep copy)

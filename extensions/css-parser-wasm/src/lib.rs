@@ -12,6 +12,13 @@ extern "C" {
     /// call a javascript callback: the request is in the exchange buffer, the response replaces it. returns the
     /// response length
     fn css_host(length: u32) -> u32;
+    /// call a javascript callback that receives node ids, see `bindings::direct`
+    fn css_host_direct(callback: u32, arena: u32, a: u32, b: u32) -> f64;
+}
+
+fn host_direct(callback: u32, arena: u32, a: u32, b: u32) -> f64 {
+    // SAFETY: the host provides `css_host_direct`
+    unsafe { css_host_direct(callback, arena, a, b) }
 }
 
 fn host_call(request: &[u8]) -> Vec<u8> {
@@ -27,7 +34,8 @@ pub extern "C" fn css_buffer(capacity: u32) -> *mut u8 {
     bindings::set_host_call(host_call);
     EXCHANGE.with(|e| {
         let mut buffer = e.borrow_mut();
-        let capacity = capacity as usize;
+        // javascript keeps a view of the buffer: a larger buffer is not asked for again
+        let capacity = (capacity as usize).max(1 << 16);
         if buffer.len() < capacity {
             buffer.resize(capacity, 0);
         }
@@ -39,7 +47,17 @@ pub extern "C" fn css_buffer(capacity: u32) -> *mut u8 {
 #[no_mangle]
 pub extern "C" fn css_call(length: u32) -> u32 {
     bindings::set_host_call(host_call);
+    bindings::direct::set_host_direct(host_direct);
     bindings::call(length as usize) as u32
+}
+
+/// run a method whose arguments are numbers, see `bindings::direct`
+#[no_mangle]
+pub extern "C" fn css_direct(method: u32, arena: u32, a: f64, b: f64) -> f64 {
+    match bindings::direct::direct(method, arena, a, b) {
+        bindings::direct::DirectResult::Number(n) => n,
+        bindings::direct::DirectResult::Text(s) => bindings::direct::write_string(&s),
+    }
 }
 
 /// address of the exchange buffer

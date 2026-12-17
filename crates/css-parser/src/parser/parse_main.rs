@@ -782,6 +782,57 @@ fn visitor_result(arena: &AstArena, host: &Rc<dyn Host>, replacement: &HostValue
     }
 }
 
+/// a handler of the nodes of a type
+enum VisitorStep<'a> {
+    /// the id of a callback
+    Fn(u32),
+    /// the callbacks of a declaration or an at-rule by camelized name
+    ByName(&'a HostDef),
+}
+
+/// the handlers of the nodes of a type, in the order of their calls
+fn visitor_steps(visitors: &ParsedVisitors, node_type: u8) -> Vec<VisitorStep<'_>> {
+    let mut steps = Vec::new();
+    let push_fn = |steps: &mut Vec<VisitorStep>, handler: &HostDef| {
+        if let HostDef::Fn { id, .. } = handler {
+            steps.push(VisitorStep::Fn(*id));
+        }
+    };
+    let generic_key: Option<&'static str> = match node_type {
+        EnumToken::DeclarationNodeType => Some("Declaration"),
+        EnumToken::AtRuleNodeType => Some("AtRule"),
+        EnumToken::KeyframesAtRuleNodeType => Some("KeyframesAtRule"),
+        EnumToken::KeyframesRuleNodeType => Some("KeyframesRule"),
+        EnumToken::RuleNodeType => Some("Rule"),
+        _ => None,
+    };
+    let has_name = matches!(node_type, EnumToken::DeclarationNodeType | EnumToken::AtRuleNodeType | EnumToken::KeyframesAtRuleNodeType);
+    for handler in visitors.pre_all.iter().chain(&visitors.all) {
+        push_fn(&mut steps, handler);
+    }
+    for map in &visitors.all_handlers {
+        if let Some((_, list)) = generic_key.and_then(|generic| map.iter().find(|(k, _)| *k == MapKey::Name(generic))) {
+            for handler in list {
+                if handler.is_fn() {
+                    push_fn(&mut steps, handler);
+                } else if has_name {
+                    steps.push(VisitorStep::ByName(handler));
+                }
+            }
+        }
+        // parse_visitors() only records functions for the token types
+        if let Some((_, list)) = map.iter().find(|(k, _)| *k == MapKey::Token(node_type)) {
+            for handler in list {
+                push_fn(&mut steps, handler);
+            }
+        }
+    }
+    for handler in &visitors.post_all {
+        push_fn(&mut steps, handler);
+    }
+    steps
+}
+
 async fn apply_visitors(arena: &Rc<AstArena>, ast: u32, visitor: &HostDef, errors: &mut Vec<ErrorDescription>, host: &Rc<dyn Host>, is_sync: bool) -> Result<(), HostError> {
     let a = &**arena;
     let visitors = parse_visitors(visitor, errors);
@@ -799,72 +850,34 @@ async fn apply_visitors(arena: &Rc<AstArena>, ast: u32, visitor: &HostDef, error
             nodes.extend(values.iter().rev());
         }
     };
+    // the handlers of a node type do not change: they are collected for the first node of the type
+    let mut steps_by_type: Vec<Option<Vec<VisitorStep>>> = (0..256).map(|_| None).collect();
+    let mut handlers: Vec<u32> = Vec::new();
     while let Some(node) = nodes.pop() {
         let node_type = a.data_types.get(node);
-        let mut handlers: Vec<u32> = Vec::new();
-        let push_fn = |handlers: &mut Vec<u32>, d: &HostDef| {
-            if let HostDef::Fn { id, .. } = d {
-                handlers.push(*id);
-            }
-        };
-        for h in &visitors.pre_all {
-            push_fn(&mut handlers, h);
-        }
-        let generic_key: Option<&'static str> = match node_type {
-            EnumToken::DeclarationNodeType => Some("Declaration"),
-            EnumToken::AtRuleNodeType => Some("AtRule"),
-            EnumToken::KeyframesAtRuleNodeType => Some("KeyframesAtRule"),
-            EnumToken::KeyframesRuleNodeType => Some("KeyframesRule"),
-            EnumToken::RuleNodeType => Some("Rule"),
-            _ => None,
-        };
-        let key_name: Option<String> = match node_type {
-            EnumToken::DeclarationNodeType | EnumToken::AtRuleNodeType => Some(camelize(&a.get_name(node))),
-            EnumToken::KeyframesAtRuleNodeType => Some(camelize(&a.get_value(node))),
-            _ => None,
-        };
-        for h in &visitors.all {
-            push_fn(&mut handlers, h);
-        }
-        let keyed = |handler: &HostDef| key_name.as_deref().and_then(|k| handler.get(k)).filter(|h| h.is_fn()).cloned();
-        for map in &visitors.all_handlers {
-            if let Some(generic) = generic_key {
-                if let Some((_, list)) = map.iter().find(|(k, _)| *k == MapKey::Name(generic)) {
-                    for handler in list {
-                        if handler.is_fn() {
-                            push_fn(&mut handlers, handler);
-                        } else if let Some(h) = keyed(handler) {
-                            push_fn(&mut handlers, &h);
-                        }
+        let steps = steps_by_type[node_type as usize].get_or_insert_with(|| visitor_steps(&visitors, node_type));
+        handlers.clear();
+        // the camelized name of the node: only read by the maps of handlers by name
+        let mut key_name: Option<String> = None;
+        for step in steps.iter() {
+            match step {
+                VisitorStep::Fn(id) => handlers.push(*id),
+                VisitorStep::ByName(map) => {
+                    let key = key_name.get_or_insert_with(|| match node_type {
+                        EnumToken::KeyframesAtRuleNodeType => camelize(&a.get_value(node)),
+                        _ => camelize(&a.get_name(node)),
+                    });
+                    if let Some(HostDef::Fn { id, .. }) = map.get(key) {
+                        handlers.push(*id);
                     }
                 }
             }
-            if let Some((_, list)) = map.iter().find(|(k, _)| *k == MapKey::Token(node_type)) {
-                for handler in list {
-                    if handler.is_fn() {
-                        push_fn(&mut handlers, handler);
-                    }
-                    // not reachable: parse_visitors() records the functions, the `handler` of `{type, handler}` is a function
-                    // else if let HostDef::Array(items) = handler {
-                    //     for h in items {
-                    //         push_fn(&mut handlers, h);
-                    //     }
-                    // } else if let Some(h) = handler.get("handler").filter(|h| h.is_fn()) {
-                    //     push_fn(&mut handlers, h);
-                    // } else if let Some(h) = keyed(handler) {
-                    //     push_fn(&mut handlers, &h);
-                    // }
-                }
-            }
-        }
-        for h in &visitors.post_all {
-            push_fn(&mut handlers, h);
         }
         let mut replacement = HostValue::Null;
         let mut replaced: Option<Vec<u32>> = None;
         if !handlers.is_empty() {
-            for callable in handlers {
-                let result = host.call(callable, Some(arena), vec![HostValue::Number(node as f64)]);
+            for &callable in &handlers {
+                let result = host.call_node(callable, arena, node);
                 replacement = if is_sync { result? } else { await_host(result).await? };
                 if replacement.is_nullish() {
                     continue;

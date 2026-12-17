@@ -5,8 +5,17 @@ The changes of the port. The changes of the parser itself are in the changelog o
 
 # v2.6.0
 
+## Performance
+
+- [x] bindings: `arena.walk()` and `arena.walkValues()` read the columns of the arena, Rust is not called for every node and every filter. a walk of tailwind 2 takes 0.9 ms instead of 28 ms (N-API), 1 ms instead of 33 ms (WebAssembly)
+- [x] bindings: the node ids are passed to the visitors, and to the methods of the arenas that receive one or two numbers, without the exchange buffer. a visitor called for every node and token of tailwind 2 adds 39 ms to `parseSync()` instead of 140 ms with N-API
+- [x] bindings: `arena.toPlainObject()` is encoded from the arena, without intermediate objects: 4 to 6 times faster
+- [x] visitors: the handlers are collected once per node type, the name of a declaration is only read by the handlers by name
+
 ## Fix
 
+- [x] bindings: an error thrown by a filter of `arena.walk()` or `arena.walkValues()` was ignored. it is thrown by the walk
+- [x] bindings: a walk started by the filter of another walk, and continued after the filter returned, ended early
 - [x] options: `preserveDeclarations` was ignored: `transformSync('.a{color:red;color:blue}', {preserveDeclarations: 'color'})` dropped `color:red`
 - [x] source maps: with `sourcemap: true`, an input css that refers to a missing source map file (`/*# sourceMappingURL=missing.css.map */`) ended the process with an unhandled rejection. the error is logged, like the TypeScript library
 - [x] bindings: `arena.setErrors()` was missing: it was documented and typed, the call threw an error

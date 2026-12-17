@@ -75,7 +75,7 @@ $ npm run coverage:html   # + target/coverage/html/index.html and target/coverag
 flowchart TB
     js["JavaScript API<br/>dist/node.js, dist/web.js"] -- "call: [method, ...arguments]" --> buffer[("exchange buffer")]
     buffer --> rust["Rust<br/>crates/css-parser/src/bindings/api.rs"]
-    rust -- "callbacks: visitors, load(), filters" --> js
+    rust -- "callbacks: visitors, load()" --> js
     js -. "typed arrays over the Rust memory" .-> columns[("arena columns")]
     rust --- columns
 ```
@@ -83,14 +83,20 @@ flowchart TB
 - **One call interface**: a call (`[method, ...arguments]`) is encoded in an exchange buffer shared by JavaScript and
   Rust (`bindings/runtime.js`, `src/bindings/value.rs`). The same Rust code (`src/bindings/api.rs`) serves the
   N-API addon and the WebAssembly module.
+- **Direct calls**: the calls and the callbacks whose arguments are node ids (the visitors, `arena.getName(id)`,
+  `arena.tokens(id)`, the properties of `arena.toObject(id)`) do not use the exchange buffer: the ids are passed as
+  numbers (`src/bindings/direct.rs`).
 - **No copy of the nodes**: the columns of an arena (`arena.dataTypes`, `arena.firstChild`, ...) are typed arrays over
   the Rust memory. They are created again when the arena grows or when the WebAssembly memory grows.
 - **No copy of the output**: with N-API, `result.write` is an external `ArrayBuffer` that owns the Rust buffer. The
   WebAssembly memory cannot be given away: the output is copied once.
 - **Lazy evaluation**: `result.code` is decoded when it is read, `AstArenaNode` properties are read from the arena when
-  they are accessed, `arena.walk()` and `arena.walkValues()` return one node per Rust call.
-- **Callbacks**: the visitors, `load()`, `generateScopedName` and the walker filters are JavaScript functions called
-  by Rust. The promises they return are awaited by JavaScript: `parse()` and `transform()` drive the Rust task until
+  they are accessed.
+- **Walkers**: `arena.walk()` and `arena.walkValues()` read the columns (`bindings/ast/walk.js`): Rust is not called for
+  the nodes nor for the filters.
+- **Objects**: `arena.toObject(id)` is a JavaScript object that holds the arena and the node id, it is not a reference to
+  a Rust object. `arena.toPlainObject(id)` is a copy written by Rust in one call.
+- **Callbacks**: the visitors, `load()` and `generateScopedName` are JavaScript functions called by Rust. The promises they return are awaited by JavaScript: `parse()` and `transform()` drive the Rust task until
   it completes.
 - **Streams**: a `ReadableStream` input is not read to its end by JavaScript: Rust calls a reader of the stream
   when the tokenizer reaches the end of the CSS received so far, and parses the next chunk when it arrives.

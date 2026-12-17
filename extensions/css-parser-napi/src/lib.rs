@@ -107,6 +107,8 @@ napi_functions! {
     fn napi_get_cb_info(env: napi_env, info: napi_callback_info, argc: *mut usize, argv: *mut napi_value, this: *mut napi_value, data: *mut *mut c_void) -> napi_status;
     fn napi_get_value_double(env: napi_env, value: napi_value, result: *mut f64) -> napi_status;
     fn napi_create_double(env: napi_env, value: f64, result: *mut napi_value) -> napi_status;
+    fn napi_create_string_latin1(env: napi_env, data: *const c_char, length: usize, result: *mut napi_value) -> napi_status;
+    fn napi_create_string_utf8(env: napi_env, data: *const c_char, length: usize, result: *mut napi_value) -> napi_status;
     fn napi_create_external_arraybuffer(env: napi_env, data: *mut c_void, length: usize, finalize: Option<napi_finalize>, hint: *mut c_void, result: *mut napi_value) -> napi_status;
     fn napi_create_arraybuffer(env: napi_env, length: usize, data: *mut *mut c_void, result: *mut napi_value) -> napi_status;
     fn napi_call_function(env: napi_env, recv: napi_value, func: napi_value, argc: usize, argv: *const napi_value, result: *mut napi_value) -> napi_status;
@@ -124,6 +126,8 @@ thread_local! {
     static ENV: Cell<napi_env> = const { Cell::new(ptr::null_mut()) };
     /// the javascript host function: `(length) => responseLength`
     static HOST: Cell<napi_ref> = const { Cell::new(ptr::null_mut()) };
+    /// the javascript host function of the direct callbacks: `(callback, arena, a, b) => result`
+    static HOST_DIRECT: Cell<napi_ref> = const { Cell::new(ptr::null_mut()) };
     /// address of the exchange buffer given to javascript: javascript asks for a new buffer when it changes
     static BUFFER_PTR: Cell<*const u8> = const { Cell::new(ptr::null()) };
     /// the external buffers are refused (V8 sandbox): copies are returned
@@ -148,6 +152,17 @@ unsafe fn number(env: napi_env, value: napi_value) -> f64 {
 unsafe fn js_number(env: napi_env, n: f64) -> napi_value {
     let mut v = ptr::null_mut();
     napi_create_double(env, n, &mut v);
+    v
+}
+
+unsafe fn js_string(env: napi_env, s: &str) -> napi_value {
+    let mut v = ptr::null_mut();
+    let data = s.as_ptr() as *const c_char;
+    if s.is_ascii() {
+        napi_create_string_latin1(env, data, s.len(), &mut v);
+    } else {
+        napi_create_string_utf8(env, data, s.len(), &mut v);
+    }
     v
 }
 
@@ -199,6 +214,23 @@ fn host_call(request: &[u8]) -> Vec<u8> {
     }
 }
 
+/// run a callback that receives node ids, see `bindings::direct`. the exceptions are caught by the host function
+fn host_direct(callback: u32, arena: u32, a: u32, b: u32) -> f64 {
+    let env = ENV.with(|e| e.get());
+    // SAFETY: called while a javascript call runs (the env is valid); the host function is referenced
+    unsafe {
+        let mut function = ptr::null_mut();
+        napi_get_reference_value(env, HOST_DIRECT.with(|h| h.get()), &mut function);
+        let argv = [js_number(env, callback as f64), js_number(env, arena as f64), js_number(env, a as f64), js_number(env, b as f64)];
+        let mut result = ptr::null_mut();
+        if napi_call_function(env, undefined(env), function, 4, argv.as_ptr(), &mut result) != NAPI_OK {
+            // the thread is being terminated
+            return 0.0;
+        }
+        number(env, result)
+    }
+}
+
 /// true when the exchange buffer moved since javascript received it
 fn buffer_changed() -> bool {
     EXCHANGE.with(|e| e.borrow().as_ptr()) != BUFFER_PTR.with(|p| p.get())
@@ -225,7 +257,6 @@ unsafe extern "C" fn call(env: napi_env, info: napi_callback_info) -> napi_value
     let [length] = args::<1>(env, info);
     let length = number(env, length) as usize;
     let previous = ENV.with(|e| e.replace(env));
-    bindings::set_host_call(host_call);
     let copied = NO_EXTERNAL.with(|n| n.get());
     let result = bindings::call(length);
     ENV.with(|e| e.set(previous));
@@ -240,12 +271,33 @@ unsafe extern "C" fn call(env: napi_env, info: napi_callback_info) -> napi_value
     js_number(env, if moved { -(result as f64) - 1.0 } else { result as f64 })
 }
 
-/// `setHost(fn)`: the javascript function that runs the callbacks
+/// `direct(method, arena, a, b)`: run a method whose arguments are numbers, see `bindings::direct`. a negative result
+/// is `-(2 * length + moved)`: the value is in the exchange buffer, `moved` is 1 when javascript asks for the new
+/// buffer. a string is returned as is
+unsafe extern "C" fn direct(env: napi_env, info: napi_callback_info) -> napi_value {
+    let [method, arena, a, b] = args::<4>(env, info);
+    let previous = ENV.with(|e| e.replace(env));
+    let result = bindings::direct::direct(number(env, method) as u32, number(env, arena) as u32, number(env, a), number(env, b));
+    ENV.with(|e| e.set(previous));
+    let result = match result {
+        bindings::direct::DirectResult::Number(n) if n >= 0.0 => return js_number(env, n),
+        bindings::direct::DirectResult::Number(n) => n,
+        bindings::direct::DirectResult::Text(s) => return js_string(env, &s),
+    };
+    let moved = buffer_changed() || NO_EXTERNAL.with(|n| n.get());
+    js_number(env, 2.0 * result - moved as u8 as f64)
+}
+
+/// `setHost(fn, direct)`: the javascript functions that run the callbacks
 unsafe extern "C" fn set_host(env: napi_env, info: napi_callback_info) -> napi_value {
-    let [function] = args::<1>(env, info);
-    let mut reference = ptr::null_mut();
-    napi_create_reference(env, function, 1, &mut reference);
-    HOST.with(|h| h.set(reference));
+    let [function, direct] = args::<2>(env, info);
+    for (function, host) in [(function, &HOST), (direct, &HOST_DIRECT)] {
+        let mut reference = ptr::null_mut();
+        napi_create_reference(env, function, 1, &mut reference);
+        host.with(|h| h.set(reference));
+    }
+    bindings::set_host_call(host_call);
+    bindings::direct::set_host_direct(host_direct);
     undefined(env)
 }
 
@@ -315,6 +367,7 @@ unsafe fn export(env: napi_env, exports: napi_value, name: &[u8], cb: napi_callb
 pub unsafe extern "C" fn napi_register_module_v1(env: napi_env, exports: napi_value) -> napi_value {
     export(env, exports, b"buffer\0", buffer);
     export(env, exports, b"call\0", call);
+    export(env, exports, b"direct\0", direct);
     export(env, exports, b"setHost\0", set_host);
     export(env, exports, b"column\0", column);
     export(env, exports, b"generation\0", generation);

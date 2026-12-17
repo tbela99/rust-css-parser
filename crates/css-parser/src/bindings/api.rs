@@ -367,7 +367,7 @@ fn predicate(arena: &Rc<AstArena>, callback: &Val) -> impl Fn(u32) -> bool {
     let arena = arena.clone();
     move |node: u32| match id {
         None => true,
-        Some(id) => super::call_js(id, Some(&arena), vec![Val::Num(node as f64)]).map(|v| v.truthy()).unwrap_or(false),
+        Some(id) => super::direct::call_js_direct(id, Some(&arena), node, 0).map(|v| v.truthy()).unwrap_or(false),
     }
 }
 
@@ -388,6 +388,11 @@ fn node_value(arena: &Rc<AstArena>, value: NodeValue) -> Val {
         NodeValue::Location(l) => location_val(&l),
         NodeValue::Errors(errors) => errors_val(&errors),
     }
+}
+
+/// a property of an `AstArenaNode` view
+pub(super) fn node_get(arena: &Rc<AstArena>, id: u32, key: &str) -> Val {
+    node_value(arena, AstArenaNode::new(arena, id).get(key))
 }
 
 /// a node of a javascript value: an id of the arena, a view of another arena is imported
@@ -718,11 +723,9 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
                 _ => Val::Bool(true),
             })
         }
-        "walkerNext" => walker_next(arg(a, 0).u32()),
-        "walkerFree" => {
-            walker_free(arg(a, 0).u32());
-            Val::Undefined
-        }
+        // the codes of the direct calls, see direct.rs
+        "directMethod" => Val::Num(super::direct::direct_method(&str_arg(a, 0)) as f64),
+        "plainKeys" => Val::Array(super::direct::PLAIN_KEYS.iter().map(|k| Val::str(k)).collect()),
         "sourceMapFind" => source_map_find(&str_arg(a, 0), arg(a, 1).num() as i64, arg(a, 2).num() as i64),
         "arenaFromTransferables" => {
             let arena = AstArena::shared(16);
@@ -735,7 +738,7 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
 }
 
 /// the methods of the arenas (`a.<name>`): the first argument is the arena handle
-fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
+pub(super) fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
     let arena = arena_arg(args, 0)?;
     let a = &args[1..];
     let id = || id_arg(a, 0);
@@ -788,7 +791,6 @@ fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
             ar.detach(id());
             Val::Undefined
         }
-        "walk" => walk_start(ar, a),
         "walkIds" => ids(ar.walk_ids(id())),
         "getValueParent" => Val::Num(ar.get_value_parent(id()) as f64),
         "getValueOwner" => Val::Num(ar.get_value_owner(id()) as f64),
@@ -823,7 +825,6 @@ fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
             }))
         }
         "findToken" => opt_id(ar.find_token(id(), |_, n| predicate(ar, arg(a, 1))(n))),
-        "walkValues" => walk_values_start(ar, a),
         "stringFlag" => string_flag(ar, a),
         "stringText" => string_text(ar, id()),
         "stringCache" => {
@@ -1144,7 +1145,7 @@ fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
             Val::Undefined
         }
         "inputLength" => ar.input_lengths.borrow().get(&id()).map_or(Val::Undefined, |&l| Val::Num(l as f64)),
-        "nodeGet" => node_value(ar, AstArenaNode::new(ar, id()).get(&str_arg(a, 1))),
+        "nodeGet" => node_get(ar, id(), &str_arg(a, 1)),
         "nodeSet" => {
             let key = str_arg(a, 1);
             Val::Bool(AstArenaNode::new(ar, id()).set(&key, node_input(ar, &key, arg(a, 2))))
@@ -1152,141 +1153,6 @@ fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
         "nodeJSON" => Val::from_plain(&AstArenaNode::new(ar, id()).to_json()),
         _ => return Err(HostError(format!("unknown arena method {}", name))),
     })
-}
-
-// ---- lazy walkers ---------------------------------------------------------------------------------------------------
-
-use crate::ast::walk::{NodeWalker, ValueWalker, WalkerFilter, WalkerOptions, WalkerValueFilter, WalkerValueOptions, WalkerValueResult, WalkerValueType};
-
-/// a walker driven by javascript (`arena.walk()`, `arena.walkValues()`): the children of the returned node are read
-/// by the next call, like the typescript iterators
-enum Walker {
-    Node(NodeWalker<'static>),
-    Value(ValueWalker<'static>),
-}
-
-thread_local! {
-    static WALKERS: RefCell<Vec<Option<(Rc<AstArena>, Walker)>>> = const { RefCell::new(Vec::new()) };
-}
-
-fn add_walker(arena: &Rc<AstArena>, walker: Walker) -> Val {
-    WALKERS.with(|w| {
-        let mut walkers = w.borrow_mut();
-        let entry = Some((arena.clone(), walker));
-        match walkers.iter().position(|w| w.is_none()) {
-            Some(i) => {
-                walkers[i] = entry;
-                Val::Num(i as f64 + 1.0)
-            }
-            None => {
-                walkers.push(entry);
-                Val::Num(walkers.len() as f64)
-            }
-        }
-    })
-}
-
-/// a javascript walker option: a number or nothing
-fn walker_option(value: &Val) -> Option<u32> {
-    match value {
-        Val::Num(n) => Some(*n as u32),
-        _ => None,
-    }
-}
-
-fn node_filter(arena: &Rc<AstArena>, callback: &Val) -> Option<WalkerFilter<'static>> {
-    let Val::Fn(id, _) = callback else {
-        return None;
-    };
-    let (id, arena) = (*id, arena.clone());
-    Some(Box::new(move |_, node| super::call_js(id, Some(&arena), vec![Val::Num(node as f64)]).ok().and_then(|v| walker_option(&v))))
-}
-
-fn value_filter(arena: &Rc<AstArena>, callback: &Val) -> Option<WalkerValueFilter<'static>> {
-    let Val::Fn(id, _) = callback else {
-        return None;
-    };
-    let (id, arena) = (*id, arena.clone());
-    Some(Box::new(move |_, token, event| match super::call_js(id, Some(&arena), vec![Val::Num(token as f64), Val::Num(event as f64)]) {
-        Ok(Val::Num(n)) => WalkerValueResult::Option(n as u32),
-        Ok(Val::Array(items)) => WalkerValueResult::Tokens(items.iter().flat_map(|v| v.ids()).collect()),
-        _ => WalkerValueResult::None,
-    }))
-}
-
-fn walk_start(arena: &Rc<AstArena>, a: &[Val]) -> Val {
-    let node = id_arg(a, 0);
-    let walker = match arg(a, 1) {
-        Val::Object(_) => {
-            let options = arg(a, 1);
-            NodeWalker::with_options(
-                node,
-                WalkerOptions {
-                    reverse: options.get("reverse").truthy() || arg(a, 2).truthy(),
-                    children: if options.get("children").is_nullish() { None } else { Some(options.get("children").truthy()) },
-                    attributes: options.get("attributes").truthy(),
-                    filter: node_filter(arena, options.get("filter")),
-                },
-            )
-        }
-        filter => NodeWalker::new(node, node_filter(arena, filter), arg(a, 2).truthy()),
-    };
-    add_walker(arena, Walker::Node(walker))
-}
-
-fn walk_values_start(arena: &Rc<AstArena>, a: &[Val]) -> Val {
-    let options = match arg(a, 1) {
-        Val::Object(_) => {
-            let o = arg(a, 1);
-            let type_ = match o.get("type") {
-                Val::Num(n) => Some(WalkerValueType::Type(*n as u8)),
-                Val::Array(items) => Some(WalkerValueType::Types(items.iter().map(|v| v.u32() as u8).collect())),
-                Val::Fn(id, _) => {
-                    let (id, arena) = (*id, arena.clone());
-                    Some(WalkerValueType::Fn(Box::new(move |_, token| {
-                        super::call_js(id, Some(&arena), vec![Val::Num(token as f64)]).map(|v| v.truthy()).unwrap_or(false)
-                    })))
-                }
-                _ => None,
-            };
-            WalkerValueOptions { event: walker_option(o.get("event")), fn_: value_filter(arena, o.get("fn")), type_ }
-        }
-        filter => WalkerValueOptions { event: None, fn_: value_filter(arena, filter), type_: None },
-    };
-    let reverse = arg(a, 2).truthy();
-    let walker = match arg(a, 0) {
-        Val::Array(items) => arena.walk_token_values(&items.iter().flat_map(|v| v.ids()).collect::<Vec<_>>(), options, reverse),
-        _ => arena.walk_values(id_arg(a, 0), options, reverse),
-    };
-    add_walker(arena, Walker::Value(walker))
-}
-
-/// the next node of a walker, null at the end (the walker is released)
-fn walker_next(handle: u32) -> Val {
-    let index = (handle as usize).wrapping_sub(1);
-    // the walker is taken out while it runs: the callbacks may start other walkers
-    let Some((arena, mut walker)) = WALKERS.with(|w| w.borrow_mut().get_mut(index).and_then(|w| w.take())) else {
-        return Val::Null;
-    };
-    let next = match &mut walker {
-        Walker::Node(w) => w.next(&arena),
-        Walker::Value(w) => w.next(&arena),
-    };
-    match next {
-        Some(id) => {
-            WALKERS.with(|w| w.borrow_mut()[index] = Some((arena, walker)));
-            Val::Num(id as f64)
-        }
-        None => Val::Null,
-    }
-}
-
-fn walker_free(handle: u32) {
-    WALKERS.with(|w| {
-        if let Some(slot) = w.borrow_mut().get_mut((handle as usize).wrapping_sub(1)) {
-            *slot = None;
-        }
-    });
 }
 
 // ---- strings ---------------------------------------------------------------------------------------------------------

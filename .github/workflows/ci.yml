@@ -237,7 +237,7 @@ jobs:
           sh build-bindings.sh napi-package
           node scripts/napi-addons.js sums target/addons
           node scripts/napi-addons.js manifest target/addons/SHA256SUMS
-      # the root of the artifact is extensions/
+      # the root of the artifact is extensions/css-parser-napi/, the common directory of the paths: the jobs download it there
       - name: Upload the package
         uses: actions/upload-artifact@v7
         with:
@@ -279,7 +279,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: packages-napi
-          path: extensions
+          path: extensions/css-parser-napi
       - uses: actions/download-artifact@v8
         with:
           name: napi-addons
@@ -365,7 +365,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: packages-napi
-          path: extensions
+          path: extensions/css-parser-napi
       - uses: actions/download-artifact@v8
         with:
           name: napi-addons

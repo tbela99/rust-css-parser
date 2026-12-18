@@ -183,7 +183,7 @@ jobs:
           - extension: css-parser-napi
             publish: ${{ needs.version.outputs.npm-napi }}
             artifact: packages-napi
-            artifact-path: extensions
+            artifact-path: extensions/css-parser-napi
             napi: true
           - extension: css-parser-wasm
             publish: ${{ needs.version.outputs.npm-wasm }}
@@ -237,7 +237,7 @@ jobs:
           - extension: css-parser-napi
             publish: ${{ needs.version.outputs.jsr-napi }}
             artifact: packages-napi
-            artifact-path: extensions
+            artifact-path: extensions/css-parser-napi
             napi: true
           - extension: css-parser-wasm
             publish: ${{ needs.version.outputs.jsr-wasm }}

@@ -689,12 +689,12 @@ Performance vs execution speed comparison
 
 | File:  tailwind.css   | Speed optimization | Minification optimization |
 | --------------------- | ------------------ | ------------------------- |
-| Size: 2,380,419 bytes | 1,888,365 bytes    | 1,624,003 bytes           |
-| Time (N-API)          | 37.93 ms           | 76.29 ms                  |
-| Time (WASM)           | 48.08 ms           | 95.50 ms                  |
-| Size reduction        | -20.7%             | -31.8%                    |
+| Size: 2,380,419 bytes | 1,750,957 bytes    | 1,623,885 bytes           |
+| Time (N-API)          | 40.09 ms           | 81.83 ms                  |
+| Time (WASM)           | 50.45 ms           | 105.48 ms                 |
+| Size reduction        | -26.4%             | -31.8%                    |
 
-`transformSync()`, median of 25 runs, node 27, Apple silicon. The N-API addon and the WebAssembly module produce the
+`transformSync()`, median of 15 runs, node 27, Apple silicon. The N-API addon and the WebAssembly module produce the
 same output.
 
 

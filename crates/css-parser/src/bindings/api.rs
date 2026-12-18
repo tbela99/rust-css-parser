@@ -5,7 +5,6 @@ use super::value::Val;
 use super::{arena_handle, arena_of, free_arena, JsHost};
 use crate::ast::arena::{AstArena, StrOrId, TokenValue};
 use crate::ast::arena_node::{AstArenaNode, NodeInput, NodeValue};
-use crate::ast::types::EnumToken;
 use crate::fs::resolve::{dirname, resolve};
 use crate::host::{HostError, Task, TaskState};
 use crate::options::{MergedInput, ModuleOption, ModuleScoped, ParserOptions, SourceMapOption, SourcesMap};
@@ -202,55 +201,31 @@ fn append_result(result: &mut ParseResult, append_to: u32, options: &ParserOptio
     result.ast = append_to;
 }
 
-/// the url of the source map of the css: the comment that ends it. None when there is none, or when the source map is set
-fn source_map_url(result: &ParseResult, options: &ParserOptions) -> Option<String> {
-    if options.sourcemap.is_none_or(|s| s == SourceMapOption::Off)
-        || options.input_source_map.is_some()
-        || options.source.as_ref().is_none_or(|source| source.get_input_source_map().is_some())
-    {
+/// load the source map file of the css for `transform()`: `sourceMappingURL=style.css.map`, the url is relative to the
+/// css (the file of the option `inputSourceMap` is loaded by the javascript bindings). the other input source maps are
+/// read by the render. an error is logged by the javascript callback, the css is rendered without input source map
+async fn load_input_source_map(result: &ParseResult, options: &ParserOptions) -> Option<String> {
+    if options.sourcemap.is_none_or(|s| s == SourceMapOption::Off) || options.input_source_map.is_some() {
         return None;
     }
-    let arena = &result.arena;
-    let token = arena.last_child.get(result.ast);
-    if token == 0 || arena.data_types.get(token) != EnumToken::CommentTokenType || !arena.starts_with(token, "val", "/*# sourceMappingURL=") {
+    let load = options.load_source_map?;
+    let url = crate::printer::render::source_mapping_url(&result.arena, result.ast)?;
+    if !crate::printer::render::is_source_map_file(&url) {
         return None;
-    }
-    let value = arena.resolve_string(arena.string_value.get(token));
-    Some(value["/*# sourceMappingURL=".len()..].trim_end_matches("*/").trim().to_string())
-}
-
-/// load the source map file of the css: `sourceMappingURL=style.css.map`. the url is relative to the css. an error is
-/// logged by the javascript callback, the css is rendered without input source map
-async fn load_input_source_map(result: &ParseResult, options: &ParserOptions) {
-    let (Some(load), Some(source), Some(url)) = (options.load_source_map, &options.source, source_map_url(result, options)) else {
-        return;
-    };
-    if !url.ends_with(".map") || url.starts_with("data:") {
-        return;
     }
     let base = match options.src.as_deref() {
         Some(src) if !src.is_empty() => dirname(src),
         _ => options.cwd.clone().unwrap_or_default(),
     };
     let map = crate::host::Host::call(&JsHost, load, None, vec![crate::host::HostValue::Str(Rc::from(resolve(&url, &base, None).absolute))]);
-    if let Ok(crate::host::HostValue::Str(map)) = crate::host::resolve(map).await {
-        source.set_input_source_map(Some(&map));
+    match crate::host::resolve(map).await {
+        Ok(crate::host::HostValue::Str(map)) => Some(map.to_string()),
+        _ => None,
     }
 }
 
-/// `parseResult()`: the input source map of the source maps, the reverse mapping of the css modules is dropped
+/// `parseResult()`: the reverse mapping of the css modules is dropped
 fn finish_parse(result: &ParseResult, options: &ParserOptions) -> Val {
-    if let (Some(source), Some(input)) = (&options.source, &options.input_source_map) {
-        if options.sourcemap.is_some_and(|s| s != SourceMapOption::Off) && source.get_input_source_map().is_none() {
-            source.set_input_source_map(Some(input));
-        }
-    }
-    // a source map file is loaded by the asynchronous functions, see load_input_source_map()
-    if let Some(url) = source_map_url(result, options).filter(|url| url.starts_with("data:")) {
-        if let Some(source) = &options.source {
-            source.set_input_source_map(Some(&url));
-        }
-    }
     parse_result_val(result, options.module.is_none())
 }
 
@@ -297,11 +272,14 @@ fn transform_options(options: &Val) -> Val {
 }
 
 /// the transform result: the parse result, the render result and the stats
-fn transform_result(result: &ParseResult, options: &ParserOptions, start: f64) -> Val {
+fn transform_result(result: &ParseResult, options: &ParserOptions, start: f64, input_source_map: Option<String>) -> Val {
     // ast already expanded by parse
-    let render_options = crate::parser::feature_options::render_features(options);
+    let mut render_options = crate::parser::feature_options::render_features(options);
+    // the file of the input source map loaded by transform(), the other input source maps are read by the render
+    if input_source_map.is_some() {
+        render_options.input_source_map = input_source_map;
+    }
     let mapping = mapping_of(result, options);
-    // the input source map is set by the parse result before the render
     let parse = finish_parse(result, options);
     let rendered = render_impl(&result.arena, result.ast, &render_options, mapping.as_ref());
     let code_length = rendered.code_length;
@@ -458,7 +436,6 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
                 if let Some(append_to) = append_to {
                     append_result(&mut result, append_to, &options);
                 }
-                load_input_source_map(&result, &options).await;
                 Ok(finish_parse(&result, &options))
             }))
         }
@@ -470,7 +447,7 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             prepared.options.sync_api_compat = true;
             let options = prepared.options.clone();
             let result = crate::host::block_on(do_parse(prepared.tokenizer, prepared.options, prepared.arena, Rc::new(JsHost)))?;
-            transform_result(&result, &options, start)
+            transform_result(&result, &options, start, None)
         }
         "transform" => {
             let start = now();
@@ -479,8 +456,8 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             let options = prepared.options.clone();
             start_task(Box::pin(async move {
                 let result = do_parse(prepared.tokenizer, prepared.options, prepared.arena, Rc::new(JsHost)).await?;
-                load_input_source_map(&result, &options).await;
-                Ok(transform_result(&result, &options, start))
+                let input_source_map = load_input_source_map(&result, &options).await;
+                Ok(transform_result(&result, &options, start, input_source_map))
             }))
         }
         "poll" => poll_task(arg(a, 0).u32())?,

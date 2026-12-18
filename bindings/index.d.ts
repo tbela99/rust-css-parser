@@ -5944,7 +5944,11 @@ export declare type GenericVisitorAstNodeSyncHandlerMap<T> =
            * the handlers, by name
            */
           handler: Record<string, GenericVisitorSyncHandler<T>>;
-      };
+      }
+    /**
+     * several handlers for the key: `{ Declaration: [handler, { type: WalkerEvent.Enter, handler }] }`
+     */
+    | GenericVisitorAstNodeSyncHandlerMap<T>[];
 
 /**
  * Generic visitor handler
@@ -6864,7 +6868,17 @@ export declare interface VisitorSyncNodeMap extends VisitorSyncTokenMap {
     /**
      * value visitor
      */
-    Value?: GenericVisitorAstNodeSyncHandlerMap<Token>;
+    Value?:
+        | GenericVisitorSyncHandler<Token>
+        | {
+              /**
+               * when the handler is called: {@link WalkerEvent.Enter} (before the other handlers of the token) or
+               * {@link WalkerEvent.Leave} (after them)
+               */
+              type: WalkerEvent;
+              handler: GenericVisitorSyncHandler<Token>;
+          }
+        | Array<GenericVisitorSyncHandler<Token> | { type: WalkerEvent; handler: GenericVisitorSyncHandler<Token> }>;
 
 }
 
@@ -6903,7 +6917,11 @@ export declare type GenericVisitorAstNodeHandlerMap<T> =
            * the handlers, by name
            */
           handler: Record<string, GenericVisitorHandler<T>>;
-      };
+      }
+    /**
+     * several handlers for the key: `{ Declaration: [handler, { type: WalkerEvent.Enter, handler }] }`
+     */
+    | GenericVisitorAstNodeHandlerMap<T>[];
 
 /**
  * Generic visitor handler
@@ -7823,7 +7841,17 @@ export declare interface VisitorNodeMap extends VisitorTokenMap {
     /**
      * value visitor
      */
-    Value?: GenericVisitorAstNodeHandlerMap<Token>;
+    Value?:
+        | GenericVisitorHandler<Token>
+        | {
+              /**
+               * when the handler is called: {@link WalkerEvent.Enter} (before the other handlers of the token) or
+               * {@link WalkerEvent.Leave} (after them)
+               */
+              type: WalkerEvent;
+              handler: GenericVisitorHandler<Token>;
+          }
+        | Array<GenericVisitorHandler<Token> | { type: WalkerEvent; handler: GenericVisitorHandler<Token> }>;
 
 }
 
@@ -9862,7 +9890,9 @@ export declare interface MergedInput {
  */
 export declare interface ParserSourceMapOptions {
     /**
-     * Include sourcemap in the ast. Sourcemap info is always generated
+     * Generate a source map, `"inline"` appends it to the css as a `sourceMappingURL` comment. used by `render()`,
+     * `transform()` and `transformSync()`. `parse()` and `parseSync()` always keep the location of the nodes: this option
+     * only makes them read the input source map ({@link inputSourceMap}, `sourceMappingURL` comment)
      */
     sourcemap?: boolean | "inline";
     /**

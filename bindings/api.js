@@ -30,7 +30,7 @@ function isSourceMapFile(map) {
 }
 
 /**
- * the options with the file of the input source map:
+ * the options of `transform()` with the file of the input source map:
  *
  * - `inputSourceMap: "style.css.map"`: the file is loaded, its path is relative to the working directory
  * - `sourceMappingURL=style.css.map`: the option `loadSourceMap` is the loader of the file, it returns the json of the
@@ -239,7 +239,8 @@ export function createApi(host) {
         const [stream, inputs] = splitInputs(input, options?.src);
         const opts = { ...options, inputs, cwd: options?.cwd ?? host.cwd() };
 
-        return registerAppender(parseResult(rt.call("parseSync", stream, withoutSourceMapFile(opts))), opts);
+        // the input source map is read by render()
+        return registerAppender(parseResult(rt.call("parseSync", stream, opts)), opts);
     }
 
     function transformSync(...args) {
@@ -313,7 +314,8 @@ export function createApi(host) {
      * @param options
      */
     async function parseInput(stream, options) {
-        const result = await rt.run(rt.call("parse", ...streamArguments(stream, await withSourceMap(options)))).catch(rethrowParseError);
+        // the input source map is read by render()
+        const result = await rt.run(rt.call("parse", ...streamArguments(stream, options))).catch(rethrowParseError);
 
         // the signal is checked before the result is returned
         options.signal?.throwIfAborted();

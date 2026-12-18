@@ -7,8 +7,28 @@ The changes of the port. The changes of the parser itself are in the changelog o
 
 ## Performance
 
-- [x] bindings: `arena.walk()` and `arena.walkValues()` read the columns of the arena, Rust is not called for every node and every filter. a walk of tailwind 2 takes 0.9 ms instead of 28 ms (N-API), 1 ms instead of 33 ms (WebAssembly)
-- [x] bindings: the node ids are passed to the visitors, and to the methods of the arenas that receive one or two numbers, without the exchange buffer. a visitor called for every node and token of tailwind 2 adds 39 ms to `parseSync()` instead of 140 ms with N-API
+Medians with tailwind 2.0.4 (3.6 MB) on an Apple M2, Node.js 27 (`npm run api` in the `benchmark/` folder of
+[@tbela99/css-parser](https://github.com/tbela99/css-parser)).
+
+- [x] bindings: `arena.walk()` and `arena.walkValues()` read the columns of the arena, Rust is not called for every node and every filter:
+
+| walker | N-API before | N-API after | WebAssembly before | WebAssembly after |
+| --- | --: | --: | --: | --: |
+| `walk()` | 28 ms | 0.8 ms | 31.7 ms | 0.9 ms |
+| `walk()`, empty filter | 60.5 ms | 1.2 ms | 64 ms | 1.2 ms |
+| `walk({attributes: true})` | 109.5 ms | 6.0 ms | 142.4 ms | 6.6 ms |
+| `walkValues()` of every declaration | 102.3 ms | 6.2 ms | 117 ms | 6.6 ms |
+| `walkValues()` of every declaration, empty filter | 181.6 ms | 6.3 ms | 199 ms | 6.6 ms |
+
+- [x] bindings: the node ids are passed to the visitors, and to the methods of the arenas that receive one or two numbers, without the exchange buffer. the time added to `parseSync()` by a visitor:
+
+| visitor | N-API before | N-API after | WebAssembly before | WebAssembly after |
+| --- | --: | --: | --: | --: |
+| `Declaration`, empty | 27 ms | 8 ms | 24 ms | 2 ms |
+| `Declaration`, reads the name | 52 ms | 12 ms | 50 ms | 10 ms |
+| `Rule`, reads the selector | 42 ms | 8 ms | 37 ms | 12 ms |
+| `All`, every node and token | 146 ms | 38 ms | 116 ms | 19 ms |
+
 - [x] bindings: `arena.toPlainObject()` is encoded from the arena, without intermediate objects: 4 to 6 times faster
 - [x] visitors: the handlers are collected once per node type, the name of a declaration is only read by the handlers by name
 

@@ -651,6 +651,10 @@ struct ParsedVisitors {
     all: Vec<HostDef>,
     pre_all: Vec<HostDef>,
     post_all: Vec<HostDef>,
+    /// `Value`: the tokens of the values, not the nodes
+    value: Vec<HostDef>,
+    pre_value: Vec<HostDef>,
+    post_value: Vec<HostDef>,
 }
 
 /// `typeof value.type == "number" && (value.type & (WalkerEvent.Enter | WalkerEvent.Leave)) != 0`: the events are flags
@@ -678,6 +682,9 @@ fn parse_visitors(def: &HostDef, errors: &mut Vec<ErrorDescription>) -> ParsedVi
     let mut all: Vec<HostDef> = Vec::new();
     let mut pre_all: Vec<HostDef> = Vec::new();
     let mut post_all: Vec<HostDef> = Vec::new();
+    let mut value_handlers: Vec<HostDef> = Vec::new();
+    let mut pre_value: Vec<HostDef> = Vec::new();
+    let mut post_value: Vec<HostDef> = Vec::new();
     let mut values: HandlerMap = Vec::new();
     let mut pre_values: HandlerMap = Vec::new();
     let mut post_values: HandlerMap = Vec::new();
@@ -697,6 +704,11 @@ fn parse_visitors(def: &HostDef, errors: &mut Vec<ErrorDescription>) -> ParsedVi
                 }
                 _ => {}
             }
+        }
+        // several handlers for a key: `{ Declaration: [handler, { type: WalkerEvent.Enter, handler }] }`
+        if let HostDef::Array(items) = &value {
+            visitors.extend(items.iter().map(|item| (key.clone(), item.clone())));
+            continue;
         }
         let invalid = |errors: &mut Vec<ErrorDescription>| errors.push(ErrorDescription::ignore(format!("doParse: visitor.{} is not a valid key name", key)));
         if let Some(token) = EnumToken::value(&key) {
@@ -735,17 +747,23 @@ fn parse_visitors(def: &HostDef, errors: &mut Vec<ErrorDescription>) -> ParsedVi
                 }
                 _ => invalid(errors),
             }
-        } else if &*key == "All" || &*key == "visitor" {
+        } else if &*key == "All" || &*key == "visitor" || &*key == "Value" {
+            // `Value` visits the tokens of the values, `All` and `visitor` every node and token
+            let (handlers, pre, post) = if &*key == "Value" {
+                (&mut value_handlers, &mut pre_value, &mut post_value)
+            } else {
+                (&mut all, &mut pre_all, &mut post_all)
+            };
             match &value {
-                HostDef::Fn { .. } => set_add(&mut all, value.clone()),
+                HostDef::Fn { .. } => set_add(handlers, value.clone()),
                 v if v.is_object() => {
                     let event = v.get("type").and_then(walker_event);
                     if let (Some(event), Some(handler)) = (event.filter(|_| v.get("handler").is_some()), v.get("handler")) {
                         if event & WalkerEvent::Enter != 0 {
-                            set_add(&mut pre_all, handler.clone());
+                            set_add(pre, handler.clone());
                         }
                         if event & WalkerEvent::Leave != 0 {
-                            set_add(&mut post_all, handler.clone());
+                            set_add(post, handler.clone());
                         }
                     }
                 }
@@ -755,12 +773,12 @@ fn parse_visitors(def: &HostDef, errors: &mut Vec<ErrorDescription>) -> ParsedVi
             invalid(errors);
         }
     }
-    let include_tokens = !pre_values.is_empty() || !values.is_empty() || !post_values.is_empty() || !all.is_empty() || !pre_all.is_empty() || !post_all.is_empty();
+    let include_tokens = !pre_values.is_empty() || !values.is_empty() || !post_values.is_empty() || !all.is_empty() || !pre_all.is_empty() || !post_all.is_empty() || !value_handlers.is_empty() || !pre_value.is_empty() || !post_value.is_empty();
     let all_handlers: Vec<HandlerMap> = [pre_visitors_map, pre_values, visitors_map, values, post_visitors_map, post_values]
         .into_iter()
         .filter(|m| !m.is_empty())
         .collect();
-    ParsedVisitors { all_handlers, include_tokens, all, pre_all, post_all }
+    ParsedVisitors { all_handlers, include_tokens, all, pre_all, post_all, value: value_handlers, pre_value, post_value }
 }
 
 /// convert a visitor result to node ids
@@ -790,8 +808,8 @@ enum VisitorStep<'a> {
     ByName(&'a HostDef),
 }
 
-/// the handlers of the nodes of a type, in the order of their calls
-fn visitor_steps(visitors: &ParsedVisitors, node_type: u8) -> Vec<VisitorStep<'_>> {
+/// the handlers of the nodes of a type, in the order of their calls. `is_value`: the node is a token of a value
+fn visitor_steps(visitors: &ParsedVisitors, node_type: u8, is_value: bool) -> Vec<VisitorStep<'_>> {
     let mut steps = Vec::new();
     let push_fn = |steps: &mut Vec<VisitorStep>, handler: &HostDef| {
         if let HostDef::Fn { id, .. } = handler {
@@ -807,8 +825,21 @@ fn visitor_steps(visitors: &ParsedVisitors, node_type: u8) -> Vec<VisitorStep<'_
         _ => None,
     };
     let has_name = matches!(node_type, EnumToken::DeclarationNodeType | EnumToken::AtRuleNodeType | EnumToken::KeyframesAtRuleNodeType);
-    for handler in visitors.pre_all.iter().chain(&visitors.all) {
+    for handler in &visitors.pre_all {
         push_fn(&mut steps, handler);
+    }
+    if is_value {
+        for handler in &visitors.pre_value {
+            push_fn(&mut steps, handler);
+        }
+    }
+    for handler in &visitors.all {
+        push_fn(&mut steps, handler);
+    }
+    if is_value {
+        for handler in &visitors.value {
+            push_fn(&mut steps, handler);
+        }
     }
     for map in &visitors.all_handlers {
         if let Some((_, list)) = generic_key.and_then(|generic| map.iter().find(|(k, _)| *k == MapKey::Name(generic))) {
@@ -827,6 +858,11 @@ fn visitor_steps(visitors: &ParsedVisitors, node_type: u8) -> Vec<VisitorStep<'_
             }
         }
     }
+    if is_value {
+        for handler in &visitors.post_value {
+            push_fn(&mut steps, handler);
+        }
+    }
     for handler in &visitors.post_all {
         push_fn(&mut steps, handler);
     }
@@ -836,26 +872,29 @@ fn visitor_steps(visitors: &ParsedVisitors, node_type: u8) -> Vec<VisitorStep<'_
 async fn apply_visitors(arena: &Rc<AstArena>, ast: u32, visitor: &HostDef, errors: &mut Vec<ErrorDescription>, host: &Rc<dyn Host>, is_sync: bool) -> Result<(), HostError> {
     let a = &**arena;
     let visitors = parse_visitors(visitor, errors);
-    let mut nodes: Vec<u32> = vec![ast];
-    let enqueue = |node: u32, nodes: &mut Vec<u32>| {
+    // the nodes to visit, and true for the tokens of the values: a comment token and a comment node have the same type
+    let mut nodes: Vec<(u32, bool)> = vec![(ast, false)];
+    let enqueue = |node: u32, nodes: &mut Vec<(u32, bool)>| {
         if a.flags.get(node) & EnumAstNodeStatus::HasChildren != 0 {
             let mut child = a.last_child.get(node);
             while child != 0 {
-                nodes.push(child);
+                nodes.push((child, false));
                 child = a.previous_sibling.get(child);
             }
         }
         if visitors.include_tokens && !matches!(a.data_types.get(node), EnumToken::RuleNodeType | EnumToken::KeyframesRuleNodeType) {
             let values = a.sub_tokens(node);
-            nodes.extend(values.iter().rev());
+            nodes.extend(values.iter().rev().map(|&token| (token, true)));
         }
     };
-    // the handlers of a node type do not change: they are collected for the first node of the type
-    let mut steps_by_type: Vec<Option<Vec<VisitorStep>>> = (0..256).map(|_| None).collect();
+    // the handlers of a node type do not change: they are collected for the first node of the type, for the nodes and
+    // for the tokens of the values
+    let mut steps_by_type: Vec<Option<Vec<VisitorStep>>> = (0..512).map(|_| None).collect();
     let mut handlers: Vec<u32> = Vec::new();
-    while let Some(node) = nodes.pop() {
+    while let Some((node, is_value)) = nodes.pop() {
         let node_type = a.data_types.get(node);
-        let steps = steps_by_type[node_type as usize].get_or_insert_with(|| visitor_steps(&visitors, node_type));
+        let steps = steps_by_type[node_type as usize + if is_value { 256 } else { 0 }]
+            .get_or_insert_with(|| visitor_steps(&visitors, node_type, is_value));
         handlers.clear();
         // the camelized name of the node: only read by the maps of handlers by name
         let mut key_name: Option<String> = None;

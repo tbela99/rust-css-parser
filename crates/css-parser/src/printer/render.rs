@@ -78,12 +78,49 @@ pub struct RenderCache {
     pub memo: Rc<RefCell<RenderMemo>>,
     /// the options the memo is valid for (identity, like `cache.options === options`)
     options: *const RenderOptions,
+    /// the source of the stylesheet, and its input source map read by [`root_input_source_map`]: it is used instead
+    /// of the input source map of the source file
+    input_source: Option<(u32, Rc<SourceMap>)>,
 }
 
 impl RenderCache {
     pub fn new(memo: Rc<RefCell<RenderMemo>>, options: &RenderOptions) -> Self {
-        Self { paths: RefCell::new(HashMap::default()), memo, options }
+        Self { paths: RefCell::new(HashMap::default()), memo, options, input_source: None }
     }
+}
+
+/// true if an input source map is the path or the url of a `.map` file
+pub fn is_source_map_file(map: &str) -> bool {
+    map.ends_with(".map") && !map.starts_with("data:")
+}
+
+/// the url of the source map of the css: the comment that ends the stylesheet. None when there is none
+pub fn source_mapping_url(arena: &AstArena, ast: u32) -> Option<String> {
+    let token = arena.last_child.get(ast);
+    if token == 0 || arena.data_types.get(token) != EnumToken::CommentTokenType || !arena.starts_with(token, "val", "/*# sourceMappingURL=") {
+        return None;
+    }
+    let value = arena.resolve_string(arena.string_value.get(token));
+    Some(value["/*# sourceMappingURL=".len()..].trim_end_matches("*/").trim().to_string())
+}
+
+/// read the input source map of the stylesheet (the first source of the arena): the option `inputSourceMap` (its json
+/// or a `data:` url), or the `data:` url of the `sourceMappingURL` comment that ends the stylesheet. a `.map` file is not
+/// loaded: `transform()` loads it and passes its content as the option. without them, the input source map of the
+/// source file is used (an arena imported with its source maps)
+fn root_input_source_map(arena: &AstArena, root: u32, options: &RenderOptions) -> Option<(u32, Rc<SourceMap>)> {
+    let src_id = *arena.sources.borrow().first()?;
+    let sources = options.sources_map.clone().unwrap_or_else(|| arena.source_files.clone());
+    let source_id = sources.borrow().get(src_id)?.id;
+    let map = match options.input_source_map.as_deref() {
+        Some(map) if !is_source_map_file(map) => map.to_string(),
+        // the file of the option is not loaded: the comment is read instead. the url of a file is loaded by transform()
+        _ if arena.data_types.get(root) == EnumToken::StyleSheetNodeType => {
+            source_mapping_url(arena, root).filter(|url| url.starts_with("data:"))?
+        }
+        _ => return None,
+    };
+    SourceMap::parse(&map).ok().map(|map| (source_id, Rc::new(map)))
 }
 
 /// the options that change the rendered value of a token (`renderSignature()`): the values rendered with options that
@@ -453,6 +490,11 @@ pub fn do_render_with(arena: &AstArena, data: u32, options: &RenderOptions, mapp
     let mut deprecations: Vec<ErrorDescription> = Vec::new();
     let mut options = resolve_render_options(options, Some(&mut deprecations));
     let capacity = output_capacity(arena, data);
+    // the stylesheet of the node: its last comment may be the url of the input source map
+    let mut root = data;
+    while arena.parents.get(root) != 0 {
+        root = arena.parents.get(root);
+    }
     let mut data = data;
     let expand_nesting = options.has_feature(Features::EXPAND_NESTING_RULES)
         && matches!(arena.data_types.get(data), EnumToken::StyleSheetNodeType | EnumToken::AtRuleNodeType | EnumToken::RuleNodeType)
@@ -508,7 +550,10 @@ pub fn do_render_with(arena: &AstArena, data: u32, options: &RenderOptions, mapp
     }
     // identical values are rendered once. the memo is valid for these options only: by default, the memo of the arena
     // shared by the parser, the minifier and the renderer (see ArenaMemos)
-    let cache = RenderCache::new(memo.unwrap_or_else(|| render_memo(arena, &options)), &options);
+    let mut cache = RenderCache::new(memo.unwrap_or_else(|| render_memo(arena, &options)), &options);
+    if with_map {
+        cache.input_source = root_input_source_map(arena, root, &options);
+    }
     let reducer = Reducer::new(&options, Some(&cache));
     let mut indents: Vec<String> = Vec::new();
     render_ast_node(
@@ -566,7 +611,10 @@ fn update_source_map(
         let Some(source) = sources.borrow().get(src_id) else {
             return;
         };
-        let input_source_map = source.get_input_source_map();
+        let input_source_map = match &cache.input_source {
+            Some((id, map)) if *id == src_id => Some(map.clone()),
+            _ => source.get_input_source_map(),
+        };
         let mut start = arena.get_span_start(node);
         // the location of an at-rule follows `@`
         if matches!(arena.data_types.get(node), EnumToken::AtRuleNodeType | EnumToken::KeyframesAtRuleNodeType)

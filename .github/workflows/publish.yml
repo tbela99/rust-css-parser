@@ -210,11 +210,12 @@ jobs:
         if: matrix.publish == 'true' && matrix.napi
         with:
           name: release-sums
-          path: release
+          # outside of the checkout: jsr does not publish when the repository has uncommitted files
+          path: ${{ runner.temp }}/release
       # the checksums of the addons of the GitHub release (dist/addons.json)
       - name: Checksums of the addons
         if: matrix.publish == 'true' && matrix.napi
-        run: node scripts/napi-addons.js manifest release/SHA256SUMS
+        run: node scripts/napi-addons.js manifest "$RUNNER_TEMP/release/SHA256SUMS"
       # the package was built and tested by the previous jobs: its scripts are not run. a version that is already
       # published is skipped
       - name: Publish
@@ -263,11 +264,12 @@ jobs:
         if: matrix.publish == 'true' && matrix.napi
         with:
           name: release-sums
-          path: release
+          # outside of the checkout: jsr does not publish when the repository has uncommitted files
+          path: ${{ runner.temp }}/release
       # the checksums of the addons of the GitHub release (dist/addons.json)
       - name: Checksums of the addons
         if: matrix.publish == 'true' && matrix.napi
-        run: node scripts/napi-addons.js manifest release/SHA256SUMS
+        run: node scripts/napi-addons.js manifest "$RUNNER_TEMP/release/SHA256SUMS"
       # a version that is already published is skipped
       - name: Publish
         if: matrix.publish == 'true'

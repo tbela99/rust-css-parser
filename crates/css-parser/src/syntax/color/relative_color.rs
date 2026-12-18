@@ -157,8 +157,9 @@ pub fn parse_relative_color_components(
             "alpha".into(),
             get_value(
                 arena,
+                // the alpha of the origin color when it is omitted
                 if a_exp == 0 {
-                    number_token(arena, 1.0, b_exp)
+                    arena.clone_node_deep(record_get(&values, "alpha").unwrap_or(0), true, None)
                 } else if is_none(a_exp) {
                     number_token(arena, 0.0, a_exp)
                 } else {
@@ -192,6 +193,9 @@ fn get_value(arena: &AstArena, t: u32, converted: Option<u32>, component: &str) 
             let color_space = color_type_key(arena.color_type.get(converted));
             if let Some(range) = color_range(&color_space, component) {
                 value *= range[1];
+            } else if matches!(arena.color_type.get(converted), ColorType::HSL | ColorType::HWB) {
+                // the channel keywords `s`, `l`, `w` and `b` are numbers between 0 and 100: 50% is 50
+                value *= 100.0;
             }
         }
         return number_token(arena, value, t);
@@ -246,6 +250,9 @@ fn to_percentage(arena: &AstArena, token: u32) {
     if token == 0 {
         return;
     }
-    arena.numeric_value.set(token, get_number(arena, token) * 100.0);
-    arena.data_types.set(token, EnumToken::PercentageTokenType);
+    if arena.data_types.get(token) == EnumToken::NumberTokenType {
+        arena.numeric_value.set(token, get_number(arena, token));
+        arena.set_fraction(token, None);
+        arena.data_types.set(token, EnumToken::PercentageTokenType);
+    }
 }

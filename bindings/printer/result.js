@@ -20,6 +20,13 @@ export function formatStats(stats) {
                 formatStats(imported);
             }
         }
+
+        // the stats of the inputs merged into the stylesheet
+        if (Array.isArray(stats.inputs)) {
+            for (const input of stats.inputs) {
+                formatStats(input);
+            }
+        }
     }
 
     return stats;

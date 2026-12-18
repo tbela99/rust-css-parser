@@ -6,7 +6,11 @@
 // - invoke(length): run the call encoded in the exchange buffer, return the result length
 // - column(handle, index, Type): typed array view of an arena column
 // - generation(handle): Uint32Array view of the generation counter of an arena
-// - setHost(fn): the function rust calls to run a callback: (length) => responseLength
+// - direct(method, arena, a, b): run a method whose arguments are numbers, nothing is encoded (see
+//   src/bindings/direct.rs). returns a number >= 0: a small result, a string, or -length: the result is in the exchange
+//   buffer
+// - setHost(fn, direct): the functions rust calls to run a callback: (length) => responseLength, and
+//   (callback, arena, a, b) => result for the callbacks that receive node ids
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -111,7 +115,30 @@ const TAG = {
     promise: 12,
     error: 13,
     output: 14,
+    plainNode: 15,
+    integer: 16,
+    location: 17,
 };
+
+/**
+ * the values of the results of the direct calls lower than 4, see src/bindings/direct.rs
+ */
+const scalars = [undefined, null, false, true];
+
+/**
+ * constructor of the plain nodes (toPlainObject()): the engine reserves the space of the properties added later in the
+ * objects created by a constructor. the prototype is `Object.prototype`: they are plain objects
+ */
+function PlainNode(typ) {
+    this.typ = typ;
+}
+
+PlainNode.prototype = Object.prototype;
+
+/**
+ * the integers returned as a number by the direct callbacks
+ */
+const MAX_INTEGER = 2 ** 52;
 
 /**
  * growable output buffer of the encoder
@@ -251,6 +278,18 @@ export class Runtime {
     output = new Output();
     depth = 0;
     touched = null;
+    /**
+     * the codes of the methods of the direct calls, by name
+     */
+    methods = new Map();
+    /**
+     * the keys of the plain nodes, by index
+     */
+    plainKeys = null;
+    /**
+     * the view of the exchange buffer used by read()
+     */
+    view = new DataView(new ArrayBuffer(0));
 
     /**
      * @param backend
@@ -259,13 +298,31 @@ export class Runtime {
     constructor(backend, classes) {
         this.backend = backend;
         this.classes = classes;
-        backend.setHost((length) => this.host(length));
+        backend.setHost(
+            (length) => this.host(length),
+            (callback, arena, a, b) => this.hostDirect(callback, arena, a, b),
+        );
     }
 
     touch(arena) {
         if (this.touched != null && this.classes.isExported(arena) && !this.touched.includes(arena)) {
             this.touched.push(arena);
         }
+    }
+
+    /**
+     * the id of a callback
+     */
+    callbackId(callback) {
+        let id = this.callbackIds.get(callback);
+
+        if (id === undefined) {
+            id = this.nextCallback++;
+            this.callbackIds.set(callback, id);
+            this.callbacks.set(id, callback);
+        }
+
+        return id;
     }
 
     encode(value, out) {
@@ -289,16 +346,8 @@ export class Runtime {
                 out.string(value);
                 return;
             case "function": {
-                let id = this.callbackIds.get(value);
-
-                if (id === undefined) {
-                    id = this.nextCallback++;
-                    this.callbackIds.set(value, id);
-                    this.callbacks.set(id, value);
-                }
-
                 out.u8(TAG.function);
-                out.u32(id);
+                out.u32(this.callbackId(value));
                 out.string(value.name ?? "");
                 return;
             }
@@ -360,6 +409,12 @@ export class Runtime {
             const id = this.nextPromise++;
 
             this.promises.set(id, value);
+            // a promise that rust does not wait for: the error is logged. the promises awaited by run() are removed from the map before they are settled
+            value.then(undefined, (error) => {
+                if (this.promises.delete(id)) {
+                    console.error({ error });
+                }
+            });
             out.u8(TAG.promise);
             out.u32(id);
             return;
@@ -452,6 +507,26 @@ export class Runtime {
                 const length = readU32(state);
                 return new Uint8Array(this.backend.output(id), 0, length);
             }
+            case TAG.plainNode: {
+                // the most frequent value of toPlainObject(): its keys are indexes
+                const result = new PlainNode(bytes[state.pos]);
+                const keys = this.plainKeys;
+                let n = bytes[state.pos + 1];
+
+                state.pos += 2;
+
+                while (n-- > 0) {
+                    const key = keys[bytes[state.pos++]];
+
+                    result[key] = this.decode(bytes, state);
+                }
+
+                return result;
+            }
+            case TAG.integer:
+                return readU32(state);
+            case TAG.location:
+                return { sta: readU32(state), end: readU32(state), srcId: readU32(state) };
             case TAG.error: {
                 const error = new Error(readString(bytes, state));
 
@@ -480,7 +555,13 @@ export class Runtime {
 
     read(length) {
         const bytes = this.backend.exchange(length);
-        return this.decode(bytes, { pos: 0, view: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) });
+        let view = this.view;
+
+        if (view.buffer !== bytes.buffer || view.byteOffset !== bytes.byteOffset || view.byteLength !== bytes.byteLength) {
+            view = this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        }
+
+        return this.decode(bytes, { pos: 0, view });
     }
 
     /**
@@ -536,6 +617,97 @@ export class Runtime {
         }
 
         return result;
+    }
+
+    /**
+     * the code of a method of the direct calls
+     */
+    method(name) {
+        let code = this.methods.get(name);
+
+        if (code === undefined) {
+            this.plainKeys ??= this.call("plainKeys");
+            code = this.call("directMethod", name);
+            this.methods.set(name, code);
+        }
+
+        return code;
+    }
+
+    /**
+     * call a rust function with the handle of an arena and at most two numbers (NaN: no argument): nothing is encoded
+     */
+    direct(name, arena, a, b) {
+        const method = this.method(name);
+        let result;
+
+        this.depth++;
+
+        try {
+            result = this.backend.direct(method, arena, a, b);
+        } finally {
+            this.depth--;
+        }
+
+        if (typeof result === "string") {
+            return result;
+        }
+
+        if (result >= 4) {
+            return result - 4;
+        }
+
+        if (result >= 0) {
+            return scalars[result];
+        }
+
+        const value = this.read(-result);
+
+        if (value instanceof Error && value.fromRust) {
+            delete value.fromRust;
+            throw value;
+        }
+
+        return value;
+    }
+
+    /**
+     * run a callback that receives an arena (0: none) and node ids for rust. returns a number, see direct()
+     */
+    hostDirect(id, handle, a, b) {
+        let result;
+
+        try {
+            const callback = this.callbacks.get(id);
+
+            if (handle === 0) {
+                result = callback(a);
+            } else {
+                const arena = this.classes.wrapArena(handle, this);
+
+                result = b === 0 ? callback(arena, a) : callback(arena, a, b);
+            }
+        } catch (error) {
+            return -this.writeError(error);
+        }
+
+        if (result === undefined) {
+            return 0;
+        }
+
+        if (typeof result === "number" && result >= 0 && result < MAX_INTEGER && Number.isInteger(result)) {
+            return result + 4;
+        }
+
+        if (result === null) {
+            return 1;
+        }
+
+        if (typeof result === "boolean") {
+            return result ? 3 : 2;
+        }
+
+        return -this.write(result);
     }
 
     /**

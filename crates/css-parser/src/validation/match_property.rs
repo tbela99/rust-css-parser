@@ -1,6 +1,7 @@
 //! Port of `matchProperty()` (the built-in types) and `matchRepeatableSyntax()` of `src/validation/match.ts`.
 
 use super::config::{get_parsed_syntax, get_syntax, get_syntax_config, has_syntax};
+use crate::parser::utils::nth::parse_nth;
 use crate::parser::utils::text::lowercase;
 use super::match_::{
     create_validation_context, is_css_wide_keyword, match_selector_syntax, Context, ContextExt, Syntax, ValidationMatch, function_syntax,
@@ -34,40 +35,6 @@ fn function_head(syntax: Option<Rc<Vec<Syntax>>>) -> Option<Syntax> {
 
 fn is_integer(n: f64) -> bool {
     n.is_finite() && n.fract() == 0.0
-}
-
-/// `/^(([+-]?[0-9]*)?n)?([+-]?[0-9]+)?$/`: None when it does not match, Some(has the third group)
-fn match_an_plus_b(value: &str) -> Option<bool> {
-    let b = value.as_bytes();
-    // try the `...n` prefix (greedy), then the optional integer
-    let rest_after_n = |start: usize| -> Option<bool> {
-        let r = &b[start..];
-        if r.is_empty() {
-            return Some(false);
-        }
-        let mut i = 0;
-        if matches!(r[0], b'+' | b'-') {
-            i = 1;
-        }
-        if i < r.len() && r[i..].iter().all(|c| c.is_ascii_digit()) {
-            Some(true)
-        } else {
-            None
-        }
-    };
-    if let Some(n) = b.iter().position(|&c| c == b'n') {
-        let prefix = &b[..n];
-        let mut i = 0;
-        if !prefix.is_empty() && matches!(prefix[0], b'+' | b'-') {
-            i = 1;
-        }
-        if prefix[i..].iter().all(|c| c.is_ascii_digit()) {
-            if let Some(g3) = rest_after_n(n + 1) {
-                return Some(g3);
-            }
-        }
-    }
-    rest_after_n(0)
 }
 
 thread_local! {
@@ -193,65 +160,13 @@ pub fn match_property(arena: &AstArena, property: &Syntax, context: &Context, op
                 }
             }
         }
-        "an+b" => 'anb: {
-            let tk = token;
-            let tt = typ(tk);
-            if tt == EnumToken::IdenTokenType && tk.is_some_and(|tk| matches!(&*str_of(tk), "even" | "odd")) {
-                success = true;
-                break 'anb;
+        "an+b" => {
+            let tokens = context.borrow().get_remaining_tokens();
+            if let Some(nth) = parse_nth(arena, &tokens) {
+                context.update(Some(tokens[nth.length - 1]));
+                return ValidationMatch::new(true, true, None, Some(context.clone()), Some(property.clone()), Vec::new());
             }
-            if tt == EnumToken::NumberTokenType && is_integer(arena.numeric_value.get(tk.unwrap())) {
-                success = true;
-                break 'anb;
-            }
-            if tt == EnumToken::LiteralTokenType || tt == EnumToken::IdenTokenType {
-                let m = match_an_plus_b(&str_of(tk.unwrap()));
-                success = m.is_some();
-                if m == Some(false) {
-                    let sign = context.borrow().peek(arena, 1);
-                    let st = typ(sign);
-                    if st == EnumToken::NumberTokenType {
-                        if !is_integer(arena.numeric_value.get(sign.unwrap())) {
-                            success = false;
-                            break 'anb;
-                        }
-                        context.update(sign);
-                        return ValidationMatch::new(true, true, None, Some(context.clone()), Some(property.clone()), Vec::new());
-                    }
-                    if st == EnumToken::Add || st == EnumToken::NextSiblingCombinatorTokenType || st == EnumToken::Sub {
-                        let next = context.borrow().peek(arena, 2);
-                        success = typ(next) == EnumToken::NumberTokenType && is_integer(arena.numeric_value.get(next.unwrap()));
-                        if success {
-                            context.update(next);
-                            return ValidationMatch::new(true, true, None, Some(context.clone()), Some(property.clone()), Vec::new());
-                        }
-                    }
-                }
-                break 'anb;
-            }
-            if tt == EnumToken::DimensionTokenType && arena.string_equals(arena.unit.get(tk.unwrap()), "n") {
-                success = is_integer(arena.numeric_value.get(tk.unwrap()));
-                let Some(next) = context.borrow().peek(arena, 1) else {
-                    break 'anb;
-                };
-                if arena.data_types.get(next) == EnumToken::NumberTokenType {
-                    if is_integer(arena.numeric_value.get(next)) {
-                        context.next_token(arena);
-                    } else {
-                        success = false;
-                    }
-                    break 'anb;
-                }
-                if arena.data_types.get(next) == EnumToken::NextSiblingCombinatorTokenType {
-                    arena.data_types.set(next, EnumToken::Add);
-                }
-                let next = context.borrow().peek(arena, 2);
-                if typ(next) == EnumToken::NumberTokenType && is_integer(arena.numeric_value.get(next.unwrap())) {
-                    success = true;
-                    context.next_token(arena);
-                    context.next_token(arena);
-                }
-            }
+            success = false;
         }
         "quote" | "display-box" | "display-inside" | "display-internal" | "display-outside" | "display-legacy" | "content-position" => {
             let values = PROPERTY_KEYWORD_VALUES.with(|p| {

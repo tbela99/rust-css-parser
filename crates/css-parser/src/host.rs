@@ -114,6 +114,11 @@ pub trait Host {
     /// call a callback. the arena is the arena being processed (the callbacks receive it as their first argument)
     fn call(&self, callback: u32, arena: Option<&Rc<AstArena>>, args: Vec<HostValue>) -> Result<HostValue, HostError>;
 
+    /// call a callback with a node: the visitors are called for every node, a host may avoid the list of arguments
+    fn call_node(&self, callback: u32, arena: &Rc<AstArena>, node: u32) -> Result<HostValue, HostError> {
+        self.call(callback, Some(arena), vec![HostValue::Number(node as f64)])
+    }
+
     /// the arena of a handle (views of other arenas returned by the callbacks)
     fn arena(&self, handle: u32) -> Option<Rc<AstArena>>;
 }

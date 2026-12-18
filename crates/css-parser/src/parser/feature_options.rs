@@ -32,7 +32,7 @@ pub const DEPRECATED_OPTION_NAMES: [&str; 15] = [
 /// (`nestingRules: false` sets `Features::EXPAND_NESTING_RULES`), see [`resolve_features`]
 const DEPRECATED_OPTIONS: [(&str, DeprecatedOption, u32, &str, bool); 15] = [
     ("expandNestingRules", |o| o.expand_nesting_rules.take(), Features::EXPAND_NESTING_RULES, "EXPAND_NESTING_RULES", false),
-    ("expandIfSyntax", |o| o.expand_if_syntax.take(), Features::IF_SYNTAX, "IF_SYNTAX", false),
+    ("expandIfSyntax", |o| o.expand_if_syntax.take(), Features::EXPAND_IF_SYNTAX, "EXPAND_IF_SYNTAX", false),
     ("evaluateMixins", |o| o.evaluate_mixins.take(), Features::MIXINS, "MIXINS", false),
     ("removePrefix", |o| o.remove_prefix.take(), Features::REMOVE_PREFIXES, "REMOVE_PREFIXES", false),
     ("computeCalcExpression", |o| o.compute_calc_expression.take(), Features::COMPUTE_CALC_EXPRESSION, "COMPUTE_CALC_EXPRESSION", false),
@@ -42,7 +42,7 @@ const DEPRECATED_OPTIONS: [(&str, DeprecatedOption, u32, &str, bool); 15] = [
     ("optimizeSelectors", |o| o.optimize_selectors.take(), Features::OPTIMIZE_SELECTORS, "OPTIMIZE_SELECTORS", false),
     ("nestingRules", |o| o.nesting_rules.take(), Features::EXPAND_NESTING_RULES, "EXPAND_NESTING_RULES", true),
     ("minifyAST", |o| o.minify_ast.take(), Features::MINIFY_AST, "MINIFY_AST", false),
-    ("removeEmpty", |o| o.remove_empty.take(), Features::REMOVE_EMPTY, "REMOVE_EMPTY", false),
+    ("removeEmpty", |o| o.remove_empty.take(), Features::REMOVE_EMPTY_RULES, "REMOVE_EMPTY_RULES", false),
     ("removeCharset", |o| o.remove_charset.take(), Features::REMOVE_CHARSET, "REMOVE_CHARSET", false),
     // only the boolean values are deprecated: a string or an array lists the properties whose duplicates are kept
     (

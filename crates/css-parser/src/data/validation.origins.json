@@ -1,6 +1,6 @@
 {
  "declarations": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.2/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.3/css.json": [
    "-webkit-align-content",
    "-webkit-align-items",
    "-webkit-align-self",
@@ -312,6 +312,7 @@
    "d",
    "direction",
    "display",
+   "display-visibility",
    "dominant-baseline",
    "dynamic-range-limit",
    "empty-cells",
@@ -992,7 +993,7 @@
   ]
  },
  "types": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.2/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.3/css.json": [
    "<a-n-plus-b>",
    "<absolute-size>",
    "<alt-text>",
@@ -1101,6 +1102,7 @@
    "<custom-arg>",
    "<custom-color-space>",
    "<custom-selector>",
+   "<dasharray>",
    "<dashndashdigit-ident>",
    "<default-value>",
    "<deprecated-color>",
@@ -1176,7 +1178,6 @@
    "<integrity-modifier>",
    "<isolation-mode>",
    "<keyframe-block>",
-   "<keyframe-selector>",
    "<keyframes-name>",
    "<layer-name>",
    "<layout-box>",
@@ -1625,6 +1626,7 @@
    "<if-branch>",
    "<if-condition>",
    "<if-test>",
+   "<keyframe-selector>",
    "<keyframe-selectors>",
    "<level>",
    "<marker-ref>",
@@ -1691,7 +1693,7 @@
   ]
  },
  "selectors": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.2/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.3/css.json": [
    "&",
    "+",
    "::-webkit-input-placeholder",
@@ -1890,7 +1892,7 @@
   ]
  },
  "atRules": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.2/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.3/css.json": [
    "@bottom-center",
    "@color-profile",
    "@container",
@@ -1957,7 +1959,7 @@
   ]
  },
  "descriptors": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.2/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.3/css.json": [
    "@color-profile/components",
    "@color-profile/rendering-intent",
    "@color-profile/src",
@@ -2070,6 +2072,7 @@
    "-ms-high-contrast",
    "-ms-view-state",
    "-o-device-pixel-ratio",
+   "-o-min-device-pixel-ratio",
    "-webkit-device-pixel-ratio",
    "-webkit-max-device-pixel-ratio",
    "-webkit-min-device-pixel-ratio",

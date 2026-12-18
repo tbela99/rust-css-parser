@@ -137,7 +137,18 @@ pub struct ArenaProperties {
     pub strings: StringTableData,
     pub errors: Vec<(u32, Vec<ErrorDescription>)>,
     pub sources: Option<Vec<u32>>,
+    /// the source files of the nodes (`sourceFiles`): their text is the text of the source in `strings`
+    pub source_files: Option<Vec<ExportedSourceFile>>,
     pub input_lengths: Option<Vec<Option<u32>>>,
+}
+
+/// a source file exported with an arena: its id, file name, line starts and input source map (json)
+#[derive(Clone, Debug, Default)]
+pub struct ExportedSourceFile {
+    pub id: u32,
+    pub file: Option<Rc<str>>,
+    pub lines: Vec<u32>,
+    pub map: Option<String>,
 }
 
 /// column buffers of an arena, in the order of [`ARENA_COLUMNS`]
@@ -1690,8 +1701,12 @@ impl Arena {
             .errors
             .borrow_mut()
             .drain()
-            .filter_map(|(id, list)| {
+            .filter_map(|(id, mut list)| {
                 let target = mapping.get(id as usize).copied().unwrap_or(0);
+                // the errors are copies of the errors of the caller: their nodes are renumbered too
+                for error in list.iter_mut() {
+                    error.node = error.node.and_then(|node| mapping.get(node as usize).copied()).filter(|&node| node != 0);
+                }
                 (target != 0).then_some((target, list))
             })
             .collect();
@@ -1831,6 +1846,7 @@ impl Arena {
             strings: self.strings().export(),
             errors: self.errors.borrow().iter().map(|(k, v)| (*k, v.clone())).collect(),
             sources: None,
+            source_files: None,
             input_lengths: None,
         }
     }
@@ -2024,6 +2040,9 @@ pub struct AstArena {
     pub(crate) memos: RefCell<crate::ast::cache::ArenaMemos>,
     /// source ids. `spans` store the index in this table (8 bits)
     pub sources: RefCell<Vec<u32>>,
+    /// the source files of the nodes, by source id (`sourceFiles`): the source maps are rendered from them when the
+    /// render options do not hold the sources (`render(arena, ast, {sourcemap: true})` after `parse()`)
+    pub source_files: crate::options::SourcesMap,
     /// length of the css parsed into a stylesheet, by stylesheet id
     pub input_lengths: RefCell<HashMap<u32, u32>>,
     /// the shared handle of the arena when it is created by [`AstArena::shared`]: the functions that receive a
@@ -2072,6 +2091,7 @@ impl AstArena {
             selector_prefixes: RefCell::new((0, HashMap::default())),
             memos: RefCell::new(crate::ast::cache::ArenaMemos::default()),
             sources: RefCell::new(Vec::new()),
+            source_files: Default::default(),
             input_lengths: RefCell::new(HashMap::default()),
             this: RefCell::new(std::rc::Weak::new()),
         };
@@ -2525,11 +2545,25 @@ impl AstArena {
         if flags & EnumAstNodeStatus::HasValues == 0 && self.first_token.get(id) != 0 {
             node.set("tokens", Plain::Array(self.tokens(id).into_iter().map(|t| self.token_to_object(t)).collect()));
         }
+        for (key, value) in self.plain_extras(id) {
+            node.set(key, value);
+        }
+        Plain::Object(node)
+    }
+
+    /// true when [`AstArena::plain_extras`] is not empty
+    pub fn has_plain_extras(&self, id: u32) -> bool {
+        self.errors.borrow().contains_key(&id) || self.raw.borrow().contains_key(&id) || self.optimized.borrow().contains_key(&id)
+    }
+
+    /// the properties of a plain node that few nodes have: the errors, the selectors kept by the minifier
+    pub fn plain_extras(&self, id: u32) -> Vec<(&'static str, Plain)> {
+        let mut extras = Vec::new();
         if let Some(errors) = self.errors.borrow().get(&id) {
-            node.set("errors", Plain::Array(errors.iter().map(|e| e.to_plain()).collect()));
+            extras.push(("errors", Plain::Array(errors.iter().map(|e| e.to_plain()).collect())));
         }
         if let Some(raw) = self.raw.borrow().get(&id) {
-            node.set("raw", raw_to_plain(raw));
+            extras.push(("raw", raw_to_plain(raw)));
         }
         if let Some(optimized) = self.optimized.borrow().get(&id) {
             let optimized = optimized.borrow();
@@ -2538,9 +2572,9 @@ impl AstArena {
             o.set("optimized", Plain::Array(optimized.optimized.iter().map(|s| Plain::from(s.as_str())).collect()));
             o.set("selector", raw_to_plain(&optimized.selector));
             o.set("reducible", optimized.reducible);
-            node.set("optimized", o);
+            extras.push(("optimized", Plain::Object(o)));
         }
-        Plain::Object(node)
+        extras
     }
 
     /// export a token as a plain object (deep copy)
@@ -2854,6 +2888,21 @@ impl AstArena {
         let mut properties = self.base.export_properties();
         properties.kind = "AstArena".into();
         properties.sources = Some(self.sources.borrow().clone());
+        let sources = self.sources.borrow();
+        properties.source_files = Some(
+            self.source_files
+                .borrow()
+                .iter()
+                .filter(|entry| sources.contains(&entry.0))
+                .map(|(id, source)| ExportedSourceFile {
+                    id: *id,
+                    file: source.file.clone(),
+                    lines: source.line_starts.borrow().line_starts.clone(),
+                    map: source.get_input_source_map().map(|map| map.to_json().to_json()),
+                })
+                .collect(),
+        );
+        drop(sources);
         let lengths = self.input_lengths.borrow();
         let max = lengths.keys().max().map_or(0, |&m| m as usize + 1);
         properties.input_lengths = Some((0..max).map(|i| lengths.get(&(i as u32)).copied()).collect());
@@ -2864,6 +2913,26 @@ impl AstArena {
     pub fn import_properties(&self, properties: &ArenaProperties, transferables: ArenaTransferables) {
         self.base.import_properties(properties, transferables);
         *self.sources.borrow_mut() = properties.sources.clone().unwrap_or_default();
+        // the source files keep their id: the ids allocated by this thread follow them
+        let mut files = crate::options::Sources::default();
+        for exported in properties.source_files.iter().flatten() {
+            let Some(index) = self.sources.borrow().iter().position(|&id| id == exported.id) else {
+                continue;
+            };
+            let (codes, utf8) = self.strings().source_text(index);
+            let content: Rc<str> = match codes {
+                Some(CodeUnits::Bytes(bytes)) => Rc::from(String::from_utf8_lossy(&bytes).as_ref()),
+                Some(CodeUnits::Utf16(units)) => Rc::from(String::from_utf16_lossy(&units).as_str()),
+                None => Rc::from(""),
+            };
+            let source = crate::parser::source::SourceFile::with_id(content, exported.lines.clone(), exported.file.clone(), exported.id);
+            source.line_starts.borrow_mut().utf8 = utf8;
+            if let Some(map) = &exported.map {
+                source.set_input_source_map(Some(map));
+            }
+            files.insert(source.id, source);
+        }
+        *self.source_files.borrow_mut() = files;
         self.raw.borrow_mut().clear();
         self.optimized.borrow_mut().clear();
         *self.input_lengths.borrow_mut() = properties
@@ -3048,117 +3117,22 @@ impl AstArena {
                 if typ == EnumToken::RuleNodeType {
                     let rule = child;
                     let rule_sel = self.resolve_string(self.name.get(rule));
-                    if !rule_sel.contains('&') {
-                        let mut sel_rule = crate::ast::minify::split_rule(&rule_sel);
-                        let ar_self = crate::ast::minify::split_rule(&sel)
-                            .into_iter()
-                            .filter(|r| r.iter().all(|t| !is_pseudo_element(t)))
-                            .map(|r| r.concat())
-                            .collect::<Vec<_>>()
-                            .join(",");
-                        if ar_self.is_empty() {
-                            self.detach(rule);
-                            child = next;
-                            continue;
-                        }
-                        for arr in sel_rule.iter_mut() {
-                            let first = arr.first().and_then(|s| s.chars().next()).map(String::from).unwrap_or_default();
-                            if crate::syntax::constants::COMBINATORS.contains(&first.as_str()) {
-                                arr.insert(0, ar_self.clone());
-                            } else {
-                                arr.insert(0, " ".into());
-                                arr.insert(0, ar_self.clone());
-                            }
-                        }
-                        let selector = sel_rule.iter().map(|r| r.concat()).collect::<Vec<_>>().join(",");
-                        self.name.set(rule, self.intern_string(&selector));
-                    } else {
-                        let mut child_selector_compound: Vec<String> = Vec::new();
-                        let mut with_compound: Vec<String> = Vec::new();
-                        let mut without_compound: Vec<String> = Vec::new();
-                        let rules: Vec<Vec<String>> = crate::ast::minify::split_rule(&sel)
-                            .into_iter()
-                            .filter(|r| r.iter().all(|t| !is_pseudo_element(t)))
-                            .collect();
-                        let parent_selector = !sel.contains('&');
-                        if rules.is_empty() {
-                            self.detach(rule);
-                            child = next;
-                            continue;
-                        }
-                        let raw = self.raw.borrow().get(&rule).cloned().unwrap_or_else(|| Rc::new(RawSelector::from(crate::ast::minify::split_rule(&rule_sel))));
-                        for sel in raw.iter() {
-                            let s: String = sel.concat();
-                            if s.contains('&') || parent_selector {
-                                if s.get(1..).is_none_or(|rest| !rest.contains('&')) {
-                                    if s.starts_with('&') {
-                                        if s.as_bytes().get(1) == Some(&b' ') {
-                                            child_selector_compound.push(s[2..].to_string());
-                                        } else if s == "&" || parent_selector {
-                                            with_compound.push(s);
-                                        }
-                                    } else {
-                                        without_compound.push(s);
-                                    }
-                                } else {
-                                    with_compound.push(s);
-                                }
-                            }
-                        }
-                        let mut selectors: Vec<String> = Vec::new();
-                        let selector: String = if rules.len() > 1 {
-                            format!(":is({})", rules.iter().map(|a| a.concat()).collect::<Vec<_>>().join(","))
-                        } else {
-                            rules[0].concat()
-                        };
-                        if !child_selector_compound.is_empty() {
-                            if child_selector_compound.len() == 1 {
-                                selectors.push(self.replace_compound(&format!("& {}", js_trim(&child_selector_compound[0])), &selector));
-                            } else {
-                                let joined = child_selector_compound.iter().map(|c| js_trim(c)).collect::<Vec<_>>().join(",");
-                                selectors.push(self.replace_compound(&format!("& :is({})", joined), &selector));
-                            }
-                        }
-                        if !with_compound.is_empty() && with_compound.iter().all(|t| t.starts_with('&') && !t[1..].contains('&')) {
-                            without_compound.extend(with_compound.iter().map(|t| t[1..].to_string()));
-                            with_compound.clear();
-                        }
-                        if !without_compound.is_empty() {
-                            if without_compound.len() == 1 {
-                                let w = &without_compound[0];
-                                let all_alpha = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic());
-                                let use_is = rules.len() == 1
-                                    && selector.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'.' || b == b':')
-                                    && selector.contains(' ')
-                                    && all_alpha(w);
-                                let compound = if use_is { ":is(&)" } else { "&" };
-                                let input = if rules.len() == 1 {
-                                    if use_is {
-                                        format!("{}:is(&)", w)
-                                    } else if selector.bytes().next().is_some_and(|b| b == b'.' || b == b':') && all_alpha(w) {
-                                        format!("{}{}", w, compound)
-                                    } else {
-                                        format!("{}{}", compound, w)
-                                    }
-                                } else if !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphabetic() || b == b':') {
-                                    format!("{}{}", js_trim(w), compound)
-                                } else if !w.is_empty() && !w.chars().any(is_js_whitespace) {
-                                    format!("&{}", js_trim(w))
-                                } else {
-                                    format!("&:is({})", js_trim(w))
-                                };
-                                selectors.push(self.replace_compound(&input, &selector));
-                            } else {
-                                let joined = without_compound.iter().map(|c| js_trim(c)).collect::<Vec<_>>().join(",");
-                                selectors.push(self.replace_compound(&format!("&:is({})", joined), &selector));
-                            }
-                        }
-                        if with_compound.len() == 1 {
-                            selectors.push(self.replace_compound(&with_compound[0], &selector));
-                        }
-                        let joined = selectors.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(",");
-                        self.name.set(rule, self.intern_string(&joined));
+                    // pseudo elements cannot be used with '&'
+                    // https://www.w3.org/TR/css-nesting-1/#example-7145ff1e
+                    let rules: Vec<Vec<String>> = crate::ast::minify::split_rule(&sel)
+                        .into_iter()
+                        .filter(|r| r.iter().all(|t| !is_pseudo_element(t)))
+                        .collect();
+                    if rules.is_empty() {
+                        self.detach(rule);
+                        child = next;
+                        continue;
                     }
+                    let selector = crate::ast::minify::expand_selector(&rules, crate::ast::minify::split_rule(&rule_sel));
+                    self.name.set(rule, self.intern_string(&selector));
+                    // the selector was replaced
+                    self.raw.borrow_mut().remove(&rule);
+                    self.optimized.borrow_mut().remove(&rule);
                     place(rule);
                     self.expand_rule(rule, parent, before);
                 } else if typ == EnumToken::AtRuleNodeType

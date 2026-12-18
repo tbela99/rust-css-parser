@@ -19,23 +19,46 @@ fn windows_prefix(path: &str) -> usize {
     }
 }
 
+/// `/^((?:https?:)?\/\/[^/?#]*)(.*)$/`: the origin (scheme and authority) and the path of a url
+fn url_origin(url: &str) -> Option<(&str, &str)> {
+    if !match_url(url) {
+        return None;
+    }
+    let start = url.find("//").unwrap() + 2;
+    let end = url[start..].find(['/', '?', '#']).map_or(url.len(), |i| start + i);
+    Some((&url[..end], &url[end..]))
+}
+
 /// the directory name of a path
 pub fn dirname(path: &str) -> String {
     if path.is_empty() {
         return String::new();
     }
-    if path.starts_with("data:") {
-        return path.to_string();
+    // not reachable: the data urls are not files, the callers do not pass them
+    // if path.starts_with("data:") {
+    //     return path.to_string();
+    // }
+    // the origin of a url is not split: dirname("https://cdn.example.com") is "https://cdn.example.com"
+    if let Some((origin, rest)) = url_origin(path) {
+        if !rest.contains('/') {
+            return origin.to_string();
+        }
     }
     let mut parts: Vec<&str> = path.split('/').collect();
     parts.pop();
-    parts.join("/")
+    let result = parts.join("/");
+    // the directory of a file at the root is the root: dirname("/a.css") is "/"
+    if result.is_empty() && path.starts_with('/') {
+        return "/".to_string();
+    }
+    result
 }
 
 fn split_path(result: &str) -> Vec<String> {
-    if result.is_empty() {
-        return Vec::new();
-    }
+    // not reachable: diff() is called with paths that are not empty
+    // if result.is_empty() {
+    //     return Vec::new();
+    // }
     let mut parts: Vec<String> = if result == "/" { Vec::new() } else { vec![String::new()] };
     for c in result.chars() {
         if c == '/' {
@@ -87,7 +110,8 @@ pub fn normalize(path: &str) -> String {
         if k as usize >= parts.len() {
             break;
         }
-        if k > 0 && parts[k as usize] == ".." {
+        // a leading '..' is kept: '../../a' is not 'a'
+        if k > 0 && parts[k as usize] == ".." && parts[k as usize - 1] != ".." {
             parts.drain((k - 1) as usize..(k + 1) as usize);
             k -= 2;
         }
@@ -132,21 +156,43 @@ fn resolve_uncached(url: &str, current_directory: &str, cwd: &str) -> ResolvedPa
     if match_url(url) {
         return ResolvedPath { absolute: url.to_string(), relative: url.to_string() };
     }
+    // a url directory: the url is resolved against it, the scheme and the authority are kept
+    if match_url(current_directory) {
+        return resolve_url(url, current_directory);
+    }
+    if match_url(cwd) {
+        return resolve_url(url, cwd);
+    }
     let url = normalize(url);
     let cwd = if cwd.is_empty() { String::new() } else { normalize(cwd) };
     let current_directory = if current_directory.is_empty() { String::new() } else { normalize(current_directory) };
-    let mut dir = if cwd.is_empty() { current_directory } else { cwd };
-    let w = windows_prefix(&dir);
-    if w > 0 {
-        dir = dir[w..].to_string();
-    }
-    let absolute = if dir.is_empty() || url.starts_with('/') || url.starts_with(&dir) || windows_prefix(&url) > 0 {
+    let dir = if cwd.is_empty() { current_directory } else { cwd };
+    // not reachable: the drive letter of the directory and of the url is removed by normalize()
+    // let w = windows_prefix(&dir);
+    // if w > 0 {
+    //     dir = dir[w..].to_string();
+    // }
+    let absolute = if dir.is_empty() || url.starts_with('/') || url.starts_with(&dir) /* || windows_prefix(&url) > 0 */ {
         resolve_path(&[&url])
     } else {
         resolve_path(&[&dir, &url])
     };
     let relative = if dir.is_empty() { absolute.clone() } else { diff(&absolute, &dir) };
     ResolvedPath { absolute, relative }
+}
+
+/// resolve a path against a url directory
+fn resolve_url(url: &str, directory: &str) -> ResolvedPath {
+    let (origin, directory_path) = url_origin(directory).unwrap();
+    // the query and the fragment of the url are kept
+    let index = url.find(['?', '#']);
+    let suffix = index.map_or("", |i| &url[i..]);
+    let path = index.map_or(url, |i| &url[..i]).replace('\\', "/");
+    let directory_path = directory_path.find(['?', '#']).map_or(directory_path, |i| &directory_path[..i]);
+    let base = resolve_path(&["/", directory_path]);
+    let absolute = if path.starts_with('/') { resolve_path(&[&path]) } else { resolve_path(&[&base, &path]) };
+    let relative = if base == "/" { absolute[1..].to_string() } else { diff(&absolute, &base) };
+    ResolvedPath { absolute: format!("{}{}{}", origin, absolute, suffix), relative: format!("{}{}", relative, suffix) }
 }
 
 fn resolve_path(parts: &[&str]) -> String {
@@ -193,12 +239,34 @@ mod tests {
             ("./a/../b.css", "", None, "b.css", "b.css", "./a/.."),
             ("C:\\x\\y.css", "/z", None, "/x/y.css", "../x/y.css", ""),
             ("a.css", "x/y", Some("/cwd"), "/cwd/a.css", "a.css", ""),
-            ("../../q.css?x#y", "a/b/c", None, "a/b/c/q.css", "q.css", "../.."),
+            // the leading '..' segments are kept: they were dropped
+            ("../../q.css?x#y", "a/b/c", None, "a/q.css", "../../q.css", "../.."),
         ];
         for (url, dir, cwd, absolute, relative, dn) in cases {
             let r = resolve(url, dir, cwd);
             assert_eq!((r.absolute.as_str(), r.relative.as_str()), (absolute, relative), "{}", url);
             assert_eq!(dirname(url), dn, "{}", url);
         }
+    }
+
+    /// a url directory keeps its scheme and its authority
+    #[test]
+    fn resolve_url_directory() {
+        let cases: [(&str, &str, Option<&str>, &str, &str); 7] = [
+            ("fonts/a.woff2", "https://cdn.example.com/css/", None, "https://cdn.example.com/css/fonts/a.woff2", "fonts/a.woff2"),
+            ("fonts/a.woff2", "https://cdn.example.com/css", None, "https://cdn.example.com/css/fonts/a.woff2", "fonts/a.woff2"),
+            ("../../../a.woff2", "https://cdn.example.com/css/", None, "https://cdn.example.com/a.woff2", "../a.woff2"),
+            ("/a.woff2", "https://cdn.example.com/css/", None, "https://cdn.example.com/a.woff2", "../a.woff2"),
+            ("a.woff2?v=1#x", "//cdn.example.com/css/", None, "//cdn.example.com/css/a.woff2?v=1#x", "a.woff2?v=1#x"),
+            ("a.woff2", "https://cdn.example.com", None, "https://cdn.example.com/a.woff2", "a.woff2"),
+            ("b.css", "x/y", Some("https://cdn.example.com/c"), "https://cdn.example.com/c/b.css", "b.css"),
+        ];
+        for (url, dir, cwd, absolute, relative) in cases {
+            let r = resolve(url, dir, cwd);
+            assert_eq!((r.absolute.as_str(), r.relative.as_str()), (absolute, relative), "{} {}", url, dir);
+        }
+        assert_eq!(dirname("https://cdn.example.com"), "https://cdn.example.com");
+        assert_eq!(dirname("https://cdn.example.com/a.css"), "https://cdn.example.com");
+        assert_eq!(dirname("https://cdn.example.com/css/a.css"), "https://cdn.example.com/css");
     }
 }

@@ -89,7 +89,7 @@ const result = await transform(css, {
 });
 
 console.debug(result.code);
-````
+```
 
 result:
 
@@ -106,7 +106,7 @@ p {
 .foo+* {
  color: red
 }
-````
+```
 
 ### Contents block
 

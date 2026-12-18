@@ -12,6 +12,7 @@
 import { classes, columnTypes, rt } from "../core.js";
 import { ARENA, ARENAID, AstArenaNode } from "./arena-node.js";
 import { EnumToken } from "./types.js";
+import { NodeWalker, ValueWalker, walkerColumns } from "./walk.js";
 
 export const TokenField = Object.freeze({
     L: 0,
@@ -148,7 +149,18 @@ export function structuredFields(typ) {
 /**
  * state of an arena wrapper: rust handle, cached column views, javascript columns (transfer)
  */
-const states = new WeakMap();
+const STATE = Symbol("state");
+const states = {
+    // a property of the wrapper: the columns are read for every node, a WeakMap is slower
+    get: (arena) => arena?.[STATE],
+    has: (arena) => arena?.[STATE] !== undefined,
+    set(arena, st) {
+        Object.defineProperty(arena, STATE, { value: st, writable: true, configurable: true, enumerable: false });
+    },
+    delete(arena) {
+        arena[STATE] = undefined;
+    },
+};
 // the wrappers by handle are `runtime.arenas`: an arena returned twice by rust is the same object. the rust arena is
 // released when its wrapper is garbage collected
 const registry = new FinalizationRegistry(({ runtime, handle }) => {
@@ -162,9 +174,18 @@ const registry = new FinalizationRegistry(({ runtime, handle }) => {
 let creating = null;
 
 function register(arena, handle, runtime) {
-    states.set(arena, { handle, runtime, views: new Array(arenaColumns.length).fill(null), gen: null, genValue: -1, exported: null });
+    states.set(arena, { handle, runtime, views: new Array(arenaColumns.length).fill(null), gen: null, genValue: -1, exported: null, walkable: false });
     runtime.arenas.set(handle, new WeakRef(arena));
     registry.register(arena, { runtime, handle }, arena);
+}
+
+/**
+ * the views of the columns are created again when they are read. `walkable` is true when the views read by the walkers
+ * exist
+ */
+function resetViews(st) {
+    st.views.fill(null);
+    st.walkable = false;
 }
 
 /**
@@ -187,7 +208,7 @@ function dispose(arena) {
     disposed.add(arena);
     registry.unregister(arena);
     st.runtime.arenas.delete(st.handle);
-    st.views.fill(null);
+    resetViews(st);
     st.gen = null;
     st.runtime.call("freeArena", st.handle);
 }
@@ -243,26 +264,15 @@ function column(arena, index) {
         return st.exported[index];
     }
 
-    const backend = st.runtime.backend;
-    let gen = st.gen;
+    const gen = st.gen;
 
-    if (gen === null || backend.stale(gen)) {
-        gen = st.gen = backend.generation(st.handle);
-        st.genValue = -1;
+    // the length of the counter is 0 when the memory moved (the memory of the WASM module has grown): the views too
+    if (gen === null || gen.length === 0 || gen[0] !== st.genValue) {
+        resetViews(st);
+        st.genValue = currentGeneration(st);
     }
 
-    if (gen[0] !== st.genValue) {
-        st.views.fill(null);
-        st.genValue = gen[0];
-    }
-
-    let view = st.views[index];
-
-    if (view === null || backend.stale(view)) {
-        view = st.views[index] = backend.column(st.handle, index);
-    }
-
-    return view;
+    return (st.views[index] ??= st.runtime.backend.column(st.handle, index));
 }
 
 function isTransferred(st) {
@@ -270,10 +280,9 @@ function isTransferred(st) {
 }
 
 function currentGeneration(st) {
-    const backend = st.runtime.backend;
-
-    if (st.gen === null || backend.stale(st.gen)) {
-        st.gen = backend.generation(st.handle);
+    if (st.gen === null || st.gen.length === 0) {
+        st.gen = st.runtime.backend.generation(st.handle);
+        st.genValue = -1;
     }
 
     return st.gen[0];
@@ -313,7 +322,7 @@ function afterCall(arenas) {
 
         if (currentGeneration(st) !== st.syncGen) {
             st.exported = null;
-            st.views.fill(null);
+            resetViews(st);
             st.genValue = -1;
             continue;
         }
@@ -323,7 +332,7 @@ function afterCall(arenas) {
 
             if (view.length !== st.exported[i].length) {
                 st.exported = null;
-                st.views.fill(null);
+                resetViews(st);
                 st.genValue = -1;
                 break;
             }
@@ -335,6 +344,13 @@ function afterCall(arenas) {
 
 Object.assign(classes, {
     AstArenaNode,
+    /**
+     * the state of an arena, when its nodes can be read by the direct calls
+     */
+    directState: (arena) => {
+        const st = state(arena);
+        return st.exported === null || st.runtime.depth > 0 ? st : null;
+    },
     runtimeOf: (value) => states.get(value instanceof AstArenaNode ? value[ARENA] : value)?.runtime,
     wrapArena,
     handleOf,
@@ -346,59 +362,72 @@ Object.assign(classes, {
 
 // ---- walkers -------------------------------------------------------------------------------------------------------
 
-class Walker {
-    #handle;
-    #runtime;
+/**
+ * the function that returns the current columns of an arena to a walker: the views are created again when the arena
+ * grows or when the memory moves
+ */
+function walkerViews(arena) {
+    const st = state(arena);
 
-    constructor(handle, runtime) {
-        this.#handle = handle;
-        this.#runtime = runtime;
-    }
-
-    next() {
-        if (this.#handle === 0) {
-            return { done: true, value: undefined };
+    return (st.walkerViews ??= () => {
+        if (st.exported !== null) {
+            return st.exported;
         }
 
-        const value = this.#runtime.call("walkerNext", this.#handle);
+        // the length of the counter is 0 when the memory of the WASM module has grown
+        if (!st.walkable || st.gen === null || st.gen.length === 0 || st.gen[0] !== st.genValue) {
+            for (const index of walkerColumns) {
+                column(arena, index);
+            }
 
-        if (value === null) {
-            this.#handle = 0;
-            return { done: true, value: undefined };
+            st.walkable = true;
         }
 
-        return { done: false, value };
-    }
-
-    return(value) {
-        if (this.#handle !== 0) {
-            this.#runtime.call("walkerFree", this.#handle);
-            this.#handle = 0;
-        }
-
-        return { done: true, value };
-    }
-
-    /**
-     * an error thrown into the walker ends the walk
-     */
-    throw(error) {
-        this.return();
-
-        throw error;
-    }
-
-    [Symbol.iterator]() {
-        return this;
-    }
+        return st.views;
+    });
 }
 
 // ---- arenas --------------------------------------------------------------------------------------------------------
 
 const epochs = new Map();
 
+/**
+ * replace the node ids of the error descriptions after the nodes are renumbered, see compact()
+ * @param mapping old id to new id
+ * @param errors
+ */
+function remapErrors(mapping, errors) {
+    for (const error of errors ?? []) {
+        if (typeof error.node === "number") {
+            error.node = mapping[error.node] || null;
+        }
+    }
+
+    return mapping;
+}
+
 function call(arena, method, ...args) {
     return state(arena).runtime.call("a." + method, arena, ...args);
+}
+
+/**
+ * define a method implemented by rust. it is a direct call when the arguments are at most two numbers (node ids, string
+ * ids), unless the columns of the arena are synchronized around the call (an exported arena)
+ */
+function rustMethod(target, method) {
+    target[method] = function (a, b, ...args) {
+        const length = arguments.length;
+
+        if (length > 0 && length < 3 && typeof a === "number" && (length === 1 || typeof b === "number")) {
+            const st = state(this);
+
+            if (st.exported === null || st.runtime.depth > 0) {
+                return st.runtime.direct(method, st.handle, a, length === 1 ? NaN : b);
+            }
+        }
+
+        return length === 0 ? call(this, method) : length === 1 ? call(this, method, a) : call(this, method, a, b, ...args);
+    };
 }
 
 export class Arena {
@@ -650,19 +679,19 @@ export class Arena {
     // -- walkers
 
     walk(node, filter, reverse) {
-        return new Walker(call(this, "walk", node, filter, reverse), state(this).runtime);
+        return new NodeWalker(this, walkerViews(this), node, filter, reverse);
     }
 
     walkValues(tokens, filter, reverse) {
-        return new Walker(call(this, "walkValues", tokens, filter, reverse), state(this).runtime);
+        return new ValueWalker(this, walkerViews(this), tokens, filter, reverse);
     }
 
     compact(errors) {
-        return Uint32Array.from(call(this, "compact", errors));
+        return remapErrors(Uint32Array.from(call(this, "compact")), errors);
     }
 
     trim(errors) {
-        return Uint32Array.from(call(this, "trim", errors));
+        return remapErrors(Uint32Array.from(call(this, "trim")), errors);
     }
 }
 
@@ -759,11 +788,10 @@ for (const method of [
     "isMarked",
     "release",
     "getErrors",
+    "setErrors",
     "childCount",
 ]) {
-    Arena.prototype[method] = function (...args) {
-        return call(this, method, ...args);
-    };
+    rustMethod(Arena.prototype, method);
 }
 
 if (typeof Symbol.dispose === "symbol") {
@@ -772,8 +800,39 @@ if (typeof Symbol.dispose === "symbol") {
 }
 
 export class AstArena extends Arena {
+    /**
+     * the parser of appendText() and appendFile(): registered by parse(), parseSync(), transform() and
+     * transformSync() with the options of the stylesheet
+     * @internal
+     */
+    appender = null;
+
     get inputLengths() {
         return call(this, "inputLengths");
+    }
+
+    /**
+     * parse css with the options of the stylesheet of the arena, and append its nodes to the stylesheet: it acts as
+     * calling parse() with the css. the options cannot be changed
+     * @param input the css: a string, an ArrayBuffer or a view of an ArrayBuffer (utf-8), or a stream
+     * @returns the stylesheet (`ast`) with the errors and the stats of the css
+     */
+    appendText(input) {
+        return this.appender == null
+            ? Promise.reject(new Error("appendText(): the arena was not created by the parser"))
+            : this.appender.text(input);
+    }
+
+    /**
+     * load a file with the loader of the stylesheet, parse it with the options of the stylesheet and append its nodes
+     * to the stylesheet: it acts as calling parse() with the file
+     * @param file the path or the url of the file
+     * @returns the stylesheet (`ast`) with the errors and the stats of the file
+     */
+    appendFile(file) {
+        return this.appender == null
+            ? Promise.reject(new Error("appendFile(): the arena was not created by the parser"))
+            : this.appender.file(file);
     }
 
     toObject(id) {
@@ -839,9 +898,7 @@ for (const method of [
     "expand",
     "replaceCompound",
 ]) {
-    AstArena.prototype[method] = function (...args) {
-        return call(this, method, ...args);
-    };
+    rustMethod(AstArena.prototype, method);
 }
 
 export { ARENA, ARENAID };

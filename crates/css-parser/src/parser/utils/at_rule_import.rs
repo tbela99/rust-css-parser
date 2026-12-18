@@ -1,5 +1,6 @@
 //! Port of `src/parser/utils/at-rule-import.ts`.
 
+use super::at_rule_condition::{minify_condition_function, minify_condition_list};
 use super::at_rule_media::parse_mediaquery_list;
 use super::at_rule_support::parse_at_rule_support_syntax;
 use crate::ast::arena::AstArena;
@@ -155,10 +156,16 @@ pub fn match_at_rule_import_syntax(arena: &AstArena, at_rule: u32, stream: &mut 
                 errors.extend(result.1);
                 return (false, errors);
             }
+            if options.minify == Some(true) || options.fast_mode == Some(true) {
+                minify_condition_function(arena, supports);
+            }
         }
     }
     let mut splice: Vec<u32> = if index < stream.len() { stream.drain(index..).collect() } else { Vec::new() };
     let sliced = parse_mediaquery_list(arena, &mut splice, options);
+    if sliced.0 {
+        minify_condition_list(arena, "media", &mut splice, options);
+    }
     tokens.extend(splice);
     errors.extend(sliced.1);
     if !sliced.0 {

@@ -1,5 +1,4 @@
-# Build the extensions of the workspace (css-parser-napi: the N-API addon, css-parser-napi-musl: the N-API addon for
-# musl libc, css-parser-wasm: the WebAssembly module),
+# Build the extensions of the workspace (css-parser-napi: the N-API addon, css-parser-wasm: the WebAssembly module),
 # then run the rust tests and the specs (N-API and WASM in node, WASM in the browsers). The prebuilt N-API addons of
 # each platform are built, and the N-API packages are installed like a client installs them (the install script
 # downloads the addon). publish.yml runs this workflow, then publishes the addons and the packages of this run
@@ -61,6 +60,11 @@ jobs:
         run: npm run build
       - name: Rust tests
         run: rustup run stable cargo test --release --workspace
+      # the crate is packaged like crates.io receives it, then built from the package: a file the library embeds
+      # (include_str!) but the `include` list of crates/css-parser/Cargo.toml leaves out fails here, not in publish.yml
+      - name: Package the crate
+        if: matrix.node-version == '26.x'
+        run: rustup run stable cargo package -p rust-css-parser --allow-dirty
       - name: Install playwright dependencies
         run: npx playwright install --with-deps
       - name: Specs (css-parser-napi in node)
@@ -206,7 +210,7 @@ jobs:
           path: target/addons/css_parser.${{ matrix.key }}.node
           if-no-files-found: error
 
-  # the N-API packages as they are published: the javascript modules, the rust sources, the install script and the
+  # the N-API package as it is published: the javascript modules, the rust sources, the install script and the
   # checksums of the addons (dist/addons.json), without the addons. the addons and their checksums (SHA256SUMS) are uploaded for the
   # GitHub release
   napi-packages:
@@ -228,13 +232,13 @@ jobs:
           pattern: addon-*
           merge-multiple: true
           path: target/addons
-      - name: Build the packages
+      - name: Build the package
         run: |
-          sh build-bindings.sh napi-package napi-musl-package
+          sh build-bindings.sh napi-package
           node scripts/napi-addons.js sums target/addons
           node scripts/napi-addons.js manifest target/addons/SHA256SUMS
-      # the root of the artifact is extensions/
-      - name: Upload the packages
+      # the root of the artifact is extensions/css-parser-napi/, the common directory of the paths: the jobs download it there
+      - name: Upload the package
         uses: actions/upload-artifact@v7
         with:
           name: packages-napi
@@ -244,10 +248,6 @@ jobs:
             extensions/css-parser-napi/rust/
             extensions/css-parser-napi/install.js
             extensions/css-parser-napi/LICENSE.md
-            extensions/css-parser-napi-musl/dist/
-            extensions/css-parser-napi-musl/rust/
-            extensions/css-parser-napi-musl/install.js
-            extensions/css-parser-napi-musl/LICENSE.md
       - name: Upload the addons
         uses: actions/upload-artifact@v7
         with:
@@ -279,7 +279,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: packages-napi
-          path: extensions
+          path: extensions/css-parser-napi
       - uses: actions/download-artifact@v8
         with:
           name: napi-addons
@@ -344,7 +344,7 @@ jobs:
           console.log("built from the sources:", code);
           '
 
-  # the musl package as a client installs it, in Alpine Linux (run by docker: the javascript actions do not run in an
+  # the N-API package as a client installs it on musl libc, in Alpine Linux (run by docker: the javascript actions do not run in an
   # Alpine container on arm64)
   napi-musl-install:
 
@@ -365,7 +365,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: packages-napi
-          path: extensions
+          path: extensions/css-parser-napi
       - uses: actions/download-artifact@v8
         with:
           name: napi-addons
@@ -375,7 +375,7 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work -e CSS_PARSER_NAPI_MIRROR=/work/addons node:${{ matrix.node-version }}-alpine sh -c '
             set -eu
             mkdir -p /tmp/pack /tmp/client
-            (cd extensions/css-parser-napi-musl && npm pack --ignore-scripts --pack-destination /tmp/pack)
+            (cd extensions/css-parser-napi && npm pack --ignore-scripts --pack-destination /tmp/pack)
             if tar -tzf /tmp/pack/*.tgz | grep -q "\.node$"; then
               echo "the package must not contain the N-API addon" >&2
               exit 1
@@ -383,19 +383,19 @@ jobs:
             cd /tmp/client
             npm init -y > /dev/null
             npm install /tmp/pack/*.tgz --foreground-scripts
-            package=node_modules/@tbela99/rust-css-parser-napi-musl
+            package=node_modules/@tbela99/rust-css-parser-napi
             if [ ! -f "$package/dist/css_parser.node" ]; then
               node "$package/install.js"
             fi
             node --input-type=module -e "
-            import { transformSync } from \"@tbela99/rust-css-parser-napi-musl\";
+            import { transformSync } from \"@tbela99/rust-css-parser-napi\";
             const { code } = transformSync(\".a { color: #ff0000; width: calc(1px + 2px) }\");
             if (code !== \".a{color:red;width:3px}\") throw new Error(\"unexpected output: \" + code);
             console.log(process.platform, process.arch, code);
             "
           '
 
-  # the specs against the N-API addon for musl libc (css-parser-napi-musl) built in the repository, in Alpine Linux
+  # the specs against the N-API addon built in the repository on musl libc, in Alpine Linux
   napi-musl:
 
     runs-on: ubuntu-latest
@@ -425,6 +425,6 @@ jobs:
       - name: Install NPM dependencies
         run: npm install --include=dev
       - name: Build
-        run: npm run build:napi-musl
-      - name: Specs (css-parser-napi-musl in node)
-        run: npm run test:napi-musl
+        run: npm run build:napi
+      - name: Specs (css-parser-napi on musl libc in node)
+        run: npm run test:napi

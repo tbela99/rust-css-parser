@@ -1,6 +1,45 @@
 import { runtimeOf } from "../core.js";
 import "../ast/arena.js";
 
+/**
+ * a file imports a file that is being imported: `a.css` imports `b.css` that imports `a.css`. the parse is rejected
+ */
+export class CircularImportError extends Error {
+    /**
+     * the error code: `ERR_CIRCULAR_IMPORT`
+     */
+    code = "ERR_CIRCULAR_IMPORT";
+
+    /**
+     * @param files the files being imported, from the stylesheet to the file imported again
+     */
+    constructor(files) {
+        super(`circular @import: ${files.join(" -> ")}`);
+
+        this.name = "CircularImportError";
+        this.files = files;
+    }
+}
+
+/**
+ * the message of the circular import error of the parser
+ */
+const CIRCULAR_IMPORT = "circular @import: ";
+
+/**
+ * the circular import error of the parser is rethrown as a {@link CircularImportError}
+ * @param error
+ */
+export function rethrowParseError(error) {
+    const index = typeof error?.message === "string" ? error.message.indexOf(CIRCULAR_IMPORT) : -1;
+
+    if (index >= 0 && !(error instanceof CircularImportError)) {
+        throw new CircularImportError(error.message.slice(index + CIRCULAR_IMPORT.length).split(" -> "));
+    }
+
+    throw error;
+}
+
 let parseDeclarationsWarned = false;
 
 export function parseDeclarations(arena, declaration) {

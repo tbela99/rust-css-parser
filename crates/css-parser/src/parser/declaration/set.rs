@@ -100,6 +100,8 @@ fn is_computed_later(arena: &AstArena, tokens: &[u32]) -> bool {
     tokens.iter().any(|&token| {
         let typ = arena.data_types.get(token);
         crate::syntax::constants::is_wild_card_type(typ)
+            // `light-dark()` of generic arguments is matched like var(): `light-dark(var(--a), var(--b))`
+            || crate::syntax::constants::is_generic_light_dark(arena, token)
             || (arena.first_token.get(token) != 0 && is_computed_later(arena, &arena.tokens(token)))
     })
 }

@@ -3,17 +3,56 @@
 The changes of the port. The changes of the parser itself are in the changelog of
 [@tbela99/css-parser](https://github.com/tbela99/css-parser/blob/master/CHANGELOG.md): the port follows its versions.
 
+# v2.6.0
+
+## Performance
+
+Medians with tailwind 2.0.4 (3.6 MB) on an Apple M2, Node.js 27 (`npm run api` in the `benchmark/` folder of
+[@tbela99/css-parser](https://github.com/tbela99/css-parser)).
+
+- [x] bindings: `arena.walk()` and `arena.walkValues()` read the columns of the arena, Rust is not called for every node and every filter:
+
+| walker | N-API before | N-API after | WebAssembly before | WebAssembly after |
+| --- | --: | --: | --: | --: |
+| `walk()` | 28 ms | 0.8 ms | 31.7 ms | 0.9 ms |
+| `walk()`, empty filter | 60.5 ms | 1.2 ms | 64 ms | 1.2 ms |
+| `walk({attributes: true})` | 109.5 ms | 6.0 ms | 142.4 ms | 6.6 ms |
+| `walkValues()` of every declaration | 102.3 ms | 6.2 ms | 117 ms | 6.6 ms |
+| `walkValues()` of every declaration, empty filter | 181.6 ms | 6.3 ms | 199 ms | 6.6 ms |
+
+- [x] bindings: the node ids are passed to the visitors, and to the methods of the arenas that receive one or two numbers, without the exchange buffer. the time added to `parseSync()` by a visitor:
+
+| visitor | N-API before | N-API after | WebAssembly before | WebAssembly after |
+| --- | --: | --: | --: | --: |
+| `Declaration`, empty | 27 ms | 8 ms | 24 ms | 2 ms |
+| `Declaration`, reads the name | 52 ms | 12 ms | 50 ms | 10 ms |
+| `Rule`, reads the selector | 42 ms | 8 ms | 37 ms | 12 ms |
+| `All`, every node and token | 146 ms | 38 ms | 116 ms | 19 ms |
+
+- [x] bindings: `arena.toPlainObject()` is encoded from the arena, without intermediate objects: 4 to 6 times faster
+- [x] visitors: the handlers are collected once per node type, the name of a declaration is only read by the handlers by name
+
+## Fix
+
+- [x] bindings: an error thrown by a filter of `arena.walk()` or `arena.walkValues()` was ignored. it is thrown by the walk
+- [x] bindings: a walk started by the filter of another walk, and continued after the filter returned, ended early
+- [x] options: `preserveDeclarations` was ignored: `transformSync('.a{color:red;color:blue}', {preserveDeclarations: 'color'})` dropped `color:red`
+- [x] source maps: with `sourcemap: true`, an input css that refers to a missing source map file (`/*# sourceMappingURL=missing.css.map */`) ended the process with an unhandled rejection. the error is logged, like the TypeScript library
+- [x] bindings: `arena.setErrors()` was missing: it was documented and typed, the call threw an error
+- [x] bindings: `arena.compact(errors)` and `arena.trim(errors)` did not update the `node` of the errors, nor of the errors stored by the arena
+- [x] bindings: the strings of an arena parsed from a css that is not ascii were corrupted by `AstArena.fromTransferableArenaObjects()`: `color` was `or:re`
+
 # v2.5.0
 
 ## Packages
 
-- [x] `@tbela99/rust-css-parser-napi`, `@tbela99/rust-css-parser-napi-musl`: prebuilt N-API addons instead of a build on the client machine. the CI builds the addon of each platform (`npm run build:napi-addon`: glibc Linux in manylinux_2_28, musl Linux in Alpine, macOS 11, Windows with the static C runtime, x64 and arm64) and attaches them to the GitHub release `v<version>` with their checksums (`SHA256SUMS`). the install script downloads the addon of the platform (`css_parser.<platform>-<arch>[-<libc>].node`) to `dist/css_parser.node` and verifies it with the checksums of the package (`dist/addons.json`). when the install script did not run (JSR, npm versions that block install scripts), the addon is downloaded the first time the package is imported. `CSS_PARSER_NAPI_BINARY_PATH`, `CSS_PARSER_NAPI_MIRROR` and `CSS_PARSER_NAPI_SKIP_DOWNLOAD` override the download. the Rust sources are still in the packages (`rust/`): `node install.js --build` or `CSS_PARSER_NAPI_BUILD_FROM_SOURCE=1` builds the addon with the Rust toolchain, and the install script builds it when the platform has no prebuilt addon and cargo is installed. the N-API packages are published by the CI only (the `publish:napi*` scripts are removed). the WebAssembly module (`css_parser.wasm`) is attached to the release as well
+- [x] `@tbela99/rust-css-parser-napi`: prebuilt N-API addons instead of a build on the client machine. the CI builds the addon of each platform (`npm run build:napi-addon`: glibc Linux in manylinux_2_28, musl Linux in Alpine, macOS 11, Windows with the static C runtime, x64 and arm64) and attaches them to the GitHub release `v<version>` with their checksums (`SHA256SUMS`). the install script downloads the addon of the platform (`css_parser.<platform>-<arch>[-<libc>].node`) to `dist/css_parser.node` and verifies it with the checksums of the package (`dist/addons.json`). when the install script did not run (JSR, npm versions that block install scripts), the addon is downloaded the first time the package is imported. `CSS_PARSER_NAPI_BINARY_PATH`, `CSS_PARSER_NAPI_MIRROR` and `CSS_PARSER_NAPI_SKIP_DOWNLOAD` override the download. the Rust sources are still in the package (`rust/`): `node install.js --build` or `CSS_PARSER_NAPI_BUILD_FROM_SOURCE=1` builds the addon with the Rust toolchain, and the install script builds it when the platform has no prebuilt addon and cargo is installed. the N-API package is published by the CI only (the `publish:napi*` scripts are removed). the WebAssembly module (`css_parser.wasm`) is attached to the release as well
 
 # v2.4.0
 
 ## Packages
 
-- [x] `@tbela99/rust-css-parser-napi-musl`: the N-API addon for Linux systems that use musl libc (Alpine Linux). like `@tbela99/rust-css-parser-napi`, the addon is built on install from the Rust sources of the package, linked dynamically to the musl libc of the system (`-C target-feature=-crt-static`: the musl targets of rustup link the C runtime statically by default, which produces no shared library). `npm run build:napi-musl` and `npm run test:napi-musl` on a musl system, the `napi-musl` job of the CI in Alpine Linux
+- [x] `@tbela99/rust-css-parser-napi` on Linux systems that use musl libc (Alpine Linux): the prebuilt musl addons (x64, arm64) are in the package, there is no separate musl package. a build from the sources on a musl system links the musl libc dynamically (`-C target-feature=-crt-static`: the musl targets of rustup link the C runtime statically by default, which produces no shared library). the `napi-musl` job of the CI runs the specs in Alpine Linux
 
 ## Performance
 

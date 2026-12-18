@@ -18,6 +18,14 @@
 //! | 12 | promise: u32 id |
 //! | 13 | error: string message |
 //! | 14 | output buffer: u32 id, u32 length (a rust buffer given to javascript, see `take_output()`) |
+//!
+//! The plain nodes (`toPlainObject()`, see `direct::encode_node()`) use three more tags, from rust to javascript only:
+//!
+//! | tag | value |
+//! |-----|-------|
+//! | 15 | node: u8 type, u8 count, (u8 index of the key in `PLAIN_KEYS`, value) pairs |
+//! | 16 | integer: u32 |
+//! | 17 | location: u32 start, u32 end, u32 source id |
 
 use crate::host::{HostDef, HostValue};
 use crate::plain::{Plain, PlainObject};

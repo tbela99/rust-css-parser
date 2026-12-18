@@ -55,6 +55,73 @@ pub fn renamed_standard_properties(name: &str) -> Option<&'static str> {
     }
 }
 
+/// `legacyFlexboxValues`: the keywords of the properties of the 2009 flexbox syntax that are renamed, without their vendor
+/// prefix: `-webkit-box-pack: justify` is `justify-content: space-between`. the standard properties are the aliases of
+/// [`pseudo_alias_map`]. the other keywords are the same: the inner option is none. none when the property is not one of
+/// them
+pub fn legacy_flexbox_value(property: &str, value: &str) -> Option<Option<&'static str>> {
+    Some(match property {
+        "box-align" => match value {
+            "start" => Some("flex-start"),
+            "end" => Some("flex-end"),
+            _ => None,
+        },
+        "box-pack" => match value {
+            "start" => Some("flex-start"),
+            "end" => Some("flex-end"),
+            "justify" => Some("space-between"),
+            "distribute" => Some("space-around"),
+            _ => None,
+        },
+        "box-orient" => match value {
+            "horizontal" | "inline-axis" => Some("row"),
+            "vertical" | "block-axis" => Some("column"),
+            _ => None,
+        },
+        "box-direction" => match value {
+            "normal" => Some("row"),
+            "reverse" => Some("row-reverse"),
+            _ => None,
+        },
+        "box-lines" => match value {
+            "single" => Some("nowrap"),
+            "multiple" => Some("wrap"),
+            _ => None,
+        },
+        "box-flex" | "box-ordinal-group" => None,
+        _ => return None,
+    })
+}
+
+/// `renamedPrefixedProperties`: the flexbox properties of Internet Explorer 10, the standard property and the renamed
+/// keywords (`-ms-flex-pack: justify` is `justify-content: space-between`, the other keywords are the same). the
+/// declaration is renamed when its renamed value matches the syntax of the standard property, see parse_declaration()
+pub fn renamed_prefixed_properties(name: &str) -> Option<(&'static str, fn(&str) -> Option<&'static str>)> {
+    fn flex_align(value: &str) -> Option<&'static str> {
+        match value {
+            "start" => Some("flex-start"),
+            "end" => Some("flex-end"),
+            _ => None,
+        }
+    }
+    fn flex_pack(value: &str) -> Option<&'static str> {
+        match value {
+            "start" => Some("flex-start"),
+            "end" => Some("flex-end"),
+            "justify" => Some("space-between"),
+            "distribute" => Some("space-around"),
+            _ => None,
+        }
+    }
+    match name {
+        "-ms-flex-align" => Some(("align-items", flex_align)),
+        "-ms-flex-item-align" => Some(("align-self", flex_align)),
+        "-ms-flex-line-pack" => Some(("align-content", flex_pack)),
+        "-ms-flex-pack" => Some(("justify-content", flex_pack)),
+        _ => None,
+    }
+}
+
 /// true if a unit is known, ignoring the case: `px`, `PX`, `dB`, `cqw`: the units of the syntax definitions
 /// (`validation_units`) and the units of the dimension tokens (lengths, angles, times, frequencies, resolutions, flex).
 /// a declaration whose value contains a dimension with an unknown unit is unknown (`width: 10foo`): it is preserved in
@@ -503,7 +570,7 @@ fn is_convertible(arena: &AstArena, token: u32) -> bool {
     }
     // a color function that the library does not convert (its color type is not known): `color-hdr()`, the color
     // functions added by the syntax update script. the hdr colors (`ictcp()`, `jzazbz()`, `jzczhz()`) are validated
-    // like the other colors, their conversion is opt-in: see convert_color() and Features::HDR_COLORS
+    // like the other colors, their conversion is opt-in: see convert_color() and Features::LOWER_HDR_COLORS
     if typ != EnumToken::ColorTokenType
         || arena.color_type.get(token) == ColorType::NONE
         || arena.color_type.get(token) == ColorType::CUSTOM_COLOR
@@ -897,6 +964,35 @@ pub fn is_ident(name: &str) -> bool {
     is_ident_units(&units)
 }
 
+/// true if the code unit is a hexadecimal digit
+#[inline]
+pub fn is_hex_digit(codepoint: u32) -> bool {
+    matches!(codepoint, 0x30..=0x39 | 0x41..=0x46 | 0x61..=0x66)
+}
+
+/// the index of the last code unit of an escape: the character that follows the backslash, or one to six hexadecimal
+/// digits followed by an optional whitespace, `\\31 ` is `1`. the whitespace ends the escape, it is not a separator
+///
+/// - `code_at`: the code unit at an index, `u32::MAX` after the end
+/// - `position`: the index of the backslash
+pub fn escape_end(code_at: impl Fn(usize) -> u32, position: usize) -> usize {
+    let mut end = position + 1;
+    if !is_hex_digit(code_at(end)) {
+        return end;
+    }
+    while end - position < 6 && is_hex_digit(code_at(end + 1)) {
+        end += 1;
+    }
+    if is_white_space(code_at(end + 1)) {
+        end += 1;
+        // \r\n is a single whitespace
+        if code_at(end) == 0xd && code_at(end + 1) == 0xa {
+            end += 1;
+        }
+    }
+    end
+}
+
 /// [`is_ident`] over utf-16 code units
 pub fn is_ident_units(name: &[u16]) -> bool {
     let at = |i: usize| name.get(i).map_or(u32::MAX, |&c| c as u32);
@@ -918,14 +1014,16 @@ pub fn is_ident_units(name: &[u16]) -> bool {
         if i + 1 > j {
             return false;
         }
-        i += 1;
+        i = escape_end(at, i as usize) as isize;
     }
     while i < j {
         i += 1;
         codepoint = at(i as usize);
         if codepoint == REVERSE_SOLIDUS {
-            i += 1;
-            i += 1;
+            if i + 1 > j {
+                return false;
+            }
+            i = escape_end(at, i as usize) as isize;
             continue;
         }
         if codepoint != 0x2d && !is_ident_codepoint(codepoint) {

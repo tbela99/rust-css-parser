@@ -17,7 +17,7 @@ The same library is available for JavaScript: [@tbela99/rust-css-parser-napi](ht
 
 ```toml
 [dependencies]
-rust-css-parser = "2"
+rust-css-parser = "2.6"
 ```
 
 ```rust

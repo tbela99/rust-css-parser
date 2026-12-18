@@ -1,7 +1,7 @@
 // exports shared by node.js and web.js
 export { RenderResult, TransformResult } from "./printer/result.js";
 export { minify } from "./ast/minify.js";
-export { parseDeclarations, parseString } from "./parser/parse.js";
+export { CircularImportError, parseDeclarations, parseString } from "./parser/parse.js";
 export { renderValue } from "./printer/render.js";
 export { convertColor } from "./syntax/color/color.js";
 export { hdr1ColorDistance, isHDR1ColorClose, isOkLabClose, okLabDistance } from "./syntax/color/utils/distance.js";

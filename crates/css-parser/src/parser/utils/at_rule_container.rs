@@ -3,7 +3,6 @@
 use crate::ast::arena::{AstArena, TokenField, TokenValue};
 use crate::ast::types::EnumToken;
 use crate::options::ParserOptions;
-use crate::parser::utils::text::equals_ignore_case;
 use crate::syntax::constants::{is_function_def_type, mFGT, mFLT, tokens_func_def_map};
 use crate::types::ErrorDescription;
 use crate::validation::config::get_syntax_rule;
@@ -46,10 +45,12 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
     let rules = get_syntax_rule(ValidationSyntaxGroupEnum::AtRules, &format!("@{}", arena.get_name(context)));
     let syntax: Option<Vec<_>> = rules.and_then(|r| r.get_prelude_rules()).map(|p| p.iter().skip(1).cloned().collect());
     let mut parts: Vec<Vec<u32>> = vec![Vec::new()];
+    let mut commas: Vec<u32> = Vec::new();
     for &token in stream.iter() {
         let typ = t(token);
         if typ == EnumToken::CommaTokenType && match_count == 0 {
             parts.push(Vec::new());
+            commas.push(token);
             continue;
         }
         parts.last_mut().unwrap().push(token);
@@ -78,13 +79,19 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
             tokens.push(stream[i]);
             i += 1;
         }
-        if ty(&stream, i) == Some(EnumToken::IdenTokenType) {
+        // the name, or `not`. the name may be followed by `not`: `foo not (width > 400px)`
+        for count in 0..2 {
+            if ty(&stream, i) != Some(EnumToken::IdenTokenType)
+                || (count == 1 && !arena.string_equals_ignore_case(arena.string_value.get(stream[i]), "not"))
+            {
+                break;
+            }
             tokens.push(stream[i]);
             i += 1;
-        }
-        while i < stream.len() && is_ws(arena, stream[i]) {
-            tokens.push(stream[i]);
-            i += 1;
+            while i < stream.len() && is_ws(arena, stream[i]) {
+                tokens.push(stream[i]);
+                i += 1;
+            }
         }
         if i < stream.len() && t(stream[i]) != EnumToken::StartParensTokenType && t(stream[i]) != EnumToken::ContainerFunctionTokenDefType {
             return (false, vec![drop_error(arena, "expecting <container-condition>".into(), stream[i], options)]);
@@ -179,9 +186,10 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
                         } else if val == "and" || val == "or" {
                             let op = if val == "and" { EnumToken::AndTokenType } else { EnumToken::OrTokenType };
                             arena.data_types.set(current, op);
-                            if val == "or" && scopes.len() <= 1 {
+                            // `and` and `or` are not mixed
+                            if scopes.len() == 1 && (if val == "or" { scopes[0].0 } else { scopes[0].1 }) {
                                 success = false;
-                                errors.push(drop_error(arena, "<or> is not allowed outside of parentheses".into(), current, options));
+                                errors.push(drop_error(arena, "cannot mix <and> and <or> at the same level".into(), current, options));
                                 break 'sw;
                             }
                             if let Some(scope) = scopes.last_mut() {
@@ -334,11 +342,14 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
                                     break;
                                 }
                             }
-                            if j >= 0 && t(tokens[j as usize]) != EnumToken::StartParensTokenType {
+                            // `style(not (--a: 1))`
+                            if j >= 0 && t(tokens[j as usize]) != EnumToken::StartParensTokenType && !is_function_def_type(t(tokens[j as usize])) {
                                 success = false;
                                 errors.push(drop_error(arena, "unexpected token 'not'".into(), tokens[k as usize], options));
                                 break 'sw;
                             }
+                            // the operand is read, the parentheses that contain `not` are closed next
+                            stack.pop();
                         }
                         if matches!(top(&stack), Some(EnumToken::AndTokenType) | Some(EnumToken::OrTokenType)) {
                             let index = index_of(&tokens, stack.last().copied());
@@ -364,56 +375,6 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
                             }
                             tokens.truncate(l + 1);
                             expect_and_or = true;
-                            if t(op) == EnumToken::AndTokenType {
-                                let not_name_or_space = |x: &u32| !matches!(t(*x), EnumToken::WhitespaceTokenType | EnumToken::IdenTokenType);
-                                let lc = left.iter().copied().find(not_name_or_space);
-                                let rc = right.iter().copied().find(not_name_or_space);
-                                if let (Some(lc), Some(rc)) = (lc, rc) {
-                                    if t(lc) == EnumToken::ParensTokenType && t(rc) == EnumToken::ParensTokenType {
-                                        let lc = arena.tokens(lc).into_iter().find(not_name_or_space);
-                                        let rc = arena.tokens(rc).into_iter().find(not_name_or_space);
-                                        if let (Some(lc), Some(rc)) = (lc, rc) {
-                                            if t(lc) == EnumToken::MediaQueryConditionTokenType && t(rc) == EnumToken::MediaQueryConditionTokenType {
-                                                let left_op = arena.field(lc, TokenField::Op);
-                                                let right_op = arena.field(rc, TokenField::Op);
-                                                let is_cmp = |o: u32| mFLT.contains(&t(o)) || mFGT.contains(&t(o));
-                                                if is_cmp(left_op) && is_cmp(right_op) {
-                                                    let name = arena.field_tokens(lc, TokenField::L).into_iter().find(|&x| t(x) == EnumToken::IdenTokenType);
-                                                    let name2 = arena.field_tokens(rc, TokenField::L).into_iter().find(|&x| t(x) == EnumToken::IdenTokenType);
-                                                    if let (Some(name), Some(name2)) = (name, name2) {
-                                                        if equals_ignore_case(
-                                                            &arena.resolve_string(arena.string_value.get(name)),
-                                                            &arena.resolve_string(arena.string_value.get(name2)),
-                                                        ) {
-                                                            let flipped = match t(left_op) {
-                                                                EnumToken::LtTokenType => Some(EnumToken::GtTokenType),
-                                                                EnumToken::LteTokenType => Some(EnumToken::GteTokenType),
-                                                                EnumToken::GtTokenType => Some(EnumToken::LtTokenType),
-                                                                EnumToken::GteTokenType => Some(EnumToken::LteTokenType),
-                                                                _ => None,
-                                                            };
-                                                            if let Some(f) = flipped {
-                                                                arena.data_types.set(left_op, f);
-                                                            }
-                                                            let range_query = arena.create_token(EnumToken::MediaRangeQueryTokenType, TokenValue::None, None);
-                                                            arena.set_token_list(arena.field_list(range_query, TokenField::L), &arena.field_tokens(lc, TokenField::R));
-                                                            arena.set_token_list(arena.field_list(range_query, TokenField::Val), &[name]);
-                                                            arena.set_token_list(arena.field_list(range_query, TokenField::Op), &[left_op]);
-                                                            arena.set_token_list(arena.field_list(range_query, TokenField::Op2), &[right_op]);
-                                                            arena.set_token_list(arena.field_list(range_query, TokenField::R), &arena.field_tokens(rc, TokenField::R));
-                                                            arena.span_location(range_query, lc, rc);
-                                                            let parens = arena.create_token(EnumToken::ParensTokenType, TokenValue::None, None);
-                                                            arena.set_token_list(parens, &[range_query]);
-                                                            arena.copy_location(parens, range_query);
-                                                            tokens[l] = parens;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                     _ => {}
@@ -431,7 +392,10 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
         *part = tokens;
     }
     stream.clear();
-    for part in &parts {
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            stream.push(commas[i - 1]);
+        }
         stream.extend_from_slice(part);
     }
     let success = !has_errors

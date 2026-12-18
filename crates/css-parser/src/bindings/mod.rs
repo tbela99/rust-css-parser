@@ -5,12 +5,16 @@
 //! Javascript encodes a call (`[method, ...arguments]`, see [`value`]) into the exchange buffer and calls `call()`;
 //! the result is encoded back into the exchange buffer. The arena columns are not exchanged: javascript reads and
 //! writes them through typed array views of the rust memory (see `column()` in the backends), refreshed when the
-//! arena generation changes. The callbacks (visitors, `load`, `generateScopedName`, walk filters, ...) are called
+//! arena generation changes. The callbacks (visitors, `load`, `generateScopedName`, ...) are called
 //! through the backend `host_call()`: the arguments and the result go through the exchange buffer too. The buffer is
 //! decoded before the work starts and encoded when it ends, so the reentrant calls (a visitor that calls the arena)
 //! share it safely.
+//!
+//! The calls and the callbacks whose arguments are node ids (visitors, node properties) do not use this encoding: see
+//! [`direct`]. The walkers (`arena.walk()`) do not call rust: they read the columns.
 
 pub mod api;
+pub mod direct;
 pub mod value;
 
 use crate::ast::arena::AstArena;
@@ -164,9 +168,19 @@ impl Host for JsHost {
         call_js(callback, arena, args).map(|v| v.to_host())
     }
 
+    fn call_node(&self, callback: u32, arena: &Rc<AstArena>, node: u32) -> Result<HostValue, HostError> {
+        direct::call_js_direct(callback, Some(arena), node, 0).map(|v| v.to_host())
+    }
+
     fn arena(&self, handle: u32) -> Option<Rc<AstArena>> {
         arena_of(handle).ok()
     }
+}
+
+/// the error returned for a panic
+fn panic_error(panic: Box<dyn std::any::Any + Send>, method: &str) -> Val {
+    let message = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+    Val::Error(Rc::from(format!("internal error in {}: {}", method, message).as_str()))
 }
 
 /// run the call encoded in the exchange buffer (`[method, ...arguments]`) and encode its result in place. a panic
@@ -186,10 +200,7 @@ pub fn call(length: usize) -> usize {
     let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api::dispatch(&method, args))) {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => Val::Error(Rc::from(error.0.as_str())),
-        Err(panic) => {
-            let message = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
-            Val::Error(Rc::from(format!("internal error in {}: {}", method, message).as_str()))
-        }
+        Err(panic) => panic_error(panic, &method),
     };
     let mut out = Vec::with_capacity(256);
     result.encode(&mut out);

@@ -1,5 +1,6 @@
 //! Port of `src/parser/utils/at-rule-when-else.ts`.
 
+use super::at_rule_generic::match_operator_function;
 use super::at_rule_media::parse_mediaquery_list;
 use super::at_rule_support::parse_at_rule_support_syntax;
 use crate::ast::arena::{AstArena, TokenField, TokenValue};
@@ -11,6 +12,9 @@ use crate::validation::match_::trim_array;
 
 /// parse the condition of `@when` / `@else`
 pub fn match_at_rule_when_else_syntax(arena: &AstArena, stream: &mut Vec<u32>, context: u32, options: &ParserOptions) -> (bool, Vec<ErrorDescription>) {
+    if let Some(error) = match_operator_function(arena, stream, options) {
+        return (false, vec![error]);
+    }
     let t = |x: u32| arena.data_types.get(x);
     let mut tokens: Vec<u32> = Vec::new();
     let mut stack: Vec<u32> = Vec::new();

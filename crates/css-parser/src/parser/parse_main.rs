@@ -8,7 +8,6 @@
 use crate::ast::arena::{AstArena, TokenField};
 use crate::ast::features::mixin::evaluate_mixins;
 use crate::parser::feature_options::resolve_features;
-use crate::parser::lowering::lower_hdr_colors;
 use crate::ast::minify::{merge_rules, minify};
 use crate::ast::types::{EnumAstNodeStatus, EnumToken, ModuleCaseTransformEnum as Case, ModuleScopeEnumOptions as Scope, WalkerEvent};
 use crate::ast::walk::{NodeWalker, ValueWalker, WalkerValueOptions, WalkerValueResult};
@@ -111,6 +110,7 @@ fn with_defaults(options: ParserOptions) -> ParserOptions {
     // the fast mode settings (`fastModeOptions`), an option given explicitly takes precedence
     if o.fast_mode == Some(true) {
         o.minify.get_or_insert(false);
+        // the rules are not merged: the merge costs more than the other fast mode optimizations
         o.merge_rules.get_or_insert(MergeRulesEnum::None);
     }
     o.src.get_or_insert_with(String::new);
@@ -167,178 +167,239 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
     }
     let start_time = now();
     let mut errors: Vec<ErrorDescription> = deprecations;
-    let mut stack: Vec<u32> = Vec::new();
     let mut stats = ParseResultStats::new(options.src.as_deref().unwrap_or(""));
     let mut invalid_nodes: Vec<u32> = Vec::new();
-    let mut error_start = 0usize;
-    let mut invalid_start = 0usize;
-    let mut statement: Vec<u32> = Vec::new();
+    let mut error_start;
+    let mut invalid_start;
     let mut tokenizer = tokenizer;
     let arena = arena.unwrap_or_else(|| AstArena::shared(arena_capacity(&tokenizer)));
     AstArena::register(&arena);
     let mut ast = if arena.current() == 1 { arena.root } else { arena.create_style_sheet() };
-    let mut tokens: Vec<u32> = Vec::new();
-    let mut context = ast;
-    let mut imports: Vec<u32> = Vec::new();
-    let mut parens_match = 0i32;
-    let mut curly_bracket_match = 0i32;
-    let mut parens_block_match = 0i32;
-    // '{' opened in the value of a custom property and not closed yet: `--a: {b: c}`. their '{', ';' and '}' do not end
-    // the statement
-    let mut value_block_match = 0i32;
     arena.set_location(ast, Some(tokenizer.source_id()), Some(0), Some(0));
-    let source_index = arena.source_index(tokenizer.source_id());
-    arena.set_source_text(source_index as usize, tokenizer.codes().clone(), tokenizer.parse_info.utf8.clone());
+    let first_source_index = arena.source_index(tokenizer.source_id());
     let a = &*arena;
     let t = |x: u32| a.data_types.get(x);
-    // whitespace outside of parentheses, at the start of a statement or before ';', '{' and '}' is not significant: it
-    // is not allocated. the whitespace that follows a token is allocated when the next token is read
-    let mut whitespace: Option<(u32, u32)> = None;
-    while tokenizer.typ != Some(EnumToken::EOF) {
-        tokenizer.next();
-        // a stream: the token may continue in the next chunk, the chunk is read and the token is read again
-        if tokenizer.waiting {
-            read_chunk(&mut tokenizer, a, source_index as usize, &options, &host).await?;
-            continue;
+    // the inputs of an array are parsed in order into the stylesheet, each one with its own source
+    let inputs: Vec<crate::options::MergedInput> = options.inputs.clone().unwrap_or_default();
+    let first_source = options.source.clone();
+    let first_src = options.src.clone();
+    // the length of the inputs that follow the first one: in bytes and in utf-16 code units
+    let mut merged_length: u64 = 0;
+    let mut merged_bytes_in: u64 = 0;
+    for input_index in 0..=inputs.len() {
+        let input_start_time = now();
+        if input_index > 0 {
+            let input = &inputs[input_index - 1];
+            let text: Rc<str> = match &input.input {
+                CssInput::Str(s) => s.clone(),
+                CssInput::Bytes(_) => Rc::from(""),
+            };
+            let source = SourceFile::new(text, Vec::new(), Some(Rc::from(input.src.as_str())));
+            if let Some(map) = &options.sources_map {
+                map.borrow_mut().insert(source.id, source.clone());
+            }
+            tokenizer = Tokenizer::new(create_parse_info(Some(&input.input), source.clone()));
+            // the urls, the imports and the errors of the input are located in the input
+            options.source = Some(source);
+            options.src = Some(input.src.clone());
+            // an @import is checked against the beginning of its input
+            options.input_start = Some(a.last_child.get(ast));
         }
-        let mut item_type = tokenizer.typ.unwrap_or(0);
-        stats.bytes_in = tokenizer.bytes_in.unwrap_or(0) as u64;
-        stats.tokens_count += 1;
-        if parens_match == 0 {
-            if item_type == EnumToken::WhitespaceTokenType {
-                if !tokens.is_empty() {
-                    whitespace = Some((tokenizer.sta.unwrap_or(0) as u32, tokenizer.end.unwrap_or(0) as u32));
-                }
+        let mut input_stats = ParseResultStats::new(options.src.as_deref().unwrap_or(""));
+        let mut stack: Vec<u32> = Vec::new();
+        let mut statement: Vec<u32> = Vec::new();
+        let mut tokens: Vec<u32> = Vec::new();
+        let mut imports: Vec<u32> = Vec::new();
+        let mut context = ast;
+        // first error / invalid node of the current statement
+        error_start = errors.len();
+        invalid_start = invalid_nodes.len();
+        let mut parens_match = 0i32;
+        let mut curly_bracket_match = 0i32;
+        let mut parens_block_match = 0i32;
+        // '{' opened in the value of a custom property and not closed yet: `--a: {b: c}`. their '{', ';' and '}' do
+        // not end the statement
+        let mut value_block_match = 0i32;
+        let source_index = arena.source_index(tokenizer.source_id());
+        // the source maps of the nodes are rendered from the source files of the arena
+        a.source_files.borrow_mut().insert(tokenizer.source_id(), tokenizer.parse_info.source.clone());
+        arena.set_source_text(source_index as usize, tokenizer.codes().clone(), tokenizer.parse_info.utf8.clone());
+        // whitespace outside of parentheses, at the start of a statement or before ';', '{' and '}' is not
+        // significant: it is not allocated. the whitespace that follows a token is allocated when the next token is
+        // read
+        let mut whitespace: Option<(u32, u32)> = None;
+        while tokenizer.typ != Some(EnumToken::EOF) {
+            tokenizer.next();
+            // a stream: the token may continue in the next chunk, the chunk is read and the token is read again
+            if tokenizer.waiting {
+                read_chunk(&mut tokenizer, a, source_index as usize, &options, &host).await?;
                 continue;
             }
-            if let Some((start, end)) = whitespace.take() {
-                if !is_statement_end(item_type) {
-                    let ws = allocate_whitespace(a, source_index as u32, start, end);
-                    tokens.push(ws);
-                    statement.push(ws);
+            let mut item_type = tokenizer.typ.unwrap_or(0);
+            input_stats.bytes_in = tokenizer.bytes_in.unwrap_or(0) as u64;
+            input_stats.tokens_count += 1;
+            if parens_match == 0 {
+                if item_type == EnumToken::WhitespaceTokenType {
+                    if !tokens.is_empty() {
+                        whitespace = Some((tokenizer.sta.unwrap_or(0) as u32, tokenizer.end.unwrap_or(0) as u32));
+                    }
+                    continue;
+                }
+                if let Some((start, end)) = whitespace.take() {
+                    if !is_statement_end(item_type) {
+                        let ws = allocate_whitespace(a, source_index as u32, start, end);
+                        tokens.push(ws);
+                        statement.push(ws);
+                    }
                 }
             }
-        }
-        let mut item = allocate_token(a, &mut tokenizer, source_index as i32);
-        if is_bad_token(item_type) {
+            let mut item = allocate_token(a, &mut tokenizer, source_index as i32);
+            if is_bad_token(item_type) {
+                tokens.push(item);
+                statement.push(item);
+                errors.push(drop_error(a, "Bad token".into(), item, &options));
+                continue;
+            }
+            if item_type == EnumToken::StartParensTokenType || is_function_def_type(item_type) {
+                parens_match += 1;
+            } else if item_type == EnumToken::EndParensTokenType && parens_match > 0 {
+                parens_match -= 1;
+                if parens_match == 0 {
+                    parens_block_match = 0;
+                }
+            }
+            let mut parens_block = false;
+            if parens_match > 0 && item_type == EnumToken::BlockStartTokenType {
+                parens_block_match += 1;
+                parens_block = true;
+            } else if parens_match > 0 && parens_block_match > 0 && item_type == EnumToken::BlockEndTokenType {
+                parens_block_match -= 1;
+                parens_block = true;
+            } else if item_type == EnumToken::BlockStartTokenType && (value_block_match > 0 || is_custom_property_statement(a, &tokens, context)) {
+                // the value of a custom property may contain blocks: `--a: {b: c}` is a declaration, not a rule
+                value_block_match += 1;
+                parens_block = true;
+            } else if value_block_match > 0 && item_type == EnumToken::BlockEndTokenType {
+                value_block_match -= 1;
+                parens_block = true;
+            } else if item_type == EnumToken::BlockStartTokenType {
+                curly_bracket_match += 1;
+            } else if item_type == EnumToken::BlockEndTokenType && curly_bracket_match > 0 {
+                curly_bracket_match -= 1;
+            }
             tokens.push(item);
             statement.push(item);
-            errors.push(drop_error(a, "Bad token".into(), item, &options));
-            continue;
-        }
-        if item_type == EnumToken::StartParensTokenType || is_function_def_type(item_type) {
-            parens_match += 1;
-        } else if item_type == EnumToken::EndParensTokenType && parens_match > 0 {
-            parens_match -= 1;
-            if parens_match == 0 {
+            if parens_match == 0
+                && value_block_match == 0
+                && !parens_block
+                && matches!(item_type, EnumToken::SemiColonTokenType | EnumToken::BlockStartTokenType | EnumToken::EOFTokenType)
+            {
+                let node = parse_node(a, &mut tokens, context, &options, &mut errors, &mut input_stats, &mut invalid_nodes, parens_match);
+                if let Some(node) = node {
+                    if a.flags.get(node) & EnumAstNodeStatus::HasChildren != 0 {
+                        stack.push(node);
+                        context = node;
+                    } else if t(node) == EnumToken::AtRuleNodeType && a.string_equals(a.name.get(node), "import") {
+                        imports.push(node);
+                    }
+                } else if item_type == EnumToken::BlockStartTokenType {
+                    let mut in_block = 1;
+                    tokens.clear();
+                    tokens.push(item);
+                    loop {
+                        tokenizer.next();
+                        if tokenizer.waiting {
+                            read_chunk(&mut tokenizer, a, source_index as usize, &options, &host).await?;
+                            continue;
+                        }
+                        item = allocate_token(a, &mut tokenizer, source_index as i32);
+                        item_type = tokenizer.typ.unwrap_or(0);
+                        tokens.push(item);
+                        statement.push(item);
+                        if item_type == EnumToken::BlockStartTokenType {
+                            in_block += 1;
+                        } else if item_type == EnumToken::BlockEndTokenType {
+                            in_block -= 1;
+                        }
+                        if !(in_block != 0 && tokenizer.typ != Some(EnumToken::EOF)) {
+                            break;
+                        }
+                    }
+                    if !tokens.is_empty() {
+                        let mut error = ErrorDescription::drop("invalid block");
+                        error.location = crate::validation::match_::token_location(a, tokens[0], &options);
+                        errors.push(error);
+                    }
+                }
+                recycle_statement_tokens(a, &statement, &errors, error_start, &invalid_nodes, invalid_start);
+                statement.clear();
+                tokens.clear();
+                error_start = errors.len();
+                invalid_start = invalid_nodes.len();
+            } else if !parens_block && (parens_match == 0 || curly_bracket_match == 0) && item_type == EnumToken::BlockEndTokenType {
+                parse_node(a, &mut tokens, context, &options, &mut errors, &mut input_stats, &mut invalid_nodes, parens_match);
+                a.set_span(context, a.get_source_id(context), a.get_span_start(context), a.get_span_end(item));
+                let previous_node = stack.pop();
+                context = stack.last().copied().unwrap_or(ast);
+                if options.has_feature(Features::REMOVE_EMPTY_RULES) {
+                    if let Some(previous) = previous_node {
+                        if a.first_child.get(previous) == 0 && !is_definition_block(a, previous) && a.last_child.get(context) == previous {
+                            a.detach(previous);
+                        }
+                    }
+                }
+                recycle_statement_tokens(a, &statement, &errors, error_start, &invalid_nodes, invalid_start);
+                statement.clear();
+                tokens.clear();
+                error_start = errors.len();
+                invalid_start = invalid_nodes.len();
+                parens_match = 0;
                 parens_block_match = 0;
+                value_block_match = 0;
+                curly_bracket_match = 0;
             }
         }
-        let mut parens_block = false;
-        if parens_match > 0 && item_type == EnumToken::BlockStartTokenType {
-            parens_block_match += 1;
-            parens_block = true;
-        } else if parens_match > 0 && parens_block_match > 0 && item_type == EnumToken::BlockEndTokenType {
-            parens_block_match -= 1;
-            parens_block = true;
-        } else if item_type == EnumToken::BlockStartTokenType && (value_block_match > 0 || is_custom_property_statement(a, &tokens, context)) {
-            // the value of a custom property may contain blocks: `--a: {b: c}` is a declaration, not a rule
-            value_block_match += 1;
-            parens_block = true;
-        } else if value_block_match > 0 && item_type == EnumToken::BlockEndTokenType {
-            value_block_match -= 1;
-            parens_block = true;
-        } else if item_type == EnumToken::BlockStartTokenType {
-            curly_bracket_match += 1;
-        } else if item_type == EnumToken::BlockEndTokenType && curly_bracket_match > 0 {
-            curly_bracket_match -= 1;
-        }
-        tokens.push(item);
-        statement.push(item);
-        if parens_match == 0
-            && value_block_match == 0
-            && !parens_block
-            && matches!(item_type, EnumToken::SemiColonTokenType | EnumToken::BlockStartTokenType | EnumToken::EOFTokenType)
-        {
-            let node = parse_node(a, &mut tokens, context, &options, &mut errors, &mut stats, &mut invalid_nodes, parens_match);
-            if let Some(node) = node {
-                if a.flags.get(node) & EnumAstNodeStatus::HasChildren != 0 {
-                    stack.push(node);
-                    context = node;
-                } else if !is_sync && t(node) == EnumToken::AtRuleNodeType && a.string_equals(a.name.get(node), "import") {
+        if !tokens.is_empty() {
+            if let Some(node) = parse_node(a, &mut tokens, context, &options, &mut errors, &mut input_stats, &mut invalid_nodes, parens_match) {
+                if t(node) == EnumToken::AtRuleNodeType && a.string_equals(a.name.get(node), "import") {
                     imports.push(node);
                 }
-            } else if item_type == EnumToken::BlockStartTokenType {
-                let mut in_block = 1;
-                tokens.clear();
-                tokens.push(item);
-                loop {
-                    tokenizer.next();
-                    if tokenizer.waiting {
-                        read_chunk(&mut tokenizer, a, source_index as usize, &options, &host).await?;
-                        continue;
-                    }
-                    item = allocate_token(a, &mut tokenizer, source_index as i32);
-                    item_type = tokenizer.typ.unwrap_or(0);
-                    tokens.push(item);
-                    statement.push(item);
-                    if item_type == EnumToken::BlockStartTokenType {
-                        in_block += 1;
-                    } else if item_type == EnumToken::BlockEndTokenType {
-                        in_block -= 1;
-                    }
-                    if !(in_block != 0 && tokenizer.typ != Some(EnumToken::EOF)) {
-                        break;
-                    }
+                if a.flags.get(node) & EnumAstNodeStatus::HasChildren != 0 {
+                    stack.push(node);
                 }
-                if !tokens.is_empty() {
-                    let mut error = ErrorDescription::drop("invalid block");
-                    error.location = crate::validation::match_::token_location(a, tokens[0], &options);
-                    errors.push(error);
-                }
-            }
-            recycle_statement_tokens(a, &statement, &errors, error_start, &invalid_nodes, invalid_start);
-            statement.clear();
-            tokens.clear();
-            error_start = errors.len();
-            invalid_start = invalid_nodes.len();
-        } else if !parens_block && (parens_match == 0 || curly_bracket_match == 0) && item_type == EnumToken::BlockEndTokenType {
-            parse_node(a, &mut tokens, context, &options, &mut errors, &mut stats, &mut invalid_nodes, parens_match);
-            a.set_span(context, a.get_source_id(context), a.get_span_start(context), a.get_span_end(item));
-            let previous_node = stack.pop();
-            context = stack.last().copied().unwrap_or(ast);
-            if options.has_feature(Features::REMOVE_EMPTY) {
-                if let Some(previous) = previous_node {
-                    if a.first_child.get(previous) == 0 && !is_definition_block(a, previous) && a.last_child.get(context) == previous {
-                        a.detach(previous);
-                    }
-                }
-            }
-            recycle_statement_tokens(a, &statement, &errors, error_start, &invalid_nodes, invalid_start);
-            statement.clear();
-            tokens.clear();
-            error_start = errors.len();
-            invalid_start = invalid_nodes.len();
-            parens_match = 0;
-            parens_block_match = 0;
-            value_block_match = 0;
-            curly_bracket_match = 0;
-        }
-    }
-    if !tokens.is_empty() {
-        if let Some(node) = parse_node(a, &mut tokens, context, &options, &mut errors, &mut stats, &mut invalid_nodes, parens_match) {
-            // typescript compares the value (not the name) of the node with "import"
-            if !is_sync && t(node) == EnumToken::AtRuleNodeType && a.string_equals(a.string_value.get(node), "import") {
-                imports.push(node);
-            }
-            if a.flags.get(node) & EnumAstNodeStatus::HasChildren != 0 {
-                stack.push(node);
             }
         }
+        if !is_sync && !imports.is_empty() && options.resolve_import == Some(true) {
+            resolve_imports(&arena, &imports, &options, &host, &mut input_stats, &mut errors).await?;
+        }
+        if input_index == 0 {
+            stats = input_stats;
+            if !inputs.is_empty() {
+                stats.inputs = Some(Vec::new());
+            }
+        } else {
+            // the inputs that follow the first one: their imports that are not resolved are dropped
+            if is_sync || options.resolve_import != Some(true) {
+                drop_input_imports(a, &imports, options.source.as_ref(), &mut errors);
+            }
+            let length = input_stats.bytes_in + input_stats.imported_bytes_in;
+            // utf-8 css: the offsets are byte offsets, the length of the css is reported in utf-16 code units
+            input_stats.bytes_in = a.utf16_offset(source_index as usize, input_stats.bytes_in as usize) as u64 + input_stats.imported_bytes_in;
+            // the source is no longer tokenized: the code units are not kept
+            a.release_source_codes(source_index as usize);
+            merged_length += length;
+            merged_bytes_in += input_stats.bytes_in;
+            stats.nodes_count += input_stats.nodes_count;
+            stats.tokens_count += input_stats.tokens_count;
+            input_stats.parse = Millis(now() - input_start_time);
+            input_stats.total = input_stats.parse;
+            stats.inputs.get_or_insert_with(Vec::new).push(input_stats);
+        }
     }
-    if !imports.is_empty() && options.resolve_import == Some(true) {
-        resolve_imports(&arena, &imports, &options, &host, &mut stats, &mut errors).await;
-    }
+    // the options of the first input
+    options.source = first_source;
+    options.src = first_src;
+    options.input_start = None;
     let end_parse_time = now();
     let minify_options = if options.has_feature(Features::MIXINS) {
         ParserOptions { features: Some(options.features.unwrap_or(Features::DEFAULT) & !Features::MIXINS), ..options.clone() }
@@ -367,15 +428,11 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
         // the ast is not minified: the adjacent rules are merged
         merge_rules(a, ast, &minify_options);
     }
-    // the converted copies of the declarations that contain an hdr color, after the minification: they are not merged
-    if options.has_feature(Features::HDR_COLORS) {
-        lower_hdr_colors(a, ast, options.hdr_color_type);
-    }
     // the render buffer is allocated from the input length, in bytes
-    a.input_lengths.borrow_mut().insert(ast, (stats.bytes_in + stats.imported_bytes_in) as u32);
+    a.input_lengths.borrow_mut().insert(ast, (stats.bytes_in + stats.imported_bytes_in + merged_length) as u32);
     // utf-8 css: the offsets are byte offsets, the length of the css is reported in utf-16 code units
-    stats.bytes_in = a.utf16_offset(source_index as usize, stats.bytes_in as usize) as u64 + stats.imported_bytes_in;
-    a.release_source_codes(source_index as usize);
+    stats.bytes_in = a.utf16_offset(first_source_index as usize, stats.bytes_in as usize) as u64 + stats.imported_bytes_in + merged_bytes_in;
+    a.release_source_codes(first_source_index as usize);
     let mut end_time = now();
     stats.parse = Millis(end_parse_time - start_time);
     stats.minify = Millis(end_time - end_parse_time);
@@ -400,8 +457,44 @@ async fn do_parse_impl(tokenizer: Tokenizer, options: ParserOptions, arena: Opti
     Ok(result)
 }
 
+/// drop the `@import` rules of an input that follows the first one, when the imports are not resolved: an `@import` is
+/// only valid in the first input. the `@import` rules that are not at the beginning of their input are already invalid
+fn drop_input_imports(arena: &AstArena, imports: &[u32], source: Option<&Rc<SourceFile>>, errors: &mut Vec<ErrorDescription>) {
+    for &node in imports {
+        if arena.parents.get(node) != 0 && (arena.flags.get(node) & EnumAstNodeStatus::StateMask) == EnumAstNodeStatus::Validated {
+            let mut error = ErrorDescription::drop("@import is only valid in the first input: set resolveImport: true to resolve it".to_string());
+            error.location = source.map(|source| {
+                let (line, column) = source.line_starts.borrow().get_offsets(arena.get_span_start(node));
+                (source.file.clone(), line, column)
+            });
+            errors.push(error);
+            arena.release(Some(node), true);
+        }
+    }
+}
+
+/// drop the `@import` rules of a stylesheet that is merged into another stylesheet: they would follow the rules of the
+/// stylesheet, an `@import` is only valid in the first input. the imports that are resolved (`resolveImport`) are
+/// already replaced with the imported stylesheet
+pub fn drop_merged_imports(arena: &AstArena, ast: u32, source: Option<&Rc<SourceFile>>, errors: &mut Vec<ErrorDescription>) {
+    let mut node = arena.first_child.get(ast);
+    while node != 0 {
+        let next = arena.next_sibling.get(node);
+        if arena.data_types.get(node) == EnumToken::AtRuleNodeType && arena.string_equals_ignore_case(arena.name.get(node), "import") {
+            let mut error = ErrorDescription::drop("@import is only valid in the first input: set resolveImport: true to resolve it".to_string());
+            error.location = source.map(|source| {
+                let (line, column) = source.line_starts.borrow().get_offsets(arena.get_span_start(node));
+                (source.file.clone(), line, column)
+            });
+            errors.push(error);
+            arena.release(Some(node), true);
+        }
+        node = next;
+    }
+}
+
 /// load a file with the host loader: the source file and the input
-async fn load_source(host: &Rc<dyn Host>, options: &ParserOptions, absolute: &str, relative: &str, current: &str) -> Result<(Rc<SourceFile>, CssInput), HostError> {
+async fn load_source(host: &Rc<dyn Host>, options: &ParserOptions, absolute: &str, relative: &str, current: &str, file: &str) -> Result<(Rc<SourceFile>, CssInput), HostError> {
     let load = options.load.ok_or_else(|| HostError("no loader".into()))?;
     let mut src = PlainObject::new();
     src.set("absolute", absolute);
@@ -412,7 +505,7 @@ async fn load_source(host: &Rc<dyn Host>, options: &ParserOptions, absolute: &st
         HostValue::Bytes(b) => (CssInput::Bytes(b), Rc::from("")),
         other => return Err(HostError(format!("unexpected load result {:?}", other))),
     };
-    let source = SourceFile::new(text, Vec::new(), Some(Rc::from(relative)));
+    let source = SourceFile::new(text, Vec::new(), Some(Rc::from(file)));
     if let Some(map) = &options.sources_map {
         map.borrow_mut().insert(source.id, source.clone());
     }
@@ -421,7 +514,7 @@ async fn load_source(host: &Rc<dyn Host>, options: &ParserOptions, absolute: &st
 
 /// resolve the `@import` rules: the imported stylesheets are parsed in the same arena (concurrently, like
 /// `Promise.all()`)
-async fn resolve_imports(arena: &Rc<AstArena>, imports: &[u32], options: &ParserOptions, host: &Rc<dyn Host>, stats: &mut ParseResultStats, errors: &mut Vec<ErrorDescription>) {
+async fn resolve_imports(arena: &Rc<AstArena>, imports: &[u32], options: &ParserOptions, host: &Rc<dyn Host>, stats: &mut ParseResultStats, errors: &mut Vec<ErrorDescription>) -> Result<(), HostError> {
     let a = &**arena;
     let mut tasks: Vec<Pin<Box<dyn Future<Output = (u32, Result<ParseResult, HostError>)>>>> = Vec::new();
     for &node in imports {
@@ -446,15 +539,30 @@ async fn resolve_imports(arena: &Rc<AstArena>, imports: &[u32], options: &Parser
             };
             let src = resolve(&url, &base, None);
             let result = async {
-                let (source, input) = load_source(&host, &options, &src.absolute, &src.relative, ".").await?;
+                // the files being imported, from the stylesheet to the file of the @import: a file that imports one of
+                // them is a circular import. the paths are normalized by resolve()
+                let mut chain: Vec<String> = options
+                    .import_chain
+                    .clone()
+                    .unwrap_or_else(|| options.src.iter().filter(|s| !s.is_empty()).cloned().collect());
+                if chain.contains(&src.absolute) {
+                    chain.push(src.absolute.clone());
+                    return Err(HostError(format!("{}{}", CIRCULAR_IMPORT, chain.join(" -> "))));
+                }
+                let (source, input) = load_source(&host, &options, &src.absolute, &src.relative, ".", &src.absolute).await?;
                 let parse_info = create_parse_info(Some(&input), source);
-                let child_src = resolve(&url, options.src.as_deref().filter(|s| !s.is_empty()).or(options.cwd.as_deref()).unwrap_or(""), None).relative;
+                chain.push(src.absolute.clone());
                 let child_options = ParserOptions {
                     minify: Some(false),
                     set_parent: Some(false),
                     features: Some(options.features.unwrap_or(Features::DEFAULT) & !Features::MIXINS),
-                    src: Some(child_src),
+                    // the file that is loaded: its imports are resolved against its directory
+                    src: Some(src.absolute.clone()),
+                    import_chain: Some(chain),
                     source: None,
+                    // the inputs of an array are merged into the stylesheet, not into the imported file
+                    inputs: None,
+                    input_start: None,
                     ..options.clone()
                 };
                 do_parse(Tokenizer::new(parse_info), child_options, Some(arena), host.clone()).await
@@ -476,6 +584,8 @@ async fn resolve_imports(arena: &Rc<AstArena>, imports: &[u32], options: &Parser
                 }
                 errors.extend(root.errors);
             }
+            // a circular import is not recoverable: the parse is rejected
+            Err(error) if error.0.starts_with(CIRCULAR_IMPORT) => return Err(error),
             Err(error) => {
                 let mut e = ErrorDescription::ignore(format!("doParse: {}", error.0));
                 e.error = Some(error.0);
@@ -483,7 +593,12 @@ async fn resolve_imports(arena: &Rc<AstArena>, imports: &[u32], options: &Parser
             }
         }
     }
+    Ok(())
 }
+
+/// the message of a circular import (`CircularImportError`): a file imports a file that is being imported. the parse
+/// is rejected
+pub const CIRCULAR_IMPORT: &str = "circular @import: ";
 
 /// run futures concurrently: the results are returned in the completion order (`Promise.all()` callbacks)
 async fn join_all<T>(mut futures: Vec<Pin<Box<dyn Future<Output = T>>>>) -> Vec<T> {
@@ -536,6 +651,10 @@ struct ParsedVisitors {
     all: Vec<HostDef>,
     pre_all: Vec<HostDef>,
     post_all: Vec<HostDef>,
+    /// `Value`: the tokens of the values, not the nodes
+    value: Vec<HostDef>,
+    pre_value: Vec<HostDef>,
+    post_value: Vec<HostDef>,
 }
 
 /// `typeof value.type == "number" && (value.type & (WalkerEvent.Enter | WalkerEvent.Leave)) != 0`: the events are flags
@@ -563,6 +682,9 @@ fn parse_visitors(def: &HostDef, errors: &mut Vec<ErrorDescription>) -> ParsedVi
     let mut all: Vec<HostDef> = Vec::new();
     let mut pre_all: Vec<HostDef> = Vec::new();
     let mut post_all: Vec<HostDef> = Vec::new();
+    let mut value_handlers: Vec<HostDef> = Vec::new();
+    let mut pre_value: Vec<HostDef> = Vec::new();
+    let mut post_value: Vec<HostDef> = Vec::new();
     let mut values: HandlerMap = Vec::new();
     let mut pre_values: HandlerMap = Vec::new();
     let mut post_values: HandlerMap = Vec::new();
@@ -583,11 +705,16 @@ fn parse_visitors(def: &HostDef, errors: &mut Vec<ErrorDescription>) -> ParsedVi
                 _ => {}
             }
         }
+        // several handlers for a key: `{ Declaration: [handler, { type: WalkerEvent.Enter, handler }] }`
+        if let HostDef::Array(items) = &value {
+            visitors.extend(items.iter().map(|item| (key.clone(), item.clone())));
+            continue;
+        }
         let invalid = |errors: &mut Vec<ErrorDescription>| errors.push(ErrorDescription::ignore(format!("doParse: visitor.{} is not a valid key name", key)));
         if let Some(token) = EnumToken::value(&key) {
             match &value {
                 HostDef::Fn { .. } => map_push(&mut values, MapKey::Token(token), value.clone()),
-                v if v.is_object() || matches!(v, HostDef::Null) => {
+                v if v.is_object() => {
                     let event = v.get("type").and_then(walker_event);
                     if let (Some(event), Some(handler)) = (event.filter(|_| v.get("handler").is_some()), v.get("handler")) {
                         if event & WalkerEvent::Enter != 0 {
@@ -620,32 +747,38 @@ fn parse_visitors(def: &HostDef, errors: &mut Vec<ErrorDescription>) -> ParsedVi
                 }
                 _ => invalid(errors),
             }
-        } else if &*key == "All" || &*key == "visitor" {
+        } else if &*key == "All" || &*key == "visitor" || &*key == "Value" {
+            // `Value` visits the tokens of the values, `All` and `visitor` every node and token
+            let (handlers, pre, post) = if &*key == "Value" {
+                (&mut value_handlers, &mut pre_value, &mut post_value)
+            } else {
+                (&mut all, &mut pre_all, &mut post_all)
+            };
             match &value {
-                HostDef::Fn { .. } => set_add(&mut all, value.clone()),
+                HostDef::Fn { .. } => set_add(handlers, value.clone()),
                 v if v.is_object() => {
                     let event = v.get("type").and_then(walker_event);
                     if let (Some(event), Some(handler)) = (event.filter(|_| v.get("handler").is_some()), v.get("handler")) {
                         if event & WalkerEvent::Enter != 0 {
-                            set_add(&mut pre_all, handler.clone());
+                            set_add(pre, handler.clone());
                         }
                         if event & WalkerEvent::Leave != 0 {
-                            set_add(&mut post_all, handler.clone());
+                            set_add(post, handler.clone());
                         }
                     }
                 }
-                _ => {}
+                _ => invalid(errors),
             }
         } else {
             invalid(errors);
         }
     }
-    let include_tokens = !pre_values.is_empty() || !values.is_empty() || !post_values.is_empty() || !all.is_empty() || !pre_all.is_empty() || !post_all.is_empty();
+    let include_tokens = !pre_values.is_empty() || !values.is_empty() || !post_values.is_empty() || !all.is_empty() || !pre_all.is_empty() || !post_all.is_empty() || !value_handlers.is_empty() || !pre_value.is_empty() || !post_value.is_empty();
     let all_handlers: Vec<HandlerMap> = [pre_visitors_map, pre_values, visitors_map, values, post_visitors_map, post_values]
         .into_iter()
         .filter(|m| !m.is_empty())
         .collect();
-    ParsedVisitors { all_handlers, include_tokens, all, pre_all, post_all }
+    ParsedVisitors { all_handlers, include_tokens, all, pre_all, post_all, value: value_handlers, pre_value, post_value }
 }
 
 /// convert a visitor result to node ids
@@ -667,87 +800,123 @@ fn visitor_result(arena: &AstArena, host: &Rc<dyn Host>, replacement: &HostValue
     }
 }
 
+/// a handler of the nodes of a type
+enum VisitorStep<'a> {
+    /// the id of a callback
+    Fn(u32),
+    /// the callbacks of a declaration or an at-rule by camelized name
+    ByName(&'a HostDef),
+}
+
+/// the handlers of the nodes of a type, in the order of their calls. `is_value`: the node is a token of a value
+fn visitor_steps(visitors: &ParsedVisitors, node_type: u8, is_value: bool) -> Vec<VisitorStep<'_>> {
+    let mut steps = Vec::new();
+    let push_fn = |steps: &mut Vec<VisitorStep>, handler: &HostDef| {
+        if let HostDef::Fn { id, .. } = handler {
+            steps.push(VisitorStep::Fn(*id));
+        }
+    };
+    let generic_key: Option<&'static str> = match node_type {
+        EnumToken::DeclarationNodeType => Some("Declaration"),
+        EnumToken::AtRuleNodeType => Some("AtRule"),
+        EnumToken::KeyframesAtRuleNodeType => Some("KeyframesAtRule"),
+        EnumToken::KeyframesRuleNodeType => Some("KeyframesRule"),
+        EnumToken::RuleNodeType => Some("Rule"),
+        _ => None,
+    };
+    let has_name = matches!(node_type, EnumToken::DeclarationNodeType | EnumToken::AtRuleNodeType | EnumToken::KeyframesAtRuleNodeType);
+    for handler in &visitors.pre_all {
+        push_fn(&mut steps, handler);
+    }
+    if is_value {
+        for handler in &visitors.pre_value {
+            push_fn(&mut steps, handler);
+        }
+    }
+    for handler in &visitors.all {
+        push_fn(&mut steps, handler);
+    }
+    if is_value {
+        for handler in &visitors.value {
+            push_fn(&mut steps, handler);
+        }
+    }
+    for map in &visitors.all_handlers {
+        if let Some((_, list)) = generic_key.and_then(|generic| map.iter().find(|(k, _)| *k == MapKey::Name(generic))) {
+            for handler in list {
+                if handler.is_fn() {
+                    push_fn(&mut steps, handler);
+                } else if has_name {
+                    steps.push(VisitorStep::ByName(handler));
+                }
+            }
+        }
+        // parse_visitors() only records functions for the token types
+        if let Some((_, list)) = map.iter().find(|(k, _)| *k == MapKey::Token(node_type)) {
+            for handler in list {
+                push_fn(&mut steps, handler);
+            }
+        }
+    }
+    if is_value {
+        for handler in &visitors.post_value {
+            push_fn(&mut steps, handler);
+        }
+    }
+    for handler in &visitors.post_all {
+        push_fn(&mut steps, handler);
+    }
+    steps
+}
+
 async fn apply_visitors(arena: &Rc<AstArena>, ast: u32, visitor: &HostDef, errors: &mut Vec<ErrorDescription>, host: &Rc<dyn Host>, is_sync: bool) -> Result<(), HostError> {
     let a = &**arena;
     let visitors = parse_visitors(visitor, errors);
-    let mut nodes: Vec<u32> = vec![ast];
-    let enqueue = |node: u32, nodes: &mut Vec<u32>| {
+    // the nodes to visit, and true for the tokens of the values: a comment token and a comment node have the same type
+    let mut nodes: Vec<(u32, bool)> = vec![(ast, false)];
+    let enqueue = |node: u32, nodes: &mut Vec<(u32, bool)>| {
         if a.flags.get(node) & EnumAstNodeStatus::HasChildren != 0 {
             let mut child = a.last_child.get(node);
             while child != 0 {
-                nodes.push(child);
+                nodes.push((child, false));
                 child = a.previous_sibling.get(child);
             }
         }
         if visitors.include_tokens && !matches!(a.data_types.get(node), EnumToken::RuleNodeType | EnumToken::KeyframesRuleNodeType) {
             let values = a.sub_tokens(node);
-            nodes.extend(values.iter().rev());
+            nodes.extend(values.iter().rev().map(|&token| (token, true)));
         }
     };
-    while let Some(node) = nodes.pop() {
+    // the handlers of a node type do not change: they are collected for the first node of the type, for the nodes and
+    // for the tokens of the values
+    let mut steps_by_type: Vec<Option<Vec<VisitorStep>>> = (0..512).map(|_| None).collect();
+    let mut handlers: Vec<u32> = Vec::new();
+    while let Some((node, is_value)) = nodes.pop() {
         let node_type = a.data_types.get(node);
-        let mut handlers: Vec<u32> = Vec::new();
-        let push_fn = |handlers: &mut Vec<u32>, d: &HostDef| {
-            if let HostDef::Fn { id, .. } = d {
-                handlers.push(*id);
-            }
-        };
-        for h in &visitors.pre_all {
-            push_fn(&mut handlers, h);
-        }
-        let generic_key: Option<&'static str> = match node_type {
-            EnumToken::DeclarationNodeType => Some("Declaration"),
-            EnumToken::AtRuleNodeType => Some("AtRule"),
-            EnumToken::KeyframesAtRuleNodeType => Some("KeyframesAtRule"),
-            EnumToken::KeyframesRuleNodeType => Some("KeyframesRule"),
-            EnumToken::RuleNodeType => Some("Rule"),
-            _ => None,
-        };
-        let key_name: Option<String> = match node_type {
-            EnumToken::DeclarationNodeType | EnumToken::AtRuleNodeType => Some(camelize(&a.get_name(node))),
-            EnumToken::KeyframesAtRuleNodeType => Some(camelize(&a.get_value(node))),
-            _ => None,
-        };
-        for h in &visitors.all {
-            push_fn(&mut handlers, h);
-        }
-        let keyed = |handler: &HostDef| key_name.as_deref().and_then(|k| handler.get(k)).filter(|h| h.is_fn()).cloned();
-        for map in &visitors.all_handlers {
-            if let Some(generic) = generic_key {
-                if let Some((_, list)) = map.iter().find(|(k, _)| *k == MapKey::Name(generic)) {
-                    for handler in list {
-                        if handler.is_fn() {
-                            push_fn(&mut handlers, handler);
-                        } else if let Some(h) = keyed(handler) {
-                            push_fn(&mut handlers, &h);
-                        }
+        let steps = steps_by_type[node_type as usize + if is_value { 256 } else { 0 }]
+            .get_or_insert_with(|| visitor_steps(&visitors, node_type, is_value));
+        handlers.clear();
+        // the camelized name of the node: only read by the maps of handlers by name
+        let mut key_name: Option<String> = None;
+        for step in steps.iter() {
+            match step {
+                VisitorStep::Fn(id) => handlers.push(*id),
+                VisitorStep::ByName(map) => {
+                    let key = key_name.get_or_insert_with(|| match node_type {
+                        EnumToken::KeyframesAtRuleNodeType => camelize(&a.get_value(node)),
+                        _ => camelize(&a.get_name(node)),
+                    });
+                    if let Some(HostDef::Fn { id, .. }) = map.get(key) {
+                        handlers.push(*id);
                     }
                 }
             }
-            if let Some((_, list)) = map.iter().find(|(k, _)| *k == MapKey::Token(node_type)) {
-                for handler in list {
-                    if handler.is_fn() {
-                        push_fn(&mut handlers, handler);
-                    } else if let HostDef::Array(items) = handler {
-                        for h in items {
-                            push_fn(&mut handlers, h);
-                        }
-                    } else if let Some(h) = handler.get("handler").filter(|h| h.is_fn()) {
-                        push_fn(&mut handlers, h);
-                    } else if let Some(h) = keyed(handler) {
-                        push_fn(&mut handlers, &h);
-                    }
-                }
-            }
-        }
-        for h in &visitors.post_all {
-            push_fn(&mut handlers, h);
         }
         let mut replacement = HostValue::Null;
         let mut replaced: Option<Vec<u32>> = None;
         if !handlers.is_empty() {
-            for callable in handlers {
-                let result = host.call(callable, Some(arena), vec![HostValue::Number(node as f64)]);
+            for &callable in &handlers {
+                let result = host.call_node(callable, arena, node);
                 replacement = if is_sync { result? } else { await_host(result).await? };
                 if replacement.is_nullish() {
                     continue;
@@ -1020,6 +1189,16 @@ fn unquote(s: &str) -> String {
     }
 }
 
+/// the names of `composes: <name>+ [from <file> | global]`. the other tokens are not class names: the whitespace, the
+/// comments, the commas, `!important`, the numbers, the strings, ...
+fn composed_names(arena: &AstArena, composes: u32) -> Vec<u32> {
+    arena
+        .field_tokens(composes, TokenField::L)
+        .into_iter()
+        .filter(|&x| matches!(arena.data_types.get(x), EnumToken::IdenTokenType | EnumToken::DashedIdenTokenType) || is_ident_color(arena, x))
+        .collect()
+}
+
 /// `[...new Set([...a.split(" "), ...b])].join(" ")`
 fn merge_names(current: &str, more: &[String]) -> String {
     let mut out: Vec<String> = Vec::new();
@@ -1037,16 +1216,27 @@ const ANIMATION_KEYWORDS: [&str; 27] = [
     "jump-both", "start", "end", "inherit", "initial", "unset",
 ];
 
-const GRID_PROPERTIES: [&str; 9] = [
+const GRID_PROPERTIES: [&str; 11] = [
     "grid-column",
     "grid-column-start",
     "grid-column-end",
     "grid-row",
     "grid-row-start",
     "grid-row-end",
+    "grid",
+    "grid-area",
     "grid-template",
     "grid-template-columns",
     "grid-template-rows",
+];
+
+/// the grid properties that contain the names of the areas, in strings
+const GRID_AREAS_PROPERTIES: [&str; 3] = ["grid", "grid-template", "grid-template-areas"];
+
+/// the keywords of the grid properties that are not scoped by the css modules: they are not the name of an area or a line
+const GRID_KEYWORDS: [&str; 15] = [
+    "auto", "auto-fill", "auto-fit", "auto-flow", "dense", "max-content", "min-content", "none", "span", "subgrid", "inherit",
+    "initial", "revert", "revert-layer", "unset",
 ];
 
 async fn process_module(result: &mut ParseResult, options: &ParserOptions, host: &Rc<dyn Host>, is_sync: bool) -> Result<(), HostError> {
@@ -1123,7 +1313,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
         }
     }
     if settings.scoped & Scope::Shortest != 0 {
-        settings.generator = if is_sync { Generator::Sync } else { Generator::Short };
+        settings.generator = Generator::Short;
     }
     settings.file_path = file_path.clone();
     settings.pattern = match pattern.filter(|p| !p.is_empty()) {
@@ -1137,7 +1327,9 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
         }
     };
     let mut global: crate::utils::fx::HashSet<u32> = std::collections::HashSet::default();
-    let mut processed: crate::utils::fx::HashSet<u32> = std::collections::HashSet::default();
+    let mut global_rules: crate::utils::fx::HashSet<u32> = std::collections::HashSet::default();
+    // not needed: the walker visits a token once
+    // let mut processed: crate::utils::fx::HashSet<u32> = std::collections::HashSet::default();
     let mut import_mapping: Vec<(String, StrMap)> = Vec::new();
     let mut css_variables_map: HashMap<String, Vec<(String, u32)>> = HashMap::default();
     let mut imported_css_variables: Vec<(String, u32)> = Vec::new();
@@ -1160,7 +1352,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
             let string_token = a.find_token(node, |ar, x| ar.data_types.get(x) == EnumToken::StringTokenType).unwrap_or(0);
             let url = unquote(&s(a.string_value.get(string_token)));
             let resolved = resolve(&url, &dirname(&src), Some(&cwd));
-            let (source, input) = load_source(host, options, &resolved.absolute, &resolved.relative, "").await?;
+            let (source, input) = load_source(host, options, &resolved.absolute, &resolved.relative, "", &resolved.relative).await?;
             let parse_info = create_parse_info(Some(&input), source.clone());
             let child_options = ParserOptions {
                 source: Some(source),
@@ -1222,7 +1414,8 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
             }
             let name = s(a.name.get(node));
             if equals_ignore_case("composes", &name) {
-                let compose_selectors: Vec<u32> = a.token_iter(node).filter(|&x| t(x) == EnumToken::ComposesSelectorNodeType).collect();
+                let compose_selectors: Vec<u32> =
+                    a.token_iter(node).filter(|&x| t(x) == EnumToken::ComposesSelectorNodeType && !composed_names(a, x).is_empty()).collect();
                 let mut parent_rule = parent;
                 while parent_rule != 0 && t(parent_rule) != EnumToken::RuleNodeType {
                     parent_rule = a.parents.get(parent_rule);
@@ -1235,10 +1428,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                 let resolved_src = resolve(&src, &cwd, None);
                 for token in compose_selectors {
                     if !a.has_field(token, TokenField::R) {
-                        for rule in a.field_tokens(token, TokenField::L) {
-                            if matches!(t(rule), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType) {
-                                continue;
-                            }
+                        for rule in composed_names(a, token) {
                             let rv = s(a.string_value.get(rule));
                             if !mapping.has(&rv) {
                                 let value = settings.scoped_name(host, &rv, &settings.file_path).await?;
@@ -1270,7 +1460,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                         }
                         let url = unquote(&s(a.string_value.get(a.field(token, TokenField::R))));
                         let resolved = resolve(&url, &dirname(&src), Some(&cwd));
-                        let (source, input) = load_source(host, options, &resolved.absolute, &resolved.relative, "").await?;
+                        let (source, input) = load_source(host, options, &resolved.absolute, &resolved.relative, "", &resolved.relative).await?;
                         let child_source = SourceFile::new(Rc::from(""), Vec::new(), Some(Rc::from(resolved.relative.as_str())));
                         let _ = source;
                         let parse_info = create_parse_info(Some(&input), child_source);
@@ -1290,10 +1480,6 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                         let mut root_rev = root.rev_mapping.take().unwrap_or_default();
                         if !root_mapping.is_empty() && !import_mapping.iter().any(|(k, _)| *k == src_index) {
                             import_mapping.push((src_index.clone(), StrMap::default()));
-                        } else if !root_mapping.is_empty() {
-                            if let Some(entry) = import_mapping.iter_mut().find(|(k, _)| *k == src_index) {
-                                entry.1 = StrMap::default();
-                            }
                         }
                         if parent_rule != 0 {
                             for tk in a.token_iter(parent_rule) {
@@ -1301,10 +1487,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                                     let val: String = s(a.string_value.get(tk)).chars().skip(1).collect();
                                     if let Some(key) = rev_mapping.get(&val).map(String::from) {
                                         let mut values: Vec<String> = Vec::new();
-                                        for iden in a.field_tokens(token, TokenField::L) {
-                                            if !matches!(t(iden), EnumToken::IdenTokenType | EnumToken::DashedIdenTokenType) {
-                                                continue;
-                                            }
+                                        for iden in composed_names(a, token) {
                                             let iv = s(a.string_value.get(iden));
                                             if !root_mapping.has(&iv) {
                                                 let value = settings.scoped_name(host, &iv, &src_index).await?;
@@ -1315,8 +1498,12 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                                             let mapped = root_mapping.get(&iv).unwrap().to_string();
                                             match import_mapping.iter_mut().find(|(k, _)| *k == src_index) {
                                                 Some(entry) => entry.1.set(&iv, mapped.clone()),
-                                                // typescript: `importMapping[srcIndex][...]` throws when the entry is missing
-                                                None => return Err(HostError("Cannot set properties of undefined".into())),
+                                                // the file may not contain a class name
+                                                None => {
+                                                    let mut entry = StrMap::default();
+                                                    entry.set(&iv, mapped.clone());
+                                                    import_mapping.push((src_index.clone(), entry));
+                                                }
                                             }
                                             values.push(mapped);
                                         }
@@ -1326,26 +1513,21 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                                 }
                             }
                         }
-                    } else if t(a.field(token, TokenField::R)) == EnumToken::IdenTokenType && parent_rule != 0 {
+                    } else if parent_rule != 0 {
                         let from = a.field(token, TokenField::R);
-                        if equals_ignore_case("global", &s(a.string_value.get(from))) {
+                        if t(from) == EnumToken::IdenTokenType && equals_ignore_case("global", &s(a.string_value.get(from))) {
                             for tk in a.token_iter(parent_rule) {
                                 if t(tk) == EnumToken::ClassSelectorTokenType {
                                     let val: String = s(a.string_value.get(tk)).chars().skip(1).collect();
                                     if let Some(key) = rev_mapping.get(&val).map(String::from) {
-                                        let composed: Vec<String> = a
-                                            .field_tokens(token, TokenField::L)
-                                            .into_iter()
-                                            .filter(|&c| t(c) == EnumToken::IdenTokenType)
-                                            .map(|c| s(a.string_value.get(c)))
-                                            .collect();
+                                        let composed: Vec<String> = composed_names(a, token).into_iter().map(|c| s(a.string_value.get(c))).collect();
                                         let merged = merge_names(mapping.get(&key).unwrap_or(""), &composed);
                                         mapping.set(&key, merged);
                                     }
                                 }
                             }
                         } else {
-                            result.errors.push(ErrorDescription::drop(format!("composes '{}' is not supported", s(a.string_value.get(from)))).with_node(node));
+                            result.errors.push(ErrorDescription::drop(format!("composes '{}' is not supported", render_value_default(a, from))).with_node(node));
                         }
                     }
                 }
@@ -1355,7 +1537,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
             if GRID_PROPERTIES.contains(&name.as_str()) {
                 let mut values = ValueWalker::of_node(a, node, WalkerValueOptions::default(), false);
                 while let Some(value) = values.next(a) {
-                    if t(value) != EnumToken::IdenTokenType {
+                    if t(value) != EnumToken::IdenTokenType || GRID_KEYWORDS.contains(&s(a.lower_string_id(a.string_value.get(value))).as_str()) {
                         continue;
                     }
                     let mut iden = s(a.string_value.get(value));
@@ -1371,17 +1553,20 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                         let generated = settings.scoped_name(host, &iden, &settings.file_path).await?;
                         mapping.set(&iden, generated.clone());
                         rev_mapping.set(&generated, iden.clone());
-                        if !suffix.is_empty() {
-                            iden.push_str(suffix);
-                            if !mapping.has(&iden) {
-                                mapping.set(&iden, format!("{}{}", generated, suffix));
-                                rev_mapping.set(&format!("{}{}", generated, suffix), iden.clone());
-                            }
+                    }
+                    // the lines `foo-start` and `foo-end` are named after the area `foo`
+                    let scoped_name = format!("{}{}", mapping.get(&iden).unwrap_or("undefined"), suffix);
+                    if !suffix.is_empty() {
+                        iden.push_str(suffix);
+                        if !mapping.has(&iden) {
+                            mapping.set(&iden, scoped_name.clone());
+                            rev_mapping.set(&scoped_name, iden);
                         }
                     }
-                    a.string_value.set(value, a.intern_string(mapping.get(&iden).unwrap_or("undefined")));
+                    a.string_value.set(value, a.intern_string(&scoped_name));
                 }
-            } else if name == "grid-template-areas" || name == "grid-template" {
+            }
+            if GRID_AREAS_PROPERTIES.contains(&name.as_str()) {
                 for token in a.token_iter(node) {
                     if t(token) == EnumToken::StringTokenType {
                         let str = s(a.string_value.get(token));
@@ -1434,14 +1619,18 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                     }
                 }
             }
-        } else if node_type == EnumToken::RuleNodeType {
-            let mut tokens = parse_string(a, &s(a.name.get(node)));
-            let mut ignored = Vec::new();
-            match_selector_syntax(a, &mut tokens, &mut ignored, options, true);
-            trim_array(a, &mut tokens);
-            a.set_token_list(node, &tokens);
+        } else if node_type == EnumToken::RuleNodeType || is_scope_at_rule(a, node) {
+            if node_type == EnumToken::RuleNodeType {
+                let mut tokens = parse_string(a, &s(a.name.get(node)));
+                let mut ignored = Vec::new();
+                match_selector_syntax(a, &mut tokens, &mut ignored, options, true);
+                trim_array(a, &mut tokens);
+                a.set_token_list(node, &tokens);
+                collect_global_tokens(a, node, &tokens, &mut global, &mut global_rules);
+            } else {
+                set_scope_tokens(a, node, options, &mut global, &mut global_rules);
+            }
             let mut has_id_or_class = false;
-            let mut global_tokens: Vec<u32> = Vec::new();
             let mut values = ValueWalker::of_node(
                 a,
                 node,
@@ -1461,9 +1650,7 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                             let val = ar.resolve_string(ar.lower_string_id(ar.string_value.get(value)));
                             if val == ":global" || val == ":local" {
                                 let children = ar.tokens(value);
-                                if val == ":global" {
-                                    global_tokens.extend(children.iter().copied());
-                                }
+                                set_global_tokens(a, &children, &mut global, val == ":global");
                                 a.replace_child(value, &children);
                                 return WalkerValueResult::Tokens(children);
                             }
@@ -1479,14 +1666,18 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                 visited.push(value);
             }
             drop(values);
-            global.extend(global_tokens);
             for value in visited {
+                // an id is parsed as a color: `#abc`, see parse_selector()
+                if t(value) == EnumToken::ColorTokenType && a.resolve_string(a.string_value.get(value)).starts_with('#') {
+                    a.data_types.set(value, EnumToken::HashTokenType);
+                }
                 if matches!(t(value), EnumToken::HashTokenType | EnumToken::ClassSelectorTokenType) {
                     has_id_or_class = true;
                 }
-                if !processed.insert(value) {
-                    continue;
-                }
+                // not reachable: the walker visits a token once
+                // if !processed.insert(value) {
+                //     continue;
+                // }
                 if matches!(t(value), EnumToken::PseudoClassTokenType | EnumToken::PseudoElementTokenType | EnumToken::PseudoClassFuncTokenType) {
                     continue;
                 }
@@ -1503,6 +1694,11 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
                     }
                     a.string_value.set(value, a.intern_string(&format!(".{}", mapping.get(&val).unwrap())));
                 }
+            }
+            if node_type != EnumToken::RuleNodeType {
+                let rendered = render_tokens(a, &a.tokens(node), Some(options));
+                a.string_value.set(node, a.intern_string(&rendered));
+                continue;
             }
             if settings.scoped & Scope::Pure != 0 && !has_id_or_class {
                 let (line, column) = options.source.as_ref().map_or((0, 0), |s| s.line_starts.borrow().get_offsets(a.get_span_start(node)));
@@ -1537,20 +1733,14 @@ async fn process_module(result: &mut ParseResult, options: &ParserOptions, host:
         }
     }
     if settings.naming & Case::IgnoreCase == 0 {
-        if is_sync {
-            // typescript (`doParseSync()`): the mapping is reset before it is iterated
-            rev_mapping = StrMap::default();
-            mapping = StrMap::default();
-        } else {
-            let mut renamed = StrMap::default();
-            rev_mapping = StrMap::default();
-            for (key, value) in mapping.entries() {
-                let key_name = get_key_name(key, settings.naming);
-                renamed.set(&key_name, value.clone());
-                rev_mapping.set(value, key_name);
-            }
-            mapping = renamed;
+        let mut renamed = StrMap::default();
+        rev_mapping = StrMap::default();
+        for (key, value) in mapping.entries() {
+            let key_name = get_key_name(key, settings.naming);
+            renamed.set(&key_name, value.clone());
+            rev_mapping.set(value, key_name);
         }
+        mapping = renamed;
     }
     result.mapping = Some(mapping);
     result.rev_mapping = Some(rev_mapping);
@@ -1564,5 +1754,84 @@ fn set_pair(list: &mut Vec<(String, u32)>, key: &str, value: u32) {
     match list.iter_mut().find(|(k, _)| k == key) {
         Some(entry) => entry.1 = value,
         None => list.push((key.to_string(), value)),
+    }
+}
+
+/// record that the tokens and their children are global, or local: the names of the global selectors are not scoped
+fn set_global_tokens(arena: &AstArena, tokens: &[u32], global: &mut crate::utils::fx::HashSet<u32>, is_global: bool) {
+    for &token in tokens {
+        if is_global {
+            global.insert(token);
+        } else {
+            global.remove(&token);
+        }
+        if arena.first_token.get(token) != 0 {
+            set_global_tokens(arena, &arena.tokens(token), global, is_global);
+        }
+    }
+}
+
+/// true if the node is `@scope`: its prelude contains selectors
+fn is_scope_at_rule(arena: &AstArena, node: u32) -> bool {
+    arena.data_types.get(node) == EnumToken::AtRuleNodeType && arena.string_equals_ignore_case(arena.name.get(node), "scope")
+}
+
+/// parse the prelude of `@scope`: the tokens are parsed from its value because `&` was replaced when the nested rules
+/// were expanded. the parentheses and the selectors are siblings, see parse_scope_selector()
+///
+/// - `global`: the global tokens
+/// - `global_rules`: the rules whose selectors end in the global scope
+fn set_scope_tokens(arena: &AstArena, node: u32, options: &ParserOptions, global: &mut crate::utils::fx::HashSet<u32>, global_rules: &mut crate::utils::fx::HashSet<u32>) {
+    let mut tokens = Vec::new();
+    let value = arena.resolve_string(arena.string_value.get(node)).to_string();
+    for token in parse_string(arena, &value) {
+        if arena.data_types.get(token) != EnumToken::ParensTokenType {
+            tokens.push(token);
+            continue;
+        }
+        let mut selector = arena.tokens(token);
+        let mut ignored = Vec::new();
+        match_selector_syntax(arena, &mut selector, &mut ignored, options, true);
+        trim_array(arena, &mut selector);
+        collect_global_tokens(arena, node, &selector, global, global_rules);
+        tokens.push(arena.create_token(EnumToken::StartParensTokenType, crate::ast::arena::TokenValue::None, None));
+        tokens.extend(selector);
+        tokens.push(arena.create_token(EnumToken::EndParensTokenType, crate::ast::arena::TokenValue::None, None));
+    }
+    arena.set_token_list(node, &tokens);
+}
+
+/// record the tokens that follow the keyword `:global` in the selectors of a rule, until `:local` or the end of the
+/// selector: `:global .a :local .b`. the rules nested in a rule whose selectors end in the global scope are global:
+/// `:global { .a {} }`
+///
+/// - `global`: the global tokens
+/// - `global_rules`: the rules whose selectors end in the global scope
+fn collect_global_tokens(arena: &AstArena, rule: u32, tokens: &[u32], global: &mut crate::utils::fx::HashSet<u32>, global_rules: &mut crate::utils::fx::HashSet<u32>) {
+    let mut parent = arena.parents.get(rule);
+    while parent != 0 && arena.data_types.get(parent) != EnumToken::RuleNodeType {
+        parent = arena.parents.get(parent);
+    }
+    let inherited = global_rules.contains(&parent);
+    // every selector ends in the global scope
+    let mut global_rule = true;
+    let mut is_global = inherited;
+    for &token in tokens {
+        let typ = arena.data_types.get(token);
+        if typ == EnumToken::CommaTokenType {
+            global_rule &= is_global;
+            is_global = inherited;
+        } else if typ == EnumToken::PseudoClassTokenType || typ == EnumToken::PseudoElementTokenType {
+            if arena.string_equals_ignore_case(arena.string_value.get(token), ":global") {
+                is_global = true;
+            } else if arena.string_equals_ignore_case(arena.string_value.get(token), ":local") {
+                is_global = false;
+            }
+        } else if is_global {
+            set_global_tokens(arena, &[token], global, true);
+        }
+    }
+    if global_rule && is_global {
+        global_rules.insert(rule);
     }
 }

@@ -8,8 +8,7 @@
 // CSS_PARSER_NAPI_BUILD_FROM_SOURCE=1 when the package is installed. The install script builds it as well when the
 // platform has no prebuilt addon and cargo is installed.
 //
-// The same script is used by @tbela99/rust-css-parser-napi (glibc linux, macOS, windows) and by
-// @tbela99/rust-css-parser-napi-musl (musl linux, Alpine Linux): x64 and arm64.
+// The prebuilt addons: linux (glibc, and musl: Alpine Linux), macOS and windows, x64 and arm64.
 //
 // Environment:
 // - CSS_PARSER_NAPI_BINARY_PATH: the path of an addon to use instead (not verified)
@@ -137,13 +136,8 @@ export async function installAddon({ build = false, lazy = false } = {}) {
     }
 
     if (entry == null) {
-        const other = key.endsWith("-musl")
-            ? " Use @tbela99/rust-css-parser-napi-musl on musl libc (Alpine Linux)."
-            : name.endsWith("-musl")
-              ? " Use @tbela99/rust-css-parser-napi on this system."
-              : "";
         throw new Error(
-            `${name}: there is no prebuilt addon for ${key} (${Object.keys(addons).join(", ")}).${other} Build it ` +
+            `${name}: there is no prebuilt addon for ${key} (${Object.keys(addons).join(", ")}). Build it ` +
                 "from the sources (`node install.js --build`, the Rust toolchain is required), or use " +
                 "@tbela99/rust-css-parser-wasm.",
         );

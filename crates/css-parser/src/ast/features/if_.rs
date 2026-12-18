@@ -203,7 +203,7 @@ const ACCEPT: [u8; 1] = [EnumToken::DeclarationNodeType];
 
 impl ExpandIfFeature {
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
-        if options.has_feature(crate::ast::types::Features::IF_SYNTAX) {
+        if options.has_feature(crate::ast::types::Features::EXPAND_IF_SYNTAX) {
             features.push(Rc::new(RefCell::new(ExpandIfFeature)));
         }
     }

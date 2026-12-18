@@ -80,7 +80,8 @@ pub fn hwb2srgb(h: f64, w: f64, b: f64, alpha: Option<f64>) -> Vec<f64> {
         let g = js_round(gray * 10000.0) / 10000.0;
         return vec![g, g, g];
     }
-    let h_prime = (h % 360.0) / 60.0;
+    // the hue is an angle: -120deg and 600deg are 240deg
+    let h_prime = (((h % 360.0) + 360.0) % 360.0) / 60.0;
     let x = 1.0 - ((h_prime % 2.0) - 1.0).abs();
     let (r_chroma, g_chroma, b_chroma) = if (0.0..1.0).contains(&h_prime) {
         (1.0, x, 0.0)
@@ -136,7 +137,8 @@ pub fn hslvalues2srgbvalues(h: f64, s: f64, l: f64, a: Option<f64>) -> Vec<f64> 
     let s_norm = s / 100.0;
     let l_norm = l / 100.0;
     let chroma = (1.0 - (2.0 * l_norm - 1.0).abs()) * s_norm;
-    let h_prime = h / 60.0;
+    // the hue is an angle: -120deg and 600deg are 240deg
+    let h_prime = (((h % 360.0) + 360.0) % 360.0) / 60.0;
     let x = chroma * (1.0 - ((h_prime % 2.0) - 1.0).abs());
     let (r, g, b) = if (0.0..1.0).contains(&h_prime) {
         (chroma, x, 0.0)

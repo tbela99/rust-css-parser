@@ -235,7 +235,8 @@ impl<'a> ModelContext<'a> {
     /// the keyword of an identifier, lowercase. None if the token is not an identifier
     pub fn keyword(&self, token: Option<u32>) -> Option<String> {
         let token = token?;
-        if self.arena.data_types.get(token) != EnumToken::IdenTokenType {
+        // `none` is a constant that matches `<image>`: `background: none`
+        if self.arena.data_types.get(token) != EnumToken::IdenTokenType && !crate::syntax::constants::is_image_constant(self.arena, token) {
             return None;
         }
         Some(self.arena.with_string(self.arena.string_value.get(token), |s| lowercase(s).into_owned()))
@@ -318,11 +319,12 @@ impl<'a> ModelContext<'a> {
     }
 }
 
-/// true if a declaration contains var(), env(), if() or attr(): its value is computed when it is used
+/// true if a declaration contains var(), env(), if() or attr(), or `light-dark()` of generic arguments (see
+/// `is_generic_light_dark()`): its value is computed when it is used
 fn is_computed_later(arena: &AstArena, declaration: u32) -> bool {
     arena.token_iter(declaration).any(|token| {
         let typ = arena.data_types.get(token);
-        crate::syntax::constants::is_wild_card_type(typ) || typ == EnumToken::ImportantTokenType
+        crate::syntax::constants::is_wild_card_type(typ) || typ == EnumToken::ImportantTokenType || crate::syntax::constants::is_generic_light_dark(arena, token)
     })
 }
 
@@ -1578,11 +1580,17 @@ impl Grammar {
             }
             let value = self.minify(context, name, item.get(name).cloned().unwrap_or_default());
             // a value of the longhand that is not a value of the shorthand: `font-width: 80%`, several values of a
-            // longhand of a single value (`border-width: 1px 2px`)
-            if (value.len() > 1 && !property.multiple && !property.separator && property.modifiers.is_none() && !property.is_box)
-                || !value.iter().all(|&token| {
-                    self.accepts(context, name, token) || (context.arena.data_types.get(token) == EnumToken::CommaTokenType && property.separator)
-                })
+            // longhand of a single value (`border-width: 1px 2px`). the initial value of a longhand is omitted, it is
+            // not matched: `grid-auto-rows: auto` in `grid: 1fr / 2fr` (`auto` is a track size of the template)
+            if !(!property.required
+                && !property.keep_default
+                && item.has(name)
+                && self.is_default(context, name, item.get(name).map(|v| v.as_slice()).unwrap_or(&[]))
+                && self.is_omitted(context, name, &value, &item))
+                && ((value.len() > 1 && !property.multiple && !property.separator && property.modifiers.is_none() && !property.is_box)
+                    || !value.iter().all(|&token| {
+                        self.accepts(context, name, token) || (context.arena.data_types.get(token) == EnumToken::CommaTokenType && property.separator)
+                    }))
             {
                 return None;
             }

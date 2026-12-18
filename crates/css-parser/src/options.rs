@@ -86,6 +86,15 @@ pub enum ConvertColor {
     Type(u8),
 }
 
+/// an input merged into the stylesheet (`MergedInput`)
+#[derive(Clone, Debug)]
+pub struct MergedInput {
+    /// the css
+    pub input: crate::parser::input::CssInput,
+    /// the file of the css, resolved against the current directory
+    pub src: String,
+}
+
 /// parser, validation and minification options
 #[derive(Clone, Default)]
 pub struct ParserOptions {
@@ -99,6 +108,8 @@ pub struct ParserOptions {
     /// the boolean values are deprecated: `Features::REMOVE_DUPLICATE_DECLARATIONS`, see `resolve_features()`. the
     /// names are the properties whose duplicate declarations are kept
     pub remove_duplicate_declarations: Option<RemoveDuplicateDeclarations>,
+    /// the properties whose duplicate declarations are kept when `Features::REMOVE_DUPLICATE_DECLARATIONS` is enabled
+    pub preserve_declarations: Option<Vec<String>>,
     pub compute_shorthand: Option<bool>,
     pub compute_transform: Option<bool>,
     pub compute_calc_expression: Option<bool>,
@@ -106,7 +117,7 @@ pub struct ParserOptions {
     pub evaluate_mixins: Option<bool>,
     /// deprecated: `Features::KEEP_MIXINS`, see `resolve_features()`
     pub keep_mixins: Option<bool>,
-    /// deprecated: `Features::REMOVE_EMPTY`, see `resolve_features()`
+    /// deprecated: `Features::REMOVE_EMPTY_RULES`, see `resolve_features()`
     pub remove_empty: Option<bool>,
     pub remove_prefix: Option<bool>,
     /// deprecated: `Features::OPTIMIZE_SELECTORS`, see `resolve_features()`
@@ -137,6 +148,15 @@ pub struct ParserOptions {
     // ParseSourceOptions
     pub sources_map: Option<SourcesMap>,
     pub source: Option<Rc<SourceFile>>,
+    /// the inputs that follow the first input: they are parsed in order and merged into the stylesheet (`inputs`).
+    /// set by the javascript bindings and the rust api, not by `from_host()`
+    pub inputs: Option<Vec<MergedInput>>,
+    /// the files being imported, from the stylesheet to the file being parsed: they detect the circular imports
+    /// (`importChain`)
+    pub import_chain: Option<Vec<String>>,
+    /// the last node of the stylesheet before the input being parsed: the inputs of an array are parsed into the same
+    /// stylesheet, an `@import` is checked against the beginning of its input (`inputStart`)
+    pub input_start: Option<u32>,
     // ParserSyncOptions
     pub src: Option<String>,
     /// deprecated: `Features::REMOVE_CHARSET`, see `resolve_features()`
@@ -153,6 +173,8 @@ pub struct ParserOptions {
     pub visitor: Option<Rc<crate::host::HostDef>>,
     /// host callback id of `load`
     pub load: Option<u32>,
+    /// host callback id of the loader of the input source map file: the url of the file, the json of the map or null
+    pub load_source_map: Option<u32>,
     /// host callback id of the reader of a stream input: it returns the next chunk (bytes or text), `null` at the end
     /// of the stream. the bindings set it when the input is a `ReadableStream`
     pub stream: Option<u32>,
@@ -172,8 +194,11 @@ pub struct ParserOptions {
     /// `features?: Features`: the flags of the features, `Features::DEFAULT` when it is not set. the deprecated
     /// boolean options set or clear their flag, see `resolve_features()`
     pub features: Option<u32>,
-    /// `hdrColorType?: ColorType`: the color type the hdr colors are converted to (`Features::HDR_COLORS`)
+    /// `hdrColorType?: ColorType`: the color type the hdr colors are converted to (`Features::LOWER_HDR_COLORS`)
     pub hdr_color_type: Option<u8>,
+    /// the color space the hdr colors are converted to: the converted copy of a declaration is being rendered, see
+    /// `Features::LOWER_HDR_COLORS` (`hdrFallback`)
+    pub hdr_fallback: Option<u8>,
 }
 
 impl ParserOptions {
@@ -231,6 +256,15 @@ impl ParserOptions {
                 "minifyAST" => o.minify_ast = b(),
                 "parseColor" => o.parse_color = b(),
                 "nestingRules" => o.nesting_rules = b(),
+                "preserveDeclarations" => {
+                    o.preserve_declarations = match &value {
+                        HostDef::Str(s) => Some(vec![s.to_string()]),
+                        HostDef::Array(items) => Some(
+                            items.iter().filter_map(|i| if let HostDef::Str(s) = i { Some(s.to_string()) } else { None }).collect(),
+                        ),
+                        _ => None,
+                    }
+                }
                 "removeDuplicateDeclarations" => {
                     o.remove_duplicate_declarations = Some(match &value {
                         HostDef::Str(s) => RemoveDuplicateDeclarations::Names(vec![s.to_string()]),
@@ -312,6 +346,11 @@ impl ParserOptions {
                 }
                 "resolveImport" => o.resolve_import = b(),
                 "visitor" => o.visitor = Some(Rc::new(value.clone())),
+                "loadSourceMap" => {
+                    if let HostDef::Fn { id, .. } = &value {
+                        o.load_source_map = Some(*id)
+                    }
+                }
                 "load" => {
                     if let HostDef::Fn { id, .. } = &value {
                         o.load = Some(*id)

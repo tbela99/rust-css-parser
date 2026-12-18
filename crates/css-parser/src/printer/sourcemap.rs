@@ -50,7 +50,8 @@ impl SourceMapObject {
     }
 }
 
-/// a line of the map: segments, in insertion order
+/// a line of the map: segments, in insertion order: `[column]` or `[column, source, line, column]`. the positions are
+/// absolute and start at 0, they are encoded as deltas by `to_json()`
 type Line = Vec<Vec<i64>>;
 
 /// map keyed by line, iterated in insertion order (javascript `Map`)
@@ -72,8 +73,12 @@ impl LineMapOrdered {
         self.lines.get(&line)
     }
 
-    fn get_mut(&mut self, line: i64) -> Option<&mut Line> {
-        self.lines.get_mut(&line)
+    fn push(&mut self, line: i64, segment: Vec<i64>) {
+        if let Some(segments) = self.lines.get_mut(&line) {
+            segments.push(segment);
+        } else {
+            self.set(line, vec![segment]);
+        }
     }
 
     fn clear(&mut self) {
@@ -90,7 +95,6 @@ impl LineMapOrdered {
 #[derive(Clone, Debug)]
 pub struct SourceMap {
     keys: HashSet<(i64, i64, i64, i64, i64)>,
-    last_location: Option<(i64, i64)>,
     version: u32,
     sources_map: Vec<i64>,
     sources_content: Vec<Option<Rc<str>>>,
@@ -129,7 +133,6 @@ impl SourceMap {
     pub fn new() -> Self {
         Self {
             keys: HashSet::default(),
-            last_location: None,
             version: 3,
             sources_map: Vec::new(),
             sources_content: Vec::new(),
@@ -144,20 +147,13 @@ impl SourceMap {
     pub fn parse(source: &str) -> Result<Self, String> {
         let mut text = source.to_string();
         if source.starts_with("data:") {
-            let mut encoding = "";
-            let mut offset = source.find(',').map_or(0, |i| i + 1);
-            if offset == 0 {
-                offset = source.rfind(';').map_or(0, |i| i + 1);
+            let offset = source.find(',').map_or(0, |i| i + 1);
+            let data = &source[offset..];
+            text = if source[..offset].ends_with(";base64,") {
+                let decoded = base64::engine::general_purpose::STANDARD.decode(data.trim()).map_err(|e| e.to_string())?;
+                String::from_utf8_lossy(&decoded).into_owned()
             } else {
-                let start = source.rfind(';').map_or(0, |i| i + 1);
-                encoding = if start <= offset - 1 { &source[start..offset - 1] } else { "" };
-            }
-            text = if encoding == "base64" {
-                let decoded = base64::engine::general_purpose::STANDARD.decode(source[offset..].trim()).map_err(|e| e.to_string())?;
-                // atob() returns latin1 characters
-                decoded.iter().map(|&b| b as char).collect()
-            } else {
-                decode_uri_component(&source[offset..])
+                decode_uri_component(data)
             };
         }
         let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
@@ -169,13 +165,29 @@ impl SourceMap {
         let mut map = Self::new();
         map.sources = object.sources.clone();
         map.sources_content = object.sources_content.clone();
-        let decoded: Vec<Line> = object.mappings.split(';').map(|line| line.split(',').map(decode).collect()).collect();
-        map.line = decoded.len() as i64 - 1;
-        for (index, line) in decoded.into_iter().enumerate() {
-            if line.is_empty() || (line.len() == 1 && line[0].is_empty()) {
-                continue;
+        // the ids of the sources added later follow the sources of the input source map
+        map.sources_map = vec![-1; map.sources.len()];
+        // the fields are relative to the previous segment, across the lines
+        let (mut source, mut ln, mut col) = (0, 0, 0);
+        for (index, line) in object.mappings.split(';').enumerate() {
+            map.line = index as i64;
+            // the generated column is relative to the previous segment of the line
+            let mut column = 0;
+            for segment in line.split(',').map(decode) {
+                if segment.is_empty() {
+                    continue;
+                }
+                column += segment[0];
+                if segment.len() < 4 {
+                    map.map.push(index as i64, vec![column]);
+                    continue;
+                }
+                source += segment[1];
+                ln += segment[2];
+                col += segment[3];
+                // the names (fifth field) are not used
+                map.map.push(index as i64, vec![column, source, ln, col]);
             }
-            map.map.set(index as i64, line);
         }
         map.compute_positions();
         map
@@ -193,6 +205,8 @@ impl SourceMap {
 
     /// add mappings `[newLine, newColumn, srcId, ln, col]`
     pub fn add(&mut self, maps: &[[i64; 5]]) -> Result<(), String> {
+        // the positions are computed again by find()
+        self.reverse_map.clear();
         for &[new_line, new_column, src_id, ln, col] in maps {
             let key = (src_id, ln, col, new_line, new_column);
             if !self.keys.insert(key) {
@@ -207,21 +221,7 @@ impl SourceMap {
                 .iter()
                 .position(|&s| s == src_id)
                 .ok_or_else(|| format!("Source file {} not added to sourcemap", src_id))? as i64;
-            let mut record: Vec<i64> = if let Some(arr) = self.map.get(line) {
-                vec![0.max(new_column - 1) - arr[0][0], src_index - arr[0][1], ln - 1, col - 1]
-            } else {
-                vec![0.max(new_column - 1), src_index, ln - 1, col - 1]
-            };
-            if let Some((last_ln, last_col)) = self.last_location {
-                record[2] -= last_ln - 1;
-                record[3] -= last_col - 1;
-            }
-            if let Some(arr) = self.map.get_mut(line) {
-                arr.push(record);
-            } else {
-                self.map.set(line, vec![record]);
-            }
-            self.last_location = Some((ln, col));
+            self.map.push(line, vec![0.max(new_column - 1), src_index, ln - 1, col - 1]);
         }
         Ok(())
     }
@@ -229,45 +229,10 @@ impl SourceMap {
     /// compute the original positions
     pub fn compute_positions(&mut self) {
         self.reverse_map.clear();
-        let mut source_code_line: i64 = 0;
-        let mut source_code_column: i64 = 0;
-        for &i in &self.map.order {
-            let line = &self.map.lines[&i];
-            if line.is_empty() || (line.len() == 1 && line[0].is_empty()) {
-                continue;
-            }
-            let first: Vec<i64> = line[0].clone();
-            let mut mapped: Line = line
-                .iter()
-                .enumerate()
-                .map(|(index, segment)| {
-                    if segment.is_empty() {
-                        return Vec::new();
-                    }
-                    let generated = if index == 0 { segment[0] } else { segment[0] + first[0] };
-                    let mut result = vec![generated];
-                    if segment.len() <= 1 {
-                        return result;
-                    }
-                    let source_file_index = if index == 0 { segment[1] } else { segment[1] + first[1] };
-                    source_code_line += segment.get(2).copied().unwrap_or(0);
-                    source_code_column += segment.get(3).copied().unwrap_or(0);
-                    result.extend([source_file_index, source_code_line, source_code_column]);
-                    result
-                })
-                .collect();
-            mapped.sort_by(|a, b| {
-                let (a1, b1) = (a.get(1), b.get(1));
-                match (a1, b1) {
-                    (Some(x), Some(y)) if x != y => x.cmp(y),
-                    (Some(_), Some(_)) => a[0].cmp(&b[0]),
-                    _ => std::cmp::Ordering::Equal,
-                }
-            });
-            if mapped.is_empty() || (mapped.len() == 1 && mapped[0].is_empty()) {
-                continue;
-            }
-            self.reverse_map.set(i, mapped);
+        for &line in &self.map.order {
+            let mut segments = self.map.lines[&line].clone();
+            segments.sort_by_key(|segment| segment[0]);
+            self.reverse_map.set(line, segments);
         }
     }
 
@@ -281,7 +246,8 @@ impl SourceMap {
         let column = column - 1;
         let mut result = Vec::new();
         for record in records {
-            if record.is_empty() || record[0] < column {
+            // a segment without source does not have an original position
+            if record.len() == 1 || record[0] < column {
                 continue;
             }
             if record[0] > column {
@@ -310,14 +276,31 @@ impl SourceMap {
     /// source map object
     pub fn to_json(&self) -> SourceMapObject {
         let mut mappings: Vec<String> = Vec::new();
-        for i in 0..=self.line.max(-1) {
-            if i < 0 {
-                break;
+        // the fields are relative to the previous segment, across the lines
+        let (mut source, mut ln, mut col) = (0, 0, 0);
+        for i in 0..=self.line {
+            let Some(segments) = self.map.get(i) else {
+                mappings.push(String::new());
+                continue;
+            };
+            let mut segments: Vec<&Vec<i64>> = segments.iter().collect();
+            segments.sort_by_key(|segment| segment[0]);
+            // the generated column is relative to the previous segment of the line
+            let mut column = 0;
+            let mut line = String::new();
+            for segment in segments {
+                let mut fields = vec![segment[0] - column];
+                column = segment[0];
+                if segment.len() > 1 {
+                    fields.extend([segment[1] - source, segment[2] - ln, segment[3] - col]);
+                    (source, ln, col) = (segment[1], segment[2], segment[3]);
+                }
+                if !line.is_empty() {
+                    line.push(',');
+                }
+                line.push_str(&encode(&fields));
             }
-            mappings.push(match self.map.get(i) {
-                None => String::new(),
-                Some(line) => line.iter().map(|segment| encode(segment)).collect::<Vec<_>>().join(","),
-            });
+            mappings.push(line);
         }
         SourceMapObject {
             version: self.version,

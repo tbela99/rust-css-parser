@@ -1,3 +1,8 @@
+[![playground](https://img.shields.io/badge/playground-try%20it%20now-%230a7398
+)](https://tbela99.github.io/css-parser/playground/)  [![npm](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftbela99%2Frust-css-parser%2Fmaster%2Fpackage.json&query=version&logo=npm&label=npm&link=https%3A%2F%2Fwww.npmjs.com%2Fpackage%2F%40tbela99%2Fcss-parser)](https://www.npmjs.com/package/@tbela99/rust-css-parser-napi) [![npm](https://img.shields.io/jsr/v/%40tbela99/css-parser?link=https%3A%2F%2Fjsr.io%2F%40tbela99%2Frust-css-parser-napi
+)](https://jsr.io/@tbela99/rust-css-parser-napi) [![cov](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Ftbela99.github.io%2Fcss-parser%2Fcoverage%2Fcoverage-summary.json&query=total.branches.pct&suffix=%25&label=coverage)](https://github.com/tbela99/rust-css-parser-napi/actions) [![Doc](https://tbela99.github.io/css-parser/docs/coverage.svg)](https://tbela99.github.io/css-parser/docs) [![NPM Downloads](https://img.shields.io/npm/dm/%40tbela99%2Frust-css-parser-napi)](https://www.npmjs.com/package/@tbela99/rust-css-parser-napi) [![bundle size](https://img.shields.io/bundlejs/size/%40tbela99/rust-css-parser-napi
+)](https://www.npmjs.com/package/@tbela99/rust-css-parser-napi)
+
 # CSS parser — Rust port
 
 Rust port of [@tbela99/css-parser](https://github.com/tbela99/css-parser) 2.2.0: a fault-tolerant CSS parser,
@@ -15,7 +20,6 @@ The repository is a monorepo: a Cargo workspace and an npm workspace.
 |-----------|-------------|-------------|---|
 | `crates/css-parser` | `rust-css-parser` (rlib) | | the library: parser, validator, minifier, renderer, the call interface of the bindings |
 | `extensions/css-parser-napi` | `css-parser-napi` (cdylib) | `css-parser-napi` | Node.js, N-API addon (`css_parser.node`) |
-| `extensions/css-parser-napi-musl` | (`css-parser-napi`) | `css-parser-napi-musl` | Node.js on musl libc (Alpine Linux), the N-API addon linked to musl. not an npm workspace: its `os` and `libc` fields would fail `npm install` on the other systems |
 | `extensions/css-parser-wasm` | `css-parser-wasm` (cdylib) | `css-parser-wasm` | Node.js and the browsers, WebAssembly module (`css_parser.wasm`) |
 | `bindings/` | | | the JavaScript modules shared by both packages; each package adds its `backend.js` |
 
@@ -25,15 +29,24 @@ The repository is a monorepo: a Cargo workspace and an npm workspace.
 
 ```shell
 npm install @tbela99/rust-css-parser-wasm   # Node.js and the browsers
-npm install @tbela99/rust-css-parser-napi   # Node.js, macOS, Linux and Windows
-npm install @tbela99/rust-css-parser-napi-musl   # Node.js, Linux with musl libc (Alpine Linux)
+npm install @tbela99/rust-css-parser-napi   # Node.js, macOS, Linux (glibc and musl) and Windows
 ```
 
-`@tbela99/rust-css-parser-napi` and `@tbela99/rust-css-parser-napi-musl` download the prebuilt addon of the platform
-when they are installed, from the [GitHub release](https://github.com/tbela99/rust-css-parser/releases) of the
+`@tbela99/rust-css-parser-napi` downloads the prebuilt addon of the platform when it is installed, from the [GitHub release](https://github.com/tbela99/rust-css-parser/releases) of the
 version (verified with the checksums of the package): Linux (glibc 2.28 or later, or musl libc), macOS (11 or later)
 and Windows, x64 and arm64. When the install script did not run (JSR, npm versions that block install scripts), the
 addon is downloaded the first time the package is imported.
+
+npm 12 and pnpm block the install scripts by default: npm prints a warning. **No approval is needed**, the addon is
+downloaded on the first import. Approve the script only when the addon must be there before the first import (no network
+access at run time, a read-only `node_modules`):
+
+```shell
+npm install-scripts approve @tbela99/rust-css-parser-napi
+```
+
+The approval is saved in `package.json` for the installed version: the next clean installs (`npm ci`) download the
+addon. With pnpm, add the package to `allowBuilds` in `pnpm-workspace.yaml`.
 
 No Rust toolchain is needed, but the addon can still be built from the Rust sources of the package (`rust/`), with
 the [Rust toolchain](https://rustup.rs): `node install.js --build` in the package directory, or
@@ -115,7 +128,7 @@ The specs import `#dist/...` (the `imports` of the root package.json): the `napi
 
 - `.github/workflows/ci.yml` (push, pull request): the Rust tests and the specs; `addons`: the prebuilt N-API addons
   (`npm run build:napi-addon` on each platform: glibc Linux in manylinux_2_28, musl Linux in Alpine, macOS, Windows,
-  x64 and arm64); `napi-install`, `napi-musl-install`: the N-API packages are packed, installed outside of the
+  x64 and arm64); `napi-install`, `napi-musl-install`: the N-API package is packed, installed outside of the
   repository on each platform (the install script downloads the addon of the run and verifies it), then smoke tested.
 - `.github/workflows/publish.yml` (a pull request merged into master): when the version of package.json is not
   published yet, runs the CI on the merged commit, builds once, creates the GitHub release `v<version>` with the prebuilt N-API addons, the WebAssembly module

@@ -10,11 +10,13 @@ use crate::options::ParserOptions;
 use crate::parser::utils::angle::to_degrees;
 use crate::printer::render::render_value_default;
 use crate::syntax::constants::{reg_match_linear_gradient, reg_match_radial_gradient, FUNC_LIKE};
-use crate::syntax::syntax::pseudo_alias_map;
-use crate::validation::config::get_syntax_config;
+use crate::syntax::syntax::{legacy_flexbox_value, pseudo_alias_map};
+use crate::validation::config::{get_parsed_syntax, get_syntax_config};
+use crate::validation::match_::is_valid_declaration_value;
+use crate::validation::parser::typedef::ValidationSyntaxGroupEnum;
 use crate::validation::utils::list::split_token_list;
 use std::cell::RefCell;
-use crate::utils::fx::HashSet;
+use crate::utils::fx::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// `/^-([^-]+)-(.+)$/`: the name without its vendor prefix
@@ -26,6 +28,54 @@ fn unprefixed(name: &str) -> Option<&str> {
         return None;
     }
     Some(tail)
+}
+
+/// `vendorPrefix`: the name without its vendor prefix, `-webkit-box`. `-apple-system` is the name of a font, `-foo-bar` a
+/// custom identifier
+fn without_vendor(name: &str) -> Option<&str> {
+    let rest = unprefixed(name)?;
+    let vendor = &name[1..name.len() - rest.len() - 1];
+    ["webkit", "moz", "ms", "o", "khtml"].iter().any(|prefix| prefix.eq_ignore_ascii_case(vendor)).then_some(rest)
+}
+
+/// `customNames`: the properties whose value contains names that are not keywords: `animation: -webkit-foo 1s` is the name
+/// of a `@keyframes` rule
+fn has_custom_names(property: &str) -> bool {
+    matches!(property, "animation" | "animation-name" | "font" | "font-family")
+}
+
+/// the shorthands that set the standard properties of the 2009 flexbox syntax
+fn flexbox_shorthand(property: &str) -> Option<&'static str> {
+    match property {
+        "align-items" => Some("place-items"),
+        "justify-content" => Some("place-content"),
+        "flex-direction" => Some("flex-flow"),
+        "flex-grow" => Some("flex"),
+        _ => None,
+    }
+}
+
+/// the keyword of a declaration, lower case. `None` when the value is not a single keyword, `!important` excluded
+fn single_keyword(arena: &AstArena, node: u32) -> Option<String> {
+    let token = arena.first_token.get(node);
+    if token == 0 || arena.data_types.get(token) != EnumToken::IdenTokenType {
+        return None;
+    }
+    let next = arena.next_sibling.get(token);
+    (next == 0 || arena.data_types.get(next) == EnumToken::ImportantTokenType)
+        .then(|| arena.resolve_string(arena.lower_string_id(arena.string_value.get(token))).to_string())
+}
+
+/// true if a declaration of a property precedes the declaration
+fn has_previous(arena: &AstArena, node: u32, name: &str) -> bool {
+    let mut sibling = arena.previous_sibling.get(node);
+    while sibling != 0 {
+        if arena.data_types.get(sibling) == EnumToken::DeclarationNodeType && arena.string_equals(arena.name.get(sibling), name) {
+            return true;
+        }
+        sibling = arena.previous_sibling.get(sibling);
+    }
+    false
 }
 
 fn config_has(group: &str, key: &str) -> bool {
@@ -117,12 +167,82 @@ fn replace_ast_nodes(arena: &AstArena, tokens: &mut Vec<u32>) -> bool {
     result
 }
 
-pub struct ComputePrefixFeature;
+#[derive(Default)]
+pub struct ComputePrefixFeature {
+    /// the declarations that keep their vendor prefix, see [`ComputePrefixFeature::legacy_flexbox`]
+    kept: HashSet<u32>,
+}
 
 impl ComputePrefixFeature {
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
         if options.has_feature(crate::ast::types::Features::REMOVE_PREFIXES) {
-            features.push(Rc::new(RefCell::new(ComputePrefixFeature)));
+            features.push(Rc::new(RefCell::new(ComputePrefixFeature::default())));
+        }
+    }
+
+    /// rename the properties of the 2009 flexbox syntax in a rule: `-webkit-box-pack: justify` is
+    /// `justify-content: space-between`. a property is dropped when the rule contains the standard property.
+    /// `-webkit-box-orient` and `-webkit-box-direction` are a single `flex-direction`
+    fn legacy_flexbox(&mut self, arena: &AstArena, rule: u32) {
+        let mut legacy: Vec<(u32, String)> = Vec::new();
+        let mut names: HashMap<String, u32> = HashMap::default();
+        let mut child = arena.first_child.get(rule);
+        while child != 0 {
+            if arena.data_types.get(child) == EnumToken::DeclarationNodeType
+                && arena.flags.get(child) & (EnumAstNodeStatus::Disallowed | EnumAstNodeStatus::Invalid | EnumAstNodeStatus::Malformed) == 0
+            {
+                let name = arena.resolve_string(arena.lower_string_id(arena.name.get(child))).to_string();
+                if (name.starts_with("-webkit-box-") || name.starts_with("-moz-box-"))
+                    && without_vendor(&name).is_some_and(|property| legacy_flexbox_value(property, "").is_some())
+                {
+                    legacy.push((child, name.clone()));
+                }
+                names.insert(name, child);
+            }
+            child = arena.next_sibling.get(child);
+        }
+        for (node, name) in legacy {
+            let property = without_vendor(&name).unwrap_or_default();
+            let Some(standard) = pseudo_alias_map(&name) else {
+                continue;
+            };
+            if names.contains_key(standard) || flexbox_shorthand(standard).is_some_and(|shorthand| names.contains_key(shorthand)) {
+                arena.detach(node);
+                continue;
+            }
+            let token = arena.first_token.get(node);
+            let mut value: Option<String> =
+                single_keyword(arena, node).and_then(|keyword| legacy_flexbox_value(property, &keyword).flatten()).map(String::from);
+            if standard == "flex-direction" {
+                let prefix = &name[..name.len() - property.len()];
+                let orient = names.get(&format!("{}box-orient", prefix));
+                let direction = names.get(&format!("{}box-direction", prefix));
+                if let Some(&orient) = orient {
+                    value = single_keyword(arena, orient).and_then(|keyword| legacy_flexbox_value("box-orient", &keyword).flatten()).map(String::from);
+                    if let (Some(value), Some(&direction)) = (value.as_mut(), direction) {
+                        if single_keyword(arena, direction).as_deref() == Some("reverse") {
+                            value.push_str("-reverse");
+                        }
+                    }
+                }
+                // not a known keyword: `-webkit-box-orient: var(--a)` is not a flex-direction
+                if value.is_none() {
+                    self.kept.insert(node);
+                    continue;
+                }
+            }
+            if let Some(value) = value {
+                arena.string_value.set(token, arena.intern_string(&value));
+            } else if property == "box-ordinal-group" {
+                // the first group is 1, the initial order is 0
+                if arena.data_types.get(token) != EnumToken::NumberTokenType {
+                    self.kept.insert(node);
+                    continue;
+                }
+                arena.numeric_value.set(token, arena.numeric_value.get(token) - 1.0);
+            }
+            arena.name.set(node, arena.intern_string(standard));
+            names.insert(standard.to_string(), node);
         }
     }
 }
@@ -144,6 +264,17 @@ fn ws(arena: &AstArena) -> u32 {
     arena.create_token(EnumToken::WhitespaceTokenType, TokenValue::None, None)
 }
 
+/// `-ms-grid-column-span: 2` is the number of columns, `grid-column-end: 2` is a line: the value is `span 2`.
+/// the css-wide keywords are kept
+fn span_value(arena: &AstArena, node: u32) {
+    let mut tokens = arena.tokens(node);
+    if tokens.is_empty() || tokens.iter().any(|&t| arena.data_types.get(t) == EnumToken::IdenTokenType) {
+        return;
+    }
+    tokens.splice(0..0, [iden(arena, "span"), ws(arena)]);
+    arena.set_token_list(node, &tokens);
+}
+
 impl MinifyFeature for ComputePrefixFeature {
     fn ordering(&self) -> i32 {
         0
@@ -153,11 +284,14 @@ impl MinifyFeature for ComputePrefixFeature {
         FeatureWalkMode::Pre
     }
 
-    fn run(&mut self, arena: &AstArena, node: u32, _options: &ParserOptions, _parent: u32, _context: &mut MinifyContext, _mode: u32) -> FeatureResult {
+    fn run(&mut self, arena: &AstArena, node: u32, options: &ParserOptions, _parent: u32, _context: &mut MinifyContext, _mode: u32) -> FeatureResult {
         if arena.flags.get(node) & (EnumAstNodeStatus::Disallowed | EnumAstNodeStatus::Invalid | EnumAstNodeStatus::Malformed) != 0 {
             return FeatureResult::None;
         }
         let typ = arena.data_types.get(node);
+        if typ == EnumToken::RuleNodeType || typ == EnumToken::AtRuleNodeType {
+            self.legacy_flexbox(arena, node);
+        }
         if typ == EnumToken::RuleNodeType {
             let selector = replace_pseudo(split_rule(&arena.resolve_string(arena.name.get(node))))
                 .iter()
@@ -171,26 +305,39 @@ impl MinifyFeature for ComputePrefixFeature {
                 arena.set_token_list(node, &tokens);
             }
         } else if typ == EnumToken::DeclarationNodeType {
+            if self.kept.remove(&node) {
+                return FeatureResult::Node(node);
+            }
             let name = arena.resolve_string(arena.name.get(node));
             if name.starts_with('-') {
-                if let Some(nam) = unprefixed(&name) {
-                    let mut nam = nam;
-                    if !config_has("declarations", nam) {
-                        if let Some(alias) = pseudo_alias_map(&name) {
-                            nam = alias;
-                        }
+                if let Some(stripped) = unprefixed(&name) {
+                    let mut nam = pseudo_alias_map(&name).filter(|alias| config_has("declarations", alias)).unwrap_or(stripped);
+                    // `-ms-grid-row: 1` is `grid-row: 1`, unless it follows the number of rows: the shorthand would reset it
+                    if (&*name == "-ms-grid-row" && !has_previous(arena, node, "grid-row-end"))
+                        || (&*name == "-ms-grid-column" && !has_previous(arena, node, "grid-column-end"))
+                    {
+                        nam = stripped;
                     }
                     if config_has("declarations", nam) {
                         arena.name.set(node, arena.intern_string(nam));
+                        if &*name == "-ms-grid-row-span" || &*name == "-ms-grid-column-span" {
+                            span_value(arena, node);
+                        }
                     }
                 }
             }
+            let property = arena.resolve_string(arena.lower_string_id(arena.name.get(node))).to_string();
+            let keywords = !has_custom_names(&property);
             let mut has_prefix = false;
             let mut walker = ValueWalker::of_node(arena, node, WalkerValueOptions::default(), false);
             while let Some(value) = walker.next(arena) {
                 let typ = arena.data_types.get(value);
+                let is_function = typ != EnumToken::ParensTokenType && FUNC_LIKE.contains(&typ);
+                if !is_function && (typ != EnumToken::IdenTokenType || !keywords) {
+                    continue;
+                }
                 let val = arena.resolve_string(arena.string_value.get(value));
-                if (typ == EnumToken::IdenTokenType || (typ != EnumToken::ParensTokenType && FUNC_LIKE.contains(&typ))) && unprefixed(&val).is_some() {
+                if without_vendor(&val).is_some() {
                     if val.ends_with("-gradient") {
                         if reg_match_linear_gradient(&val) {
                             webkit_linear_to_linear_gradient(arena, value);
@@ -207,13 +354,31 @@ impl MinifyFeature for ComputePrefixFeature {
                 }
             }
             if has_prefix {
+                let mut changes: Vec<(u32, u32, u8)> = Vec::new();
                 let mut walker = ValueWalker::of_node(arena, node, WalkerValueOptions::default(), false);
                 while let Some(value) = walker.next(arena) {
                     let typ = arena.data_types.get(value);
-                    if typ == EnumToken::IdenTokenType || FUNC_LIKE.contains(&typ) {
+                    let is_function = FUNC_LIKE.contains(&typ);
+                    if is_function || (keywords && typ == EnumToken::IdenTokenType) {
                         let val = arena.resolve_string(arena.string_value.get(value));
-                        if let Some(stripped) = unprefixed(&val) {
-                            arena.string_value.set(value, arena.intern_string(stripped));
+                        if let Some(stripped) = without_vendor(&val) {
+                            let key = format!("{}{}", val.to_lowercase(), if is_function { "()" } else { "" });
+                            let name = pseudo_alias_map(&key).unwrap_or(stripped);
+                            changes.push((value, arena.string_value.get(value), typ));
+                            // `-webkit-calc()` is tokenized as an unknown function
+                            if is_function && name.eq_ignore_ascii_case("calc") {
+                                arena.data_types.set(value, EnumToken::MathFunctionTokenType);
+                            }
+                            arena.string_value.set(value, arena.intern_string(name));
+                        }
+                    }
+                }
+                // a value that has no standard equivalent keeps its prefix: `-webkit-baseline-middle`
+                if let Some(syntax) = get_parsed_syntax(ValidationSyntaxGroupEnum::Declarations, &property) {
+                    if !is_valid_declaration_value(arena, &syntax, node, options) {
+                        for (value, id, typ) in changes {
+                            arena.string_value.set(value, id);
+                            arena.data_types.set(value, typ);
                         }
                     }
                 }
@@ -335,13 +500,14 @@ fn webkit_gradient_to_gradient(arena: &AstArena, token: u32) {
         "right bottom left top" => &["top", "left"],
         _ => &[],
     };
-    let mut replacements: Vec<u32> = Vec::new();
-    if !directions.is_empty() {
-        replacements.push(iden(arena, "to"));
-        for d in directions {
-            replacements.push(ws(arena));
-            replacements.push(iden(arena, d));
-        }
+    // the direction is not known, or the gradient is radial: the gradient is not converted
+    if kind.is_empty() || directions.is_empty() {
+        return;
+    }
+    let mut replacements: Vec<u32> = vec![iden(arena, "to")];
+    for d in directions {
+        replacements.push(ws(arena));
+        replacements.push(iden(arena, d));
     }
     let end = i.min(tokens.len());
     tokens.splice(0..end, replacements.iter().copied());

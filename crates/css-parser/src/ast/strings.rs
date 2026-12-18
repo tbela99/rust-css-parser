@@ -30,7 +30,7 @@ pub mod StringSource {
     pub const Value: i32 = -3;
 }
 
-/// boolean properties of the strings computed once per string id. 4 flags at most
+/// boolean properties of the strings computed once per string id. 8 flags at most
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum StringFlag {
@@ -42,6 +42,13 @@ pub enum StringFlag {
     VendorPrefix = 2,
     /// the string is a CSS-wide keyword (`inherit`, `initial`, `unset`, `revert`, `revert-layer`), ignoring the case
     CssWideKeyword = 3,
+    /// the string is a quoted font family name whose quotes can be removed: `"Segoe UI"` (see `unquoted_font_families()`)
+    UnquotedFontFamily = 4,
+    /// the string is the name of a declaration that is not a plain property for the duplicates of the fast mode:
+    /// `all`, `composes`, `--foo`, `-ms-flex-pack`, `justify-content` (see `drop_fast_duplicate()`)
+    SpecialDeclaration = 5,
+    /// a selector or the prelude of an at-rule that may contain a comment (see `strip_comments()`)
+    Comment = 6,
 }
 
 /// values derived from the strings computed once per string id
@@ -310,7 +317,7 @@ pub struct StringTable {
     /// utf-8 sources: the positions of the non ascii characters, by source index. the offsets are byte offsets
     utf8: Vec<Option<Rc<Utf8Text>>>,
     derived_values: Vec<Option<HashMap<u32, Box<dyn Any>>>>,
-    flags: Vec<u8>,
+    flags: Vec<u16>,
     /// id of the lowercase string + 1, by id
     lowers: Vec<i32>,
     builder: StringBuilder,
@@ -357,7 +364,7 @@ impl StringTable {
             + self.cache.capacity() * size_of::<Option<SharedStr>>()
             + self.texts.capacity() * size_of::<Option<CodeUnits>>()
             + self.derived_values.capacity() * size_of::<Option<HashMap<u32, Box<dyn Any>>>>()
-            + self.flags.capacity()
+            + self.flags.capacity() * size_of::<u16>()
             + self.pool.capacity() * size_of::<u16>()
             + texts
     }
@@ -393,6 +400,11 @@ impl StringTable {
         }
         self.texts[source] = Some(codes);
         self.utf8[source] = utf8;
+    }
+
+    /// the text of a source, see [`StringTable::set_text`] (`sourceText()`): its code units and its utf-8 text
+    pub fn source_text(&self, source: usize) -> (Option<CodeUnits>, Option<Rc<Utf8Text>>) {
+        (self.texts.get(source).cloned().flatten(), self.utf8.get(source).cloned().flatten())
     }
 
     /// the utf-16 offset of an offset of a source: the offsets of the utf-8 sources are byte offsets

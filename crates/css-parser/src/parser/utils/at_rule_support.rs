@@ -1,9 +1,12 @@
 //! Port of `src/parser/utils/at-rule-support.ts`.
 
+use super::at_rule_generic::match_operator_function;
 use crate::ast::arena::{AstArena, TokenField, TokenValue};
 use crate::ast::types::EnumToken;
 use crate::options::ParserOptions;
 use crate::parser::utils::declaration::parse_declaration;
+use crate::parser::utils::nth::is_nth_function;
+use crate::parser::utils::text::lowercase;
 use crate::syntax::constants::{is_function_def_type, tokens_func_def_map, PSEUDO_ELEMENTS};
 use crate::types::ErrorDescription;
 use crate::validation::config::get_syntax_config;
@@ -37,6 +40,9 @@ fn trim_white_space(t: u8) -> bool {
 
 /// parse the condition of `@supports`
 pub fn parse_at_rule_support_syntax(arena: &AstArena, stream: &mut Vec<u32>, context: u32, options: &ParserOptions) -> (bool, Vec<ErrorDescription>) {
+    if let Some(error) = match_operator_function(arena, stream, options) {
+        return (false, vec![error]);
+    }
     let t = |x: u32| arena.data_types.get(x);
     let ty = |v: &Vec<u32>, i: usize| v.get(i).map(|&x| t(x));
     let mut tokens: Vec<u32> = Vec::new();
@@ -68,7 +74,7 @@ pub fn parse_at_rule_support_syntax(arena: &AstArena, stream: &mut Vec<u32>, con
                 let val = format!(":{}", arena.resolve_string(arena.string_value.get(next)));
                 arena.data_types.set(
                     current,
-                    if get_syntax_config()["selectors"].get(format!("{}()", val)).is_some() {
+                    if get_syntax_config()["selectors"].get(format!("{}()", lowercase(&val))).is_some() {
                         EnumToken::PseudoClassFunctionTokenDefType
                     } else {
                         t(next)
@@ -150,7 +156,7 @@ pub fn parse_at_rule_support_syntax(arena: &AstArena, stream: &mut Vec<u32>, con
                         }
                         // the an+b expression: the sign of the offset is kept, `2n+1` was written `2n1`
                         let name = arena.resolve_string(arena.string_value.get(tokens[index as usize]));
-                        if matches!(&*name, ":nth-child" | ":nth-last-child" | ":nth-of-type" | ":nth-last-of-type") {
+                        if is_nth_function(&name) {
                             crate::parser::utils::selector::minify_nth_expression(arena, tokens[index as usize]);
                         }
                         stack.pop();
@@ -203,11 +209,12 @@ pub fn parse_at_rule_support_syntax(arena: &AstArena, stream: &mut Vec<u32>, con
                     stack.push(current);
                     arena.data_types.set(current, EnumToken::NotTokenType);
                 } else if val == "and" || val == "or" {
-                    if val == "or" && scopes.len() == 1 && (scopes[0].0 || scopes[0].1) {
+                    // `and` and `or` are not mixed: `(a) or (b) or (c)` is valid
+                    if scopes.len() == 1 && (if val == "or" { scopes[0].0 } else { scopes[0].1 }) {
                         let file: String = options.source.as_ref().and_then(|s| s.file.as_deref().map(String::from)).unwrap_or_default();
                         let (line, column) =
                             options.source.as_ref().map_or((0, 0), |s| s.line_starts.borrow().get_offsets(arena.get_span_start(current)));
-                        let mut error = ErrorDescription::drop(format!("<or> is not allowed outside of a parenthesis at {}:{}:{}", file, line, column));
+                        let mut error = ErrorDescription::drop(format!("cannot mix <and> and <or> at the same level at {}:{}:{}", file, line, column));
                         error.location = Some((Some(file.as_str().into()), line, column));
                         return (false, vec![error]);
                     }

@@ -229,6 +229,7 @@ pub mod EnumToken {
     pub const AttrFunctionTokenDefType: u8 = 142;
     pub const AttrFunctionTokenType: u8 = 143;
     pub const LineNamesTokenType: u8 = 144;
+    pub const ImageTokenType: u8 = 145;
     pub const Time: u8 = 26;
     pub const Iden: u8 = 8;
     pub const EOF: u8 = 49;
@@ -253,6 +254,7 @@ pub mod EnumToken {
     pub const DashedIden: u8 = 9;
     pub const GridTemplateFunc: u8 = 73;
     pub const ImageFunc: u8 = 20;
+    pub const Image: u8 = 145;
     pub const CommentNodeType: u8 = 1;
     pub const CDOCOMMNodeType: u8 = 2;
     pub const TimingFunction: u8 = 18;
@@ -401,6 +403,7 @@ pub mod EnumToken {
             9 => Some("DashedIden"),
             73 => Some("GridTemplateFunc"),
             20 => Some("ImageFunc"),
+            145 => Some("Image"),
             1 => Some("CommentNodeType"),
             2 => Some("CDOCOMMNodeType"),
             18 => Some("TimingFunction"),
@@ -556,6 +559,7 @@ pub mod EnumToken {
             "AttrFunctionTokenDefType" => Some(142),
             "AttrFunctionTokenType" => Some(143),
             "LineNamesTokenType" => Some(144),
+            "ImageTokenType" => Some(145),
             "Time" => Some(26),
             "Iden" => Some(8),
             "EOF" => Some(49),
@@ -580,6 +584,7 @@ pub mod EnumToken {
             "DashedIden" => Some(9),
             "GridTemplateFunc" => Some(73),
             "ImageFunc" => Some(20),
+            "Image" => Some(145),
             "CommentNodeType" => Some(1),
             "CDOCOMMNodeType" => Some(2),
             "TimingFunction" => Some(18),
@@ -867,44 +872,55 @@ pub mod MergeRulesEnum {
 pub mod Features {
     pub const NONE: u32 = 0;
     pub const EXPAND_NESTING_RULES: u32 = 1;
+    /// alias of [`EXPAND_IF_SYNTAX`]
+    #[deprecated(note = "use `EXPAND_IF_SYNTAX`")]
     pub const IF_SYNTAX: u32 = 2;
+    pub const EXPAND_IF_SYNTAX: u32 = 2;
     pub const MIXINS: u32 = 4;
     pub const REMOVE_PREFIXES: u32 = 8;
+    /// alias of [`LOWER_HDR_COLORS`]
+    #[deprecated(note = "use `LOWER_HDR_COLORS`")]
     pub const HDR_COLORS: u32 = 16;
+    pub const LOWER_HDR_COLORS: u32 = 16;
     pub const COMPUTE_CALC_EXPRESSION: u32 = 32;
     pub const COMPUTE_SHORTHAND: u32 = 64;
     pub const COMPUTE_TRANSFORM: u32 = 128;
     pub const INLINE_CSS_VARIABLES: u32 = 256;
     pub const OPTIMIZE_SELECTORS: u32 = 512;
     pub const MINIFY_AST: u32 = 1024;
+    /// alias of [`REMOVE_EMPTY_RULES`]
+    #[deprecated(note = "use `REMOVE_EMPTY_RULES`")]
     pub const REMOVE_EMPTY: u32 = 2048;
+    pub const REMOVE_EMPTY_RULES: u32 = 2048;
     pub const REMOVE_CHARSET: u32 = 4096;
     pub const REMOVE_DUPLICATE_DECLARATIONS: u32 = 8192;
     pub const KEEP_MIXINS: u32 = 16384;
+    pub const INLINE_CUSTOM_MEDIA: u32 = 32768;
     pub const DEFAULT: u32 = 16096;
-    pub const ALL: u32 = 16383;
+    pub const ALL: u32 = 49135;
 
-    /// member name of a value (first declared member), like `Features[value]` in TypeScript
+    /// member name of a value (last declared member: `EXPAND_IF_SYNTAX`, `LOWER_HDR_COLORS` and `REMOVE_EMPTY_RULES`, not their aliases `IF_SYNTAX`, `HDR_COLORS` and `REMOVE_EMPTY`), like `Features[value]` in TypeScript
     pub fn name(value: u32) -> Option<&'static str> {
         match value {
             0 => Some("NONE"),
             1 => Some("EXPAND_NESTING_RULES"),
-            2 => Some("IF_SYNTAX"),
+            2 => Some("EXPAND_IF_SYNTAX"),
             4 => Some("MIXINS"),
             8 => Some("REMOVE_PREFIXES"),
-            16 => Some("HDR_COLORS"),
+            16 => Some("LOWER_HDR_COLORS"),
             32 => Some("COMPUTE_CALC_EXPRESSION"),
             64 => Some("COMPUTE_SHORTHAND"),
             128 => Some("COMPUTE_TRANSFORM"),
             256 => Some("INLINE_CSS_VARIABLES"),
             512 => Some("OPTIMIZE_SELECTORS"),
             1024 => Some("MINIFY_AST"),
-            2048 => Some("REMOVE_EMPTY"),
+            2048 => Some("REMOVE_EMPTY_RULES"),
             4096 => Some("REMOVE_CHARSET"),
             8192 => Some("REMOVE_DUPLICATE_DECLARATIONS"),
             16384 => Some("KEEP_MIXINS"),
+            32768 => Some("INLINE_CUSTOM_MEDIA"),
             16096 => Some("DEFAULT"),
-            16383 => Some("ALL"),
+            49135 => Some("ALL"),
             _ => Option::None,
         }
     }
@@ -914,22 +930,23 @@ pub mod Features {
         match name {
             "NONE" => Some(0),
             "EXPAND_NESTING_RULES" => Some(1),
-            "IF_SYNTAX" => Some(2),
+            "EXPAND_IF_SYNTAX" | "IF_SYNTAX" => Some(2),
             "MIXINS" => Some(4),
             "REMOVE_PREFIXES" => Some(8),
-            "HDR_COLORS" => Some(16),
+            "LOWER_HDR_COLORS" | "HDR_COLORS" => Some(16),
             "COMPUTE_CALC_EXPRESSION" => Some(32),
             "COMPUTE_SHORTHAND" => Some(64),
             "COMPUTE_TRANSFORM" => Some(128),
             "INLINE_CSS_VARIABLES" => Some(256),
             "OPTIMIZE_SELECTORS" => Some(512),
             "MINIFY_AST" => Some(1024),
-            "REMOVE_EMPTY" => Some(2048),
+            "REMOVE_EMPTY_RULES" | "REMOVE_EMPTY" => Some(2048),
             "REMOVE_CHARSET" => Some(4096),
             "REMOVE_DUPLICATE_DECLARATIONS" => Some(8192),
             "KEEP_MIXINS" => Some(16384),
+            "INLINE_CUSTOM_MEDIA" => Some(32768),
             "DEFAULT" => Some(16096),
-            "ALL" => Some(16383),
+            "ALL" => Some(49135),
             _ => Option::None,
         }
     }

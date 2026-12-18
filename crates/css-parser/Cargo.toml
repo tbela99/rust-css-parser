@@ -19,6 +19,7 @@ include = [
     "/README.md",
     "/LICENSE.md",
     "/src/**/*.rs",
+    "/src/data/constants.json",
     "/src/data/properties.json",
     "/src/data/validation.json",
     "!/src/bin/**",

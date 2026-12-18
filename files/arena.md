@@ -188,12 +188,12 @@ result.arena.dispose();
 
 #### Example
 
-tailwind.css (2.4 MB), `transformSync()` with the default settings, node 27. The N-API addon and the WebAssembly module
+tailwind.css (2.4 MB), `transform()` with the default settings, node 27. The N-API addon and the WebAssembly module
 report the same values:
 
 | step                                         | `getCapacity()` | `getLastId()` | `getStringCount()` | columns |
 |----------------------------------------------|----------------:|--------------:|-------------------:|--------:|
-| after `transformSync()`                          |         595,169 |       288,750 |             35,873 | 35.2 MB |
+| after `transform()`                              |         595,169 |       288,750 |             35,873 | 35.2 MB |
 | after 10 more `render()`                     |         595,169 |       288,750 |             35,873 | 35.2 MB |
 | after a `render()` with `Features.EXPAND_NESTING_RULES` |         595,169 |       519,355 |             36,866 | 35.2 MB |
 | after `arena.compact()`                      |         225,552 |       218,717 |             27,555 | 13.3 MB |

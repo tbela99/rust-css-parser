@@ -102,7 +102,8 @@ fn has_wild_card_function(arena: &AstArena, declaration: u32) -> bool {
     arena
         .tokens(declaration)
         .iter()
-        .any(|&t| crate::syntax::constants::is_wild_card_type(arena.data_types.get(t)))
+        // `light-dark()` of generic arguments is matched like var(): `light-dark(var(--a), var(--b))`
+        .any(|&t| crate::syntax::constants::is_wild_card_type(arena.data_types.get(t)) || crate::syntax::constants::is_generic_light_dark(arena, t))
 }
 
 /// CSS-wide keywords
@@ -328,9 +329,12 @@ impl<'o> PropertyList<'o> {
     }
 
     /// the duplicate declarations of the property are kept: the duplicates are not removed, or the property is listed
-    /// in the option `removeDuplicateDeclarations` (a string or an array of strings)
+    /// in the option `preserveDeclarations` or `removeDuplicateDeclarations` (a string or an array of strings)
     fn preserves_duplicates(&self, name: &str) -> bool {
         if !self.removes_duplicates() {
+            return true;
+        }
+        if self.options.preserve_declarations.as_ref().is_some_and(|names| names.iter().any(|n| n == name)) {
             return true;
         }
         match &self.options.remove_duplicate_declarations {
@@ -667,7 +671,11 @@ impl<'o> PropertyList<'o> {
                 if typ == EnumToken::WhitespaceTokenType || typ == EnumToken::ImportantTokenType {
                     continue;
                 }
-                if none != 0 || typ != EnumToken::IdenTokenType || !arena.string_equals_ignore_case(arena.string_value.get(token), "none") {
+                // `none` is an identifier, or a constant that matches `<image>`: `background: none`
+                if none != 0
+                    || (typ != EnumToken::IdenTokenType && !crate::syntax::constants::is_image_constant(arena, token))
+                    || !arena.string_equals_ignore_case(arena.string_value.get(token), "none")
+                {
                     none = 0;
                     break;
                 }
@@ -759,7 +767,7 @@ impl<'o> PropertyList<'o> {
                 let flags = arena.flags.get(node);
 
                 // the converted copy of a declaration that contains an hdr color is not removed, it does not override the
-                // declarations that precede it, see Features::HDR_COLORS
+                // declarations that precede it, see Features::LOWER_HDR_COLORS
                 if arena.data_types.get(node) != EnumToken::DeclarationNodeType || flags & (EnumAstNodeStatus::Invalid | EnumAstNodeStatus::Preserve) != 0 {
                     continue;
                 }

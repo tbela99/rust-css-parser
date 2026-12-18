@@ -15,8 +15,16 @@ import { fileURLToPath } from "node:url";
  * the addons of each N-API package: <platform>-<arch>[-<libc>], process.platform and process.arch
  */
 export const packages = {
-    "css-parser-napi": ["linux-x64-gnu", "linux-arm64-gnu", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"],
-    "css-parser-napi-musl": ["linux-x64-musl", "linux-arm64-musl"],
+    "css-parser-napi": [
+        "linux-x64-gnu",
+        "linux-arm64-gnu",
+        "linux-x64-musl",
+        "linux-arm64-musl",
+        "darwin-x64",
+        "darwin-arm64",
+        "win32-x64",
+        "win32-arm64",
+    ],
 };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");

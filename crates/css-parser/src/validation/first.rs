@@ -385,7 +385,8 @@ fn accepts(set: &FirstSet, typ: u8, name: Option<&str>) -> bool {
             if typ == EnumToken::IdenTokenType {
                 set.keywords.contains(name)
             } else {
-                set.functions.contains(name)
+                // `none` is a constant that matches `<image>`: it is the keyword `none` too (`<image> | none`)
+                if typ == EnumToken::ImageTokenType { set.keywords.contains(name) } else { set.functions.contains(name) }
             }
         }
     }
@@ -393,7 +394,7 @@ fn accepts(set: &FirstSet, typ: u8, name: Option<&str>) -> bool {
 
 /// lowercase name of an identifier or of a function token
 fn token_name(arena: &AstArena, token: u32, typ: u8) -> Option<crate::ast::strings::SharedStr> {
-    if typ == EnumToken::IdenTokenType || function_token_types().has(typ) {
+    if typ == EnumToken::IdenTokenType || typ == EnumToken::ImageTokenType || function_token_types().has(typ) {
         Some(arena.resolve_string(arena.lower_string_id(arena.string_value.get(token))))
     } else {
         None

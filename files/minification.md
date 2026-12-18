@@ -76,6 +76,27 @@ computed is simplified:
 }
 ```
 
+A division is never rounded: its value replaces the fraction only when it is written exactly and is shorter. Otherwise
+the fraction is kept:
+
+```css
+.a {
+  line-height: calc(1/8);
+  width: calc(1px/8);
+  flex-grow: calc(100/3);
+  height: calc(10px/4);
+}
+```
+
+```css
+.a {
+ line-height: .125;
+ width: .125px;
+ flex-grow: calc(100/3);
+ height: 2.5px
+}
+```
+
 The math functions of a mixin body are computed when the mixin is applied.
 
 ### Transform functions
@@ -170,14 +191,15 @@ evaluated with `Features.MIXINS`, see [Mixins](./mixins.md).
 ### Duplicate declarations
 
 Only the last declaration of a property is kept (`Features.REMOVE_DUPLICATE_DECLARATIONS`, on by default).
-`features: Features.DEFAULT & ~Features.REMOVE_DUPLICATE_DECLARATIONS` keeps all of them, and
-`removeDuplicateDeclarations` with an array of names keeps all the declarations of those properties:
+`features: Features.DEFAULT & ~Features.REMOVE_DUPLICATE_DECLARATIONS` keeps all of them, and `preserveDeclarations`
+with a string or array of names keeps all the declarations of those
+properties:
 
 ```css
 .a { width: 100%; width: calc(100% + 40px); margin: 0; margin: 1px }
 ```
 
-With `removeDuplicateDeclarations: ['width']`:
+With `preserveDeclarations: ['width']`:
 
 ```css
 .a {
@@ -186,6 +208,8 @@ With `removeDuplicateDeclarations: ['width']`:
  margin: 1px
 }
 ```
+
+The legacy `removeDuplicateDeclarations` string and array values are still supported.
 
 ### Merging rules
 

@@ -5,10 +5,9 @@ use super::value::Val;
 use super::{arena_handle, arena_of, free_arena, JsHost};
 use crate::ast::arena::{AstArena, StrOrId, TokenValue};
 use crate::ast::arena_node::{AstArenaNode, NodeInput, NodeValue};
-use crate::ast::types::EnumToken;
 use crate::fs::resolve::{dirname, resolve};
 use crate::host::{HostError, Task, TaskState};
-use crate::options::{ModuleOption, ModuleScoped, ParserOptions, SourceMapOption, SourcesMap};
+use crate::options::{MergedInput, ModuleOption, ModuleScoped, ParserOptions, SourceMapOption, SourcesMap};
 use crate::parser::input::CssInput;
 use crate::parser::parse::ParseResultStats;
 use crate::parser::parse_main::{do_parse, ParseResult};
@@ -82,6 +81,9 @@ fn stats_val(stats: &ParseResultStats) -> Val {
         ("total", millis_val(stats.total)),
         ("imports", Val::Array(stats.imports.iter().map(stats_val).collect())),
     ];
+    if let Some(inputs) = &stats.inputs {
+        entries.push(("inputs", Val::Array(inputs.iter().map(stats_val).collect())));
+    }
     if let Some(module) = &stats.module {
         entries.push(("module", millis_val(*module)));
     }
@@ -168,6 +170,18 @@ fn prepare(input: &Val, options_val: &Val) -> Result<PreparedParse> {
     let source = SourceFile::new(content, Vec::new(), Some(Rc::from(src.as_str())));
     sources.borrow_mut().insert(source.id, source.clone());
     options.source = Some(source.clone());
+    // the inputs merged into the stylesheet: `[{stream, src}]`, the src is resolved against the current directory
+    if let Val::Array(items) = options_val.get("inputs") {
+        options.inputs = Some(
+            items
+                .iter()
+                .map(|item| MergedInput {
+                    input: css_input(item.get("stream")),
+                    src: resolve(item.get("src").as_str().unwrap_or(""), &cwd, None).relative,
+                })
+                .collect(),
+        );
+    }
     // a stream: the chunks are read by the `stream` callback while the css is parsed
     let tokenizer = if options.stream.is_some() {
         Tokenizer::streaming(create_parse_info(None, source), options.stream_size.unwrap_or(0))
@@ -177,36 +191,41 @@ fn prepare(input: &Val, options_val: &Val) -> Result<PreparedParse> {
     Ok(PreparedParse { tokenizer, options, arena })
 }
 
-/// `parseResult()`: the input source map of the source maps, the reverse mapping of the css modules is dropped
-fn finish_parse(result: &ParseResult, options: &ParserOptions) -> Val {
-    if options.sourcemap.is_some_and(|s| s != SourceMapOption::Off) {
-        if let Some(source) = &options.source {
-            if source.get_input_source_map().is_none() {
-                if let Some(input) = &options.input_source_map {
-                    source.set_input_source_map(Some(input));
-                } else {
-                    // extract the inline source map of the input css
-                    let arena = &result.arena;
-                    let token = arena.last_child.get(result.ast);
-                    if token != 0 && arena.data_types.get(token) == EnumToken::CommentTokenType && arena.starts_with(token, "val", "/*# sourceMappingURL=") {
-                        let value = arena.resolve_string(arena.string_value.get(token));
-                        let units: Vec<u16> = value.encode_utf16().collect();
-                        let data = String::from_utf16_lossy(&units[21.min(units.len())..units.len().saturating_sub(2).max(21.min(units.len()))]).trim().to_string();
-                        if data.ends_with(".map") {
-                            // the map file is loaded asynchronously by the typescript port: the render does not wait
-                            if let Some(load) = options.load {
-                                let base = dirname(options.src.as_deref().unwrap_or(""));
-                                let absolute = resolve(&data, &base, None).absolute;
-                                let _ = super::call_js(load, None, vec![Val::str(&absolute), Val::str("."), Val::Num(3.0)]);
-                            }
-                        } else {
-                            source.set_input_source_map(Some(&data));
-                        }
-                    }
-                }
-            }
-        }
+/// append the nodes of a parse to a stylesheet of the same arena (`arena.appendText()`): the css follows the rules of
+/// the stylesheet, its imports that are not resolved are dropped. the result is the stylesheet
+fn append_result(result: &mut ParseResult, append_to: u32, options: &ParserOptions) {
+    let arena = result.arena.clone();
+    crate::parser::parse_main::drop_merged_imports(&arena, result.ast, options.source.as_ref(), &mut result.errors);
+    arena.move_children(result.ast, append_to, 0);
+    arena.release(Some(result.ast), false);
+    result.ast = append_to;
+}
+
+/// load the source map file of the css for `transform()`: `sourceMappingURL=style.css.map`, the url is relative to the
+/// css (the file of the option `inputSourceMap` is loaded by the javascript bindings). the other input source maps are
+/// read by the render. an error is logged by the javascript callback, the css is rendered without input source map
+async fn load_input_source_map(result: &ParseResult, options: &ParserOptions) -> Option<String> {
+    if options.sourcemap.is_none_or(|s| s == SourceMapOption::Off) || options.input_source_map.is_some() {
+        return None;
     }
+    let load = options.load_source_map?;
+    let url = crate::printer::render::source_mapping_url(&result.arena, result.ast)?;
+    if !crate::printer::render::is_source_map_file(&url) {
+        return None;
+    }
+    let base = match options.src.as_deref() {
+        Some(src) if !src.is_empty() => dirname(src),
+        _ => options.cwd.clone().unwrap_or_default(),
+    };
+    let map = crate::host::Host::call(&JsHost, load, None, vec![crate::host::HostValue::Str(Rc::from(resolve(&url, &base, None).absolute))]);
+    match crate::host::resolve(map).await {
+        Ok(crate::host::HostValue::Str(map)) => Some(map.to_string()),
+        _ => None,
+    }
+}
+
+/// `parseResult()`: the reverse mapping of the css modules is dropped
+fn finish_parse(result: &ParseResult, options: &ParserOptions) -> Val {
     parse_result_val(result, options.module.is_none())
 }
 
@@ -253,11 +272,14 @@ fn transform_options(options: &Val) -> Val {
 }
 
 /// the transform result: the parse result, the render result and the stats
-fn transform_result(result: &ParseResult, options: &ParserOptions, start: f64) -> Val {
+fn transform_result(result: &ParseResult, options: &ParserOptions, start: f64, input_source_map: Option<String>) -> Val {
     // ast already expanded by parse
-    let render_options = crate::parser::feature_options::render_features(options);
+    let mut render_options = crate::parser::feature_options::render_features(options);
+    // the file of the input source map loaded by transform(), the other input source maps are read by the render
+    if input_source_map.is_some() {
+        render_options.input_source_map = input_source_map;
+    }
     let mapping = mapping_of(result, options);
-    // the input source map is set by the parse result before the render
     let parse = finish_parse(result, options);
     let rendered = render_impl(&result.arena, result.ast, &render_options, mapping.as_ref());
     let code_length = rendered.code_length;
@@ -323,7 +345,7 @@ fn predicate(arena: &Rc<AstArena>, callback: &Val) -> impl Fn(u32) -> bool {
     let arena = arena.clone();
     move |node: u32| match id {
         None => true,
-        Some(id) => super::call_js(id, Some(&arena), vec![Val::Num(node as f64)]).map(|v| v.truthy()).unwrap_or(false),
+        Some(id) => super::direct::call_js_direct(id, Some(&arena), node, 0).map(|v| v.truthy()).unwrap_or(false),
     }
 }
 
@@ -344,6 +366,11 @@ fn node_value(arena: &Rc<AstArena>, value: NodeValue) -> Val {
         NodeValue::Location(l) => location_val(&l),
         NodeValue::Errors(errors) => errors_val(&errors),
     }
+}
+
+/// a property of an `AstArenaNode` view
+pub(super) fn node_get(arena: &Rc<AstArena>, id: u32, key: &str) -> Val {
+    node_value(arena, AstArenaNode::new(arena, id).get(key))
 }
 
 /// a node of a javascript value: an id of the arena, a view of another arena is imported
@@ -399,8 +426,16 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
         "parse" => {
             let prepared = prepare(arg(a, 0), arg(a, 1))?;
             let options = prepared.options.clone();
+            // `arena.appendText()` / `arena.appendFile()`: the nodes are appended to this stylesheet
+            let append_to = match arg(a, 1).get("appendTo") {
+                Val::Num(n) => Some(*n as u32),
+                _ => None,
+            };
             start_task(Box::pin(async move {
-                let result = do_parse(prepared.tokenizer, prepared.options, prepared.arena, Rc::new(JsHost)).await?;
+                let mut result = do_parse(prepared.tokenizer, prepared.options, prepared.arena, Rc::new(JsHost)).await?;
+                if let Some(append_to) = append_to {
+                    append_result(&mut result, append_to, &options);
+                }
                 Ok(finish_parse(&result, &options))
             }))
         }
@@ -412,7 +447,7 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             prepared.options.sync_api_compat = true;
             let options = prepared.options.clone();
             let result = crate::host::block_on(do_parse(prepared.tokenizer, prepared.options, prepared.arena, Rc::new(JsHost)))?;
-            transform_result(&result, &options, start)
+            transform_result(&result, &options, start, None)
         }
         "transform" => {
             let start = now();
@@ -421,7 +456,8 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             let options = prepared.options.clone();
             start_task(Box::pin(async move {
                 let result = do_parse(prepared.tokenizer, prepared.options, prepared.arena, Rc::new(JsHost)).await?;
-                Ok(transform_result(&result, &options, start))
+                let input_source_map = load_input_source_map(&result, &options).await;
+                Ok(transform_result(&result, &options, start, input_source_map))
             }))
         }
         "poll" => poll_task(arg(a, 0).u32())?,
@@ -549,12 +585,6 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
             }
             ids(set.iterate(&arena))
         }
-        "lowerHdrColors" => {
-            let arena = arena_arg(a, 0)?;
-            let to = if arg(a, 2).is_nullish() { None } else { Some(arg(a, 2).u32() as u8) };
-            crate::parser::lowering::lower_hdr_colors(&arena, id_arg(a, 1), to);
-            Val::Undefined
-        }
         "convertValues" => {
             let values: Vec<f64> = match arg(a, 2) {
                 Val::Array(items) => items.iter().map(|v| v.num()).collect(),
@@ -670,11 +700,9 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
                 _ => Val::Bool(true),
             })
         }
-        "walkerNext" => walker_next(arg(a, 0).u32()),
-        "walkerFree" => {
-            walker_free(arg(a, 0).u32());
-            Val::Undefined
-        }
+        // the codes of the direct calls, see direct.rs
+        "directMethod" => Val::Num(super::direct::direct_method(&str_arg(a, 0)) as f64),
+        "plainKeys" => Val::Array(super::direct::PLAIN_KEYS.iter().map(|k| Val::str(k)).collect()),
         "sourceMapFind" => source_map_find(&str_arg(a, 0), arg(a, 1).num() as i64, arg(a, 2).num() as i64),
         "arenaFromTransferables" => {
             let arena = AstArena::shared(16);
@@ -687,7 +715,7 @@ pub fn dispatch(method: &str, args: Vec<Val>) -> Result<Val> {
 }
 
 /// the methods of the arenas (`a.<name>`): the first argument is the arena handle
-fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
+pub(super) fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
     let arena = arena_arg(args, 0)?;
     let a = &args[1..];
     let id = || id_arg(a, 0);
@@ -740,7 +768,6 @@ fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
             ar.detach(id());
             Val::Undefined
         }
-        "walk" => walk_start(ar, a),
         "walkIds" => ids(ar.walk_ids(id())),
         "getValueParent" => Val::Num(ar.get_value_parent(id()) as f64),
         "getValueOwner" => Val::Num(ar.get_value_owner(id()) as f64),
@@ -775,7 +802,6 @@ fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
             }))
         }
         "findToken" => opt_id(ar.find_token(id(), |_, n| predicate(ar, arg(a, 1))(n))),
-        "walkValues" => walk_values_start(ar, a),
         "stringFlag" => string_flag(ar, a),
         "stringText" => string_text(ar, id()),
         "stringCache" => {
@@ -981,6 +1007,10 @@ fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
             Val::Undefined
         }
         "getErrors" => ar.get_errors(id()).map_or(Val::Null, |e| errors_val(&e)),
+        "setErrors" => {
+            ar.set_errors(id(), if let NodeInput::Errors(e) = node_input(ar, "errors", arg(a, 1)) { e } else { None });
+            Val::Undefined
+        }
         "getState" => Val::Num(ar.get_state(id()) as f64),
         "setState" => {
             ar.set_state(id(), arg(a, 1).u32());
@@ -1092,7 +1122,7 @@ fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
             Val::Undefined
         }
         "inputLength" => ar.input_lengths.borrow().get(&id()).map_or(Val::Undefined, |&l| Val::Num(l as f64)),
-        "nodeGet" => node_value(ar, AstArenaNode::new(ar, id()).get(&str_arg(a, 1))),
+        "nodeGet" => node_get(ar, id(), &str_arg(a, 1)),
         "nodeSet" => {
             let key = str_arg(a, 1);
             Val::Bool(AstArenaNode::new(ar, id()).set(&key, node_input(ar, &key, arg(a, 2))))
@@ -1100,141 +1130,6 @@ fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
         "nodeJSON" => Val::from_plain(&AstArenaNode::new(ar, id()).to_json()),
         _ => return Err(HostError(format!("unknown arena method {}", name))),
     })
-}
-
-// ---- lazy walkers ---------------------------------------------------------------------------------------------------
-
-use crate::ast::walk::{NodeWalker, ValueWalker, WalkerFilter, WalkerOptions, WalkerValueFilter, WalkerValueOptions, WalkerValueResult, WalkerValueType};
-
-/// a walker driven by javascript (`arena.walk()`, `arena.walkValues()`): the children of the returned node are read
-/// by the next call, like the typescript iterators
-enum Walker {
-    Node(NodeWalker<'static>),
-    Value(ValueWalker<'static>),
-}
-
-thread_local! {
-    static WALKERS: RefCell<Vec<Option<(Rc<AstArena>, Walker)>>> = const { RefCell::new(Vec::new()) };
-}
-
-fn add_walker(arena: &Rc<AstArena>, walker: Walker) -> Val {
-    WALKERS.with(|w| {
-        let mut walkers = w.borrow_mut();
-        let entry = Some((arena.clone(), walker));
-        match walkers.iter().position(|w| w.is_none()) {
-            Some(i) => {
-                walkers[i] = entry;
-                Val::Num(i as f64 + 1.0)
-            }
-            None => {
-                walkers.push(entry);
-                Val::Num(walkers.len() as f64)
-            }
-        }
-    })
-}
-
-/// a javascript walker option: a number or nothing
-fn walker_option(value: &Val) -> Option<u32> {
-    match value {
-        Val::Num(n) => Some(*n as u32),
-        _ => None,
-    }
-}
-
-fn node_filter(arena: &Rc<AstArena>, callback: &Val) -> Option<WalkerFilter<'static>> {
-    let Val::Fn(id, _) = callback else {
-        return None;
-    };
-    let (id, arena) = (*id, arena.clone());
-    Some(Box::new(move |_, node| super::call_js(id, Some(&arena), vec![Val::Num(node as f64)]).ok().and_then(|v| walker_option(&v))))
-}
-
-fn value_filter(arena: &Rc<AstArena>, callback: &Val) -> Option<WalkerValueFilter<'static>> {
-    let Val::Fn(id, _) = callback else {
-        return None;
-    };
-    let (id, arena) = (*id, arena.clone());
-    Some(Box::new(move |_, token, event| match super::call_js(id, Some(&arena), vec![Val::Num(token as f64), Val::Num(event as f64)]) {
-        Ok(Val::Num(n)) => WalkerValueResult::Option(n as u32),
-        Ok(Val::Array(items)) => WalkerValueResult::Tokens(items.iter().flat_map(|v| v.ids()).collect()),
-        _ => WalkerValueResult::None,
-    }))
-}
-
-fn walk_start(arena: &Rc<AstArena>, a: &[Val]) -> Val {
-    let node = id_arg(a, 0);
-    let walker = match arg(a, 1) {
-        Val::Object(_) => {
-            let options = arg(a, 1);
-            NodeWalker::with_options(
-                node,
-                WalkerOptions {
-                    reverse: options.get("reverse").truthy() || arg(a, 2).truthy(),
-                    children: if options.get("children").is_nullish() { None } else { Some(options.get("children").truthy()) },
-                    attributes: options.get("attributes").truthy(),
-                    filter: node_filter(arena, options.get("filter")),
-                },
-            )
-        }
-        filter => NodeWalker::new(node, node_filter(arena, filter), arg(a, 2).truthy()),
-    };
-    add_walker(arena, Walker::Node(walker))
-}
-
-fn walk_values_start(arena: &Rc<AstArena>, a: &[Val]) -> Val {
-    let options = match arg(a, 1) {
-        Val::Object(_) => {
-            let o = arg(a, 1);
-            let type_ = match o.get("type") {
-                Val::Num(n) => Some(WalkerValueType::Type(*n as u8)),
-                Val::Array(items) => Some(WalkerValueType::Types(items.iter().map(|v| v.u32() as u8).collect())),
-                Val::Fn(id, _) => {
-                    let (id, arena) = (*id, arena.clone());
-                    Some(WalkerValueType::Fn(Box::new(move |_, token| {
-                        super::call_js(id, Some(&arena), vec![Val::Num(token as f64)]).map(|v| v.truthy()).unwrap_or(false)
-                    })))
-                }
-                _ => None,
-            };
-            WalkerValueOptions { event: walker_option(o.get("event")), fn_: value_filter(arena, o.get("fn")), type_ }
-        }
-        filter => WalkerValueOptions { event: None, fn_: value_filter(arena, filter), type_: None },
-    };
-    let reverse = arg(a, 2).truthy();
-    let walker = match arg(a, 0) {
-        Val::Array(items) => arena.walk_token_values(&items.iter().flat_map(|v| v.ids()).collect::<Vec<_>>(), options, reverse),
-        _ => arena.walk_values(id_arg(a, 0), options, reverse),
-    };
-    add_walker(arena, Walker::Value(walker))
-}
-
-/// the next node of a walker, null at the end (the walker is released)
-fn walker_next(handle: u32) -> Val {
-    let index = (handle as usize).wrapping_sub(1);
-    // the walker is taken out while it runs: the callbacks may start other walkers
-    let Some((arena, mut walker)) = WALKERS.with(|w| w.borrow_mut().get_mut(index).and_then(|w| w.take())) else {
-        return Val::Null;
-    };
-    let next = match &mut walker {
-        Walker::Node(w) => w.next(&arena),
-        Walker::Value(w) => w.next(&arena),
-    };
-    match next {
-        Some(id) => {
-            WALKERS.with(|w| w.borrow_mut()[index] = Some((arena, walker)));
-            Val::Num(id as f64)
-        }
-        None => Val::Null,
-    }
-}
-
-fn walker_free(handle: u32) {
-    WALKERS.with(|w| {
-        if let Some(slot) = w.borrow_mut().get_mut((handle as usize).wrapping_sub(1)) {
-            *slot = None;
-        }
-    });
 }
 
 // ---- strings ---------------------------------------------------------------------------------------------------------
@@ -1328,6 +1223,25 @@ fn export_properties(arena: &AstArena, ast: bool) -> Val {
     if let Some(sources) = &p.sources {
         entries.push(("sources", Val::Array(sources.iter().map(|&s| Val::Num(s as f64)).collect())));
     }
+    if let Some(files) = &p.source_files {
+        entries.push((
+            "sourceFiles",
+            Val::Array(
+                files
+                    .iter()
+                    .map(|f| {
+                        Val::object(vec![
+                            ("id", Val::Num(f.id as f64)),
+                            ("file", f.file.as_ref().map_or(Val::Null, |file| Val::Str(file.clone()))),
+                            ("lines", Val::Array(f.lines.iter().map(|&l| Val::Num(l as f64)).collect())),
+                            // the input source map is a plain object
+                            ("map", f.map.as_deref().map_or(Val::Null, |json| Val::from_plain(&Plain::from_json(&serde_json::from_str(json).unwrap_or(serde_json::Value::Null))))),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ));
+    }
     if let Some(lengths) = &p.input_lengths {
         entries.push(("inputLengths", Val::Array(lengths.iter().map(|l| l.map_or(Val::Undefined, |l| Val::Num(l as f64))).collect())));
     }
@@ -1377,7 +1291,15 @@ fn import_properties(arena: &AstArena, properties: &Val, columns: &Val) {
         starts: i32s("starts"),
         ends: i32s("ends"),
         texts: match s.get("texts") {
-            Val::Array(items) => items.iter().map(|t| if t.is_nullish() { None } else { Some(code_units(t.get("codes"), t.get("utf16").truthy())) }).collect(),
+            Val::Array(items) => items
+                .iter()
+                .map(|t| match t.get("codes") {
+                    _ if t.is_nullish() => None,
+                    // the offsets of the strings of a utf-8 css are byte offsets: the bytes are not decoded
+                    Val::Bytes(b) if !t.get("utf16").truthy() => Some(crate::parser::utils::codes::CodeUnits::Bytes(b.clone())),
+                    codes => Some(code_units(codes, t.get("utf16").truthy())),
+                })
+                .collect(),
             _ => Vec::new(),
         },
         pool: from_le(s.get("pool"), u16::from_le_bytes),
@@ -1397,6 +1319,26 @@ fn import_properties(arena: &AstArena, properties: &Val, columns: &Val) {
         // the errors are plain objects: they are not restored
         errors: Vec::new(),
         sources: numbers("sources").map(|l| l.into_iter().map(|v| v.unwrap_or(0)).collect()),
+        source_files: match properties.get("sourceFiles") {
+            Val::Array(items) => Some(
+                items
+                    .iter()
+                    .map(|f| crate::ast::arena::ExportedSourceFile {
+                        id: f.get("id").u32(),
+                        file: match f.get("file") {
+                            Val::Str(s) => Some(s.clone()),
+                            _ => None,
+                        },
+                        lines: match f.get("lines") {
+                            Val::Array(lines) => lines.iter().map(|l| l.u32()).collect(),
+                            _ => Vec::new(),
+                        },
+                        map: if f.get("map").is_nullish() { None } else { Some(f.get("map").to_plain().to_json()) },
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        },
         input_lengths: numbers("inputLengths"),
     };
     arena.import_properties(&props, transferables(columns));

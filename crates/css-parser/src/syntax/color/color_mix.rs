@@ -69,6 +69,13 @@ fn is_achromatic(color: &JsValues, white: f64) -> bool {
     (-e < chroma && chroma < e) || (-e < lightness && lightness < e) || (white - e < lightness && lightness < white + e)
 }
 
+/// the hue of an hsl or hwb color that is gray, black or white is powerless: it is a missing component
+fn is_powerless_hue(color_space: &str, color: &JsValues) -> bool {
+    let c1 = get(color, 1).unwrap_or(f64::NAN);
+    let c2 = get(color, 2).unwrap_or(f64::NAN);
+    (color_space == "hsl" && (c1 <= 0.001 || c2 <= 0.001 || c2 >= 99.999)) || (color_space == "hwb" && c1 + c2 >= 99.999)
+}
+
 struct Mix {
     color: JsValues,
     alpha: f64,
@@ -169,6 +176,10 @@ pub fn color_mix(arena: &AstArena, args: &[u32]) -> Option<u32> {
             total_percentage += p;
         }
     }
+    // no color: `color-mix(in srgb)`
+    if colors.is_empty() {
+        return None;
+    }
     // normalize percentages
     if missing_percentage_count > 0 {
         let normalized = if total_percentage > 1.0 { 0.0 } else { 1.0 - total_percentage };
@@ -211,7 +222,7 @@ pub fn color_mix(arena: &AstArena, args: &[u32]) -> Option<u32> {
     if stack.len() > 1 {
         let n = stack.len();
         // powerless hue for lch spaces
-        if (get(&stack[n - 1].color, 0) == Some(0.0) && is_none_iden(comp(0, offset1))) || powerless(comp(0, 0)) {
+        if (get(&stack[n - 1].color, 0) == Some(0.0) && is_none_iden(comp(0, offset1))) || powerless(comp(0, 0)) || is_powerless_hue(&color_space, &stack[n - 1].color) {
             let v = get(&stack[n - 2].color, 0);
             set(&mut stack[n - 1].color, 0, v);
         }
@@ -240,7 +251,7 @@ pub fn color_mix(arena: &AstArena, args: &[u32]) -> Option<u32> {
             set(&mut r2.color, 3, get(&r1.color, 3));
         }
         // powerless hue for lch spaces
-        if (get(&r2.color, 0) == Some(0.0) && is_none_iden(comp(ci, offset1))) || powerless(comp(ci, offset1)) {
+        if (get(&r2.color, 0) == Some(0.0) && is_none_iden(comp(ci, offset1))) || powerless(comp(ci, offset1)) || is_powerless_hue(&color_space, &r2.color) {
             set(&mut r2.color, 0, get(&r1.color, 0));
         }
         if (get(&r2.color, 1) == Some(0.0) && is_none_iden(comp(ci, offset1 + 1))) || powerless(comp(ci, offset1 + 1)) {
@@ -253,14 +264,15 @@ pub fn color_mix(arena: &AstArena, args: &[u32]) -> Option<u32> {
             set(&mut r2.color, 2, get(&r1.color, 2));
         }
         if let Some(hue_interpolation_method) = &hue_interpolation_method {
-            let (hue_index, multiplier) = if color_space == "hwb" || color_space == "hsl" { (0, 360.0) } else { (2, 1.0) };
+            // the hue is in degrees
+            let hue_index = if color_space == "hwb" || color_space == "hsl" { 0 } else { 2 };
             let (h1, h2) = interpolate_hue(
                 hue_interpolation_method,
-                get(&r1.color, hue_index).unwrap_or(f64::NAN) * multiplier,
-                get(&r2.color, hue_index).unwrap_or(f64::NAN) * multiplier,
+                get(&r1.color, hue_index).unwrap_or(f64::NAN),
+                get(&r2.color, hue_index).unwrap_or(f64::NAN),
             );
-            set(&mut r1.color, hue_index, Some(h1 / multiplier));
-            set(&mut r2.color, hue_index, Some(h2 / multiplier));
+            set(&mut r1.color, hue_index, Some(h1));
+            set(&mut r2.color, hue_index, Some(h2));
         }
         let mult1 = get(&r1.color, 3).unwrap_or(1.0);
         let mult2 = get(&r2.color, 3).unwrap_or(1.0);
@@ -298,9 +310,7 @@ pub fn color_mix(arena: &AstArena, args: &[u32]) -> Option<u32> {
         }
         "hsl" | "hwb" | "lab" | "lch" | "oklab" | "oklch" => {
             if color_space == "hsl" || color_space == "hwb" {
-                if values[2] < 0.0 {
-                    values[2] += 360.0;
-                }
+                values[0] = ((values[0] % 360.0) + 360.0) % 360.0;
             } else if color_space == "lch" || color_space == "oklch" {
                 if values[2] < 0.0 {
                     values[2] += 360.0;

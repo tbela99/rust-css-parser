@@ -7,10 +7,12 @@ use crate::utils::number::{js_round, js_to_precision};
 /// the identity matrix
 pub const IDENTITY_MATRIX: Matrix = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
+/// a new identity matrix
 pub fn identity() -> Matrix {
     IDENTITY_MATRIX
 }
 
+/// reset a matrix to the identity matrix
 pub fn set_identity(matrix: &mut Matrix) -> &mut Matrix {
     *matrix = IDENTITY_MATRIX;
     matrix
@@ -21,6 +23,7 @@ pub fn is_identity(matrix: &Matrix) -> bool {
     matrix.iter().zip(IDENTITY_MATRIX.iter()).all(|(a, b)| a == b)
 }
 
+/// multiply two matrices into a new matrix
 pub fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
     let mut result = [0.0; 16];
     multiply_into(a, b, &mut result);
@@ -263,6 +266,7 @@ pub fn to_zero_value(value: f64) -> f64 {
     to_precision6(value)
 }
 
+/// apply `toZeroValue` to the values of a matrix
 pub fn to_zero(matrix: &mut Matrix) -> &mut Matrix {
     for v in matrix.iter_mut() {
         *v = to_zero_value(*v);

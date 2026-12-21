@@ -7,7 +7,9 @@ use crate::ast::arena::AstArena;
 use base64::Engine;
 use sha1::Digest;
 
+/// the letters of the hash
 pub const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
+/// the digits of the hash
 pub const DIGITS: &str = "0123456789";
 
 /// supported hash algorithms

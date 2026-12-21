@@ -13,9 +13,9 @@ use crate::syntax::constants::{
 };
 use crate::syntax::color::utils::validate::{leaf_operand, math_type_at, ColorStatus, MathType};
 use crate::syntax::color::utils::color_type::{alias_color_space, is_hdr_color};
-use crate::syntax::syntax::{find_unknown_unit, get_color_status, is_color, is_color_name, is_valid_color, is_white_space, parse_color, renamed_prefixed_properties, renamed_standard_properties};
+use crate::syntax::syntax::{find_unknown_unit, get_color_status, is_color, is_color_name, is_hex_color, is_valid_color, is_white_space, parse_color, renamed_prefixed_properties, renamed_standard_properties};
 use crate::types::ErrorDescription;
-use crate::validation::config::{get_parsed_syntax, get_syntax_rule};
+use crate::validation::config::{get_at_rule_syntax, get_parsed_syntax};
 use crate::validation::match_::{match_declaration_syntax, token_location, trim_array, validation_cache, Syntax};
 use crate::validation::parser::typedef::{ValidationSyntaxGroupEnum, ValidationTokenEnum};
 use crate::validation::parser::types::{ValidationToken, VVal};
@@ -30,14 +30,17 @@ const COLOR_CHECK_FLAGS: u32 = EnumAstNodeStatus::LegacyColorSyntax | EnumAstNod
 /// and the message of the last error (`ColorCheck`)
 #[derive(Clone)]
 pub struct ColorCheck {
+    /// the result of the check
     pub status: ColorStatus,
+    /// the flags of the color node
     pub flags: u32,
+    /// the reason why the color is not valid
     pub message: Option<Rc<str>>,
 }
 
 /// check a color and its arguments when it is parsed (`checkColor()`), see [`get_color_status`]. the check only depends
 /// on the structure of the color (its tokens and the invalid colors it contains): identical colors are checked once per
-/// arena (a memo of the validation cache of the arena, see [`validation_cache`]), the flags of the check are set on the
+/// arena (a memo of the validation cache of the arena, see `validation_cache`), the flags of the check are set on the
 /// other occurrences. a color already checked (a flag of the check is set) is checked again
 pub fn check_color(arena: &AstArena, token: u32) -> ColorCheck {
     let cache = if arena.flags.get(token) & COLOR_CHECK_FLAGS == 0 { validation_cache(arena, true) } else { None };
@@ -209,7 +212,7 @@ fn light_dark_kind(arena: &AstArena, token: u32) -> LightDarkKind {
 
 /// `light-dark()` is an image: its arguments are images, or generic values where the declaration accepts an image and
 /// not a color, see `is_image_context()`
-fn is_light_dark_image(arena: &AstArena, token: u32, lower_nam: &str, is_at_rule: bool, pn: Option<&str>) -> bool {
+fn is_light_dark_image(arena: &AstArena, token: u32, lower_nam: &str, parent: Option<u32>, is_at_rule: bool, pn: Option<&str>) -> bool {
     let kind = light_dark_kind(arena, token);
     if kind != LightDarkKind::Generic {
         return kind == LightDarkKind::Image;
@@ -217,7 +220,7 @@ fn is_light_dark_image(arena: &AstArena, token: u32, lower_nam: &str, is_at_rule
     if lower_nam.starts_with("--") {
         return false;
     }
-    get_declaration_syntax(lower_nam, is_at_rule, pn).is_some_and(|syntax| is_image_context(&syntax))
+    get_declaration_syntax(arena, lower_nam, parent, is_at_rule, pn).is_some_and(|syntax| is_image_context(&syntax))
 }
 
 thread_local! {
@@ -465,12 +468,12 @@ pub fn precise_error(arena: &AstArena, options: &ParserOptions, error: &mut Erro
 }
 
 /// the syntax of a declaration: the syntax of the property, or of the descriptor of the at-rule that contains it. None
-/// when the property or the descriptor is not known. `lower_nam`: the lowercase name of the declaration, `is_at_rule`:
-/// the declaration is in the block of an at-rule, `pn`: the name of the at-rule
-fn get_declaration_syntax(lower_nam: &str, is_at_rule: bool, pn: Option<&str>) -> Option<Rc<Vec<Syntax>>> {
+/// when the property or the descriptor is not known. `lower_nam`: the lowercase name of the declaration, `parent`: the
+/// node that contains the declaration, `is_at_rule`: the declaration is in the block of an at-rule, `pn`: the name of the at-rule
+fn get_declaration_syntax(arena: &AstArena, lower_nam: &str, parent: Option<u32>, is_at_rule: bool, pn: Option<&str>) -> Option<Rc<Vec<Syntax>>> {
     let mut syntax_rules: Option<Rc<Vec<Syntax>>> = None;
     if is_at_rule && pn != Some("import") && pn != Some("supports") && pn != Some("media") {
-        if let Some(rules) = get_syntax_rule(ValidationSyntaxGroupEnum::AtRules, &format!("@{}", pn.unwrap_or("null"))) {
+        if let Some(rules) = parent.and_then(|p| get_at_rule_syntax(arena, arena.name.get(p))) {
             syntax_rules = match rules.get_property_descriptors() {
                 Some(descriptors) => descriptors.get(lower_nam).cloned(),
                 None => {
@@ -548,6 +551,24 @@ fn join_important(arena: &AstArena, tokens: &mut Vec<u32>) {
     tokens.truncate(i + 1);
 }
 
+/// the hash tokens whose name starts with an escaped digit are colors: `#\31 23` is `#123`
+fn parse_escaped_colors(arena: &AstArena, tokens: &[u32]) {
+    for &token in tokens {
+        if arena.data_types.get(token) != EnumToken::HashTokenType {
+            continue;
+        }
+        let value = arena.resolve_string(arena.string_value.get(token));
+        // the name is normalized: an escaped digit is `\3` and the digit, and a space when a hexadecimal digit follows it
+        let Some(rest) = value.strip_prefix("#\\3") else { continue };
+        let value = format!("#{}", rest.replacen(' ', "", 1));
+        if is_hex_color(&value) {
+            arena.data_types.set(token, EnumToken::ColorTokenType);
+            arena.color_type.set(token, ColorType::HEX);
+            arena.string_value.set(token, arena.intern_string(&value));
+        }
+    }
+}
+
 /// parse a declaration: the name token followed by the colon and the value tokens
 pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option<u32>, options: &ParserOptions, errors: &mut Vec<ErrorDescription>) -> u32 {
     let t = |x: u32| arena.data_types.get(x);
@@ -595,6 +616,9 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
     tokens.truncate(end);
     tokens.drain(..start.min(end));
     join_important(arena, tokens);
+    if arena.has_escaped_hash.get() {
+        parse_escaped_colors(arena, tokens);
+    }
     // an Internet Explorer 10 flexbox property is renamed when its value does not contain a vendor prefixed value:
     // `-ms-flex-pack: justify` is `justify-content: space-between`. it precedes the standard property, it is dropped as
     // a duplicate. with the validation, the renamed value matches the syntax of the standard property
@@ -608,7 +632,7 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
             }
         }
         let matched = !validate
-            || get_declaration_syntax(standard, is_at_rule, pn)
+            || get_declaration_syntax(arena, standard, parent, is_at_rule, pn)
                 .is_some_and(|rules| crate::validation::match_::match_declaration_syntax(arena, &rules, tokens, options).success);
         if matched {
             nam = SharedStr::from(standard);
@@ -628,7 +652,7 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
     };
     // `composes` is a declaration of the CSS modules, it is parsed below: it is not validated
     if validate && t(name) == EnumToken::IdenTokenType && !equals_ignore_case("composes", &nam) {
-        syntax_rules = get_declaration_syntax(&lower_nam, is_at_rule, pn);
+        syntax_rules = get_declaration_syntax(arena, &lower_nam, parent, is_at_rule, pn);
     }
     if tokens.is_empty()
         && t(name) != EnumToken::DashedIdenTokenType
@@ -856,7 +880,7 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
                         // a query of the images retrieves it, a query of the colors does not
                         // the arguments are generic values: the syntax of the declaration tells whether it is a color or
                         // an image. `background-image: light-dark(var(--a), var(--b))` is an image
-                        else if status != ColorStatus::Invalid && arena.color_type.get(func) == ColorType::LIGHT_DARK && is_light_dark_image(arena, func, &lower_nam, is_at_rule, pn) {
+                        else if status != ColorStatus::Invalid && arena.color_type.get(func) == ColorType::LIGHT_DARK && is_light_dark_image(arena, func, &lower_nam, parent, is_at_rule, pn) {
                             arena.color_type.set(func, ColorType::NONE);
                             arena.unit.set(func, unit);
                             arena.data_types.set(func, EnumToken::ImageFunctionTokenType);
@@ -987,7 +1011,7 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
         let mut syntax: Option<Option<Rc<Vec<Syntax>>>> = None;
         for &token in tokens.iter() {
             if t(token) == EnumToken::IdenTokenType && arena.string_equals_ignore_case(arena.string_value.get(token), "none") {
-                let syntax = syntax.get_or_insert_with(|| get_declaration_syntax(&lower_nam, is_at_rule, pn));
+                let syntax = syntax.get_or_insert_with(|| get_declaration_syntax(arena, &lower_nam, parent, is_at_rule, pn));
                 if !syntax.as_ref().is_some_and(is_none_image_context) {
                     break;
                 }
@@ -1026,7 +1050,7 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
         && if validate {
             syntax_rules.is_none()
         } else {
-            options.lenient == Some(false) && get_declaration_syntax(&lower_nam, is_at_rule, pn).is_none()
+            options.lenient == Some(false) && get_declaration_syntax(arena, &lower_nam, parent, is_at_rule, pn).is_none()
         }
     {
         if let Some(&last) = tokens.last() {

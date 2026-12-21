@@ -194,7 +194,7 @@ const ANGLE_MATH_FUNCTIONS: [&str; 4] = ["asin", "acos", "atan", "atan2"];
 /// the math constants, they are numbers
 const MATH_CONSTANTS: [&str; 5] = ["pi", "e", "infinity", "-infinity", "nan"];
 
-/// the type of a math expression (https://drafts.csswg.org/css-values-4/#calc-type-checking): the token type of its
+/// the type of a math expression (<https://drafts.csswg.org/css-values-4/#calc-type-checking>): the token type of its
 /// result (number, percentage, angle, length, ...), [`MathType::INVALID`] when the operands of an addition, a
 /// subtraction or a comparison function (`min()`, `max()`, `clamp()`, ...) have incompatible types, or
 /// [`MathType::ANY`] when it is not known.

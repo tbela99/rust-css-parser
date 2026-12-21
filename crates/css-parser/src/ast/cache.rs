@@ -59,6 +59,7 @@ impl<T> Default for StructuralMemo<T> {
 }
 
 impl<T> StructuralMemo<T> {
+    /// an empty memo. `numeric_equality`: the numbers are compared by value
     pub fn new(numeric_equality: bool) -> Self {
         Self {
             values: Vec::new(),
@@ -92,10 +93,12 @@ impl<T> StructuralMemo<T> {
         self.lookup()
     }
 
+    /// value of a slot. `undefined` if the value has not been set
     pub fn get(&self, slot: usize) -> Option<&T> {
         self.values.get(slot).and_then(|v| v.as_ref())
     }
 
+    /// set the value of a slot
     pub fn set(&mut self, slot: usize, value: T) {
         self.values[slot] = Some(value);
     }

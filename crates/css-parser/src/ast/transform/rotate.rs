@@ -3,6 +3,7 @@
 use super::utils::{multiply_in_place, IDENTITY_MATRIX};
 use super::Matrix;
 
+/// angle in radian
 pub fn rotate3d(angle: f64, x: f64, y: f64, z: f64, from: &mut Matrix) {
     let mut matrix = IDENTITY_MATRIX;
     let sc = (angle / 2.0).sin() * (angle / 2.0).cos();
@@ -22,6 +23,7 @@ pub fn rotate3d(angle: f64, x: f64, y: f64, z: f64, from: &mut Matrix) {
     multiply_in_place(from, &matrix);
 }
 
+/// angle in radian
 pub fn rotate(angle: f64, from: &mut Matrix) {
     let mut matrix = IDENTITY_MATRIX;
     matrix[0] = angle.cos();

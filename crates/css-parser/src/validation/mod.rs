@@ -1,6 +1,8 @@
 pub mod json;
+/// helpers of the validation
 pub mod utils;
 pub mod match_;
+/// the parser of the syntax definitions
 pub mod parser;
 pub mod config;
 pub mod first;

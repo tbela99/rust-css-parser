@@ -10,18 +10,28 @@ use std::sync::OnceLock;
 // from scripts/local-patch.json, see scripts/constants.ts. update them with `npm run syntax-update` or
 // `npm run constants-update`
 // do not edit
+/// the constants (`constants.json`)
 pub static CONSTANTS_JSON: &str = include_str!("../data/constants.json");
 
 /// the constants of src/data/constants.json, see [`CONSTANTS_JSON`]
 pub struct Constants {
+    /// the color functions
     pub color_functions: Vec<&'static str>,
+    /// the image functions
+    pub image_functions: Vec<&'static str>,
+    /// the color spaces
     pub color_spaces: Vec<&'static str>,
+    /// the color spaces of the interpolation method of `color-mix()`: `<rectangular-color-space>`
     pub rectangular_color_spaces: Vec<&'static str>,
+    /// the rgb color spaces of `color()`: `<predefined-rgb>`
     pub predefined_rgb_color_spaces: Vec<&'static str>,
     /// name to color, in the order of the file
     pub named_colors: Vec<(&'static str, &'static str)>,
+    /// the standard name of the prefixed pseudo classes, pseudo elements and media features
     pub pseudo_aliases: HashMap<&'static str, &'static str>,
+    /// the WebKit extensions
     pub webkit_extensions: HashSet<&'static str>,
+    /// the Mozilla extensions
     pub moz_extensions: HashSet<&'static str>,
 }
 
@@ -45,6 +55,7 @@ pub fn constants() -> &'static Constants {
         };
         Constants {
             color_functions: list(&json["colorFunctions"]),
+            image_functions: list(&json["imageFunctions"]),
             color_spaces: list(&json["colorSpaces"]),
             rectangular_color_spaces: list(&json["rectangularColorSpaces"]),
             predefined_rgb_color_spaces: list(&json["predefinedRgbColorSpaces"]),
@@ -161,7 +172,9 @@ fn match_prefixed_gradient(name: &str, kind: &str) -> bool {
     rest.strip_prefix('-').and_then(|r| r.strip_prefix(kind)) == Some("-gradient")
 }
 
+/// the tokens `<` and `<=`
 pub const mFLT: [u8; 2] = [EnumToken::LtTokenType, EnumToken::LteTokenType];
+/// the tokens `>` and `>=`
 pub const mFGT: [u8; 2] = [EnumToken::GtTokenType, EnumToken::GteTokenType];
 
 /// `tokensMap`
@@ -248,13 +261,18 @@ pub fn is_function_type(typ: u8) -> bool {
     FUNCTION_TYPES[typ as usize] & 2 == 2
 }
 
+/// Epsilon
 pub const epsilon: f64 = 1e-5;
+/// Color distance precision: the standardized oklab ε of css color 4
+/// (<https://www.w3.org/TR/css-color-4/#comparing-color-values>), the default threshold of `isOkLabClose()`
 pub const colorDistancePrecision: f64 = epsilon;
+/// Color precision
 pub const colorPrecision: i32 = 6;
 /// the precision of a color converted from an hdr color space, when it is rendered: 8 decimals keep the bit depth
 /// required by css color hdr 1 (10 bits for rec2100-pq and rec2100-hlg, 16 bits for rec2100-linear, jzazbz and ictcp)
 /// down to the black of the hdr color spaces
 pub const hdrColorPrecision: i32 = 8;
+/// Angle precision
 pub const anglePrecision: i32 = 3;
 
 /// `colorRange`: [min, max] of the components, by color space
@@ -274,7 +292,9 @@ pub fn color_range(space: &str, component: &str) -> Option<[f64; 2]> {
     })
 }
 
+/// the pseudo elements that are also written with a single colon, and the known pseudo elements
 pub const PSEUDO_ELEMENTS: [&str; 8] = [":before", ":after", ":first-line", ":first-letter", "::before", "::after", "::first-line", "::first-letter"];
+/// the functions that can be used in place of any value
 pub const WILD_CARD_FUNCS: [&str; 3] = ["var", "env", "if"];
 /// `attrFuncs`: the functions of the token type `EnumToken::AttrFunctionTokenType`
 pub const ATTR_FUNCS: [&str; 1] = ["attr"];
@@ -330,20 +350,38 @@ pub fn is_generic_light_dark(arena: &crate::ast::arena::AstArena, token: u32) ->
     count == 2
 }
 
+/// the math functions
 pub const MATH_FUNCS: [&str; 26] = ["minmax", "repeat", "fit-content", "calc", "clamp", "min", "max", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "tan", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign", "anchor"];
+/// the media types
 pub const MEDIA_TYPES: [&str; 11] = ["all", "print", "screen", "aural", "braille", "embossed", "handheld", "projection", "tty", "tv", "speech"];
+/// the url functions
 pub const URL_FUNC: [&str; 1] = ["url"];
+/// the functions of `animation-timeline`
 pub const TIMELINE_FUNC: [&str; 2] = ["view", "scroll"];
+/// the functions of the grid track lists
 pub const GRID_TEMPLATE_FUNC: [&str; 3] = ["minmax", "fit-content", "repeat"];
+/// the functions of `@supports`
 pub const SUPPORT_FUNC: [&str; 5] = ["selector", "font-tech", "font-format", "at-rule", "named-feature"];
+/// the functions of `@when` and `@else`
 pub const WHEN_ELSE_FUNC: [&str; 2] = ["media", "supports"];
+/// the functions of `@container`
 pub const CONTAINER_FUNC: [&str; 2] = ["style", "scroll-state"];
+/// the easing functions and keywords
 pub const TIMING_FUNC: [&str; 9] = ["ease", "ease-in", "ease-out", "ease-in-out", "linear", "step-start", "step-end", "steps", "cubic-bezier"];
-pub const IMAGE_FUNC: [&str; 18] = ["linear-gradient", "radial-gradient", "repeating-linear-gradient", "repeating-radial-gradient", "repeating-conic-gradient", "conic-gradient", "image", "image-set", "element", "cross-fade", "paint", "-o-linear-gradient", "-moz-linear-gradient", "-webkit-linear-gradient", "-webkit-repeating-linear-gradient", "-webkit-gradient", "-webkit-radial-gradient", "-webkit-repeating-radial-gradient"];
+/// the image functions: the functions referenced by the definition of `<image>` (`linear-gradient()`, `image-set()`) and
+/// the image functions of the local patch (`paint()`). updated by the syntax update script
+#[allow(non_snake_case)]
+pub fn IMAGE_FUNC() -> &'static [&'static str] {
+    &constants().image_functions
+}
+/// the transform functions
 pub const TRANSFORM_FUNCTIONS: [&str; 21] = ["translate", "scale", "rotate", "skew", "perspective", "translateX", "translateY", "translateZ", "scaleX", "scaleY", "scaleZ", "rotateX", "rotateY", "rotateZ", "skewX", "skewY", "rotate3d", "translate3d", "scale3d", "matrix", "matrix3d"];
+/// the combinators of the selectors
 pub const COMBINATORS: [&str; 5] = ["+", ">", "~", "||", "|"];
+/// the margin at-rules of `@page`
 pub const PAGE_MARGIN_BOX_TYPE: [&str; 16] = ["top-left-corner", "top-left", "top-center", "top-right", "top-right-corner", "bottom-left-corner", "bottom-left", "bottom-center", "bottom-right", "bottom-right-corner", "left-top", "left-middle", "left-bottom", "right-top", "right-middle", "right-bottom"];
 
+/// the token types rendered with parentheses
 pub const FUNC_LIKE: [u8; 9] = [
     EnumToken::ParensTokenType,
     EnumToken::FunctionTokenType,
@@ -356,6 +394,7 @@ pub const FUNC_LIKE: [u8; 9] = [
     EnumToken::GridTemplateFuncTokenType,
 ];
 
+/// the D50 reference white
 pub const D50: [f64; 3] = [0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585];
 /// `Math.pow(29, 3) / Math.pow(3, 3)`
 pub const k: f64 = 24389.0 / 27.0;

@@ -733,6 +733,8 @@ pub(super) fn arena_method(name: &str, args: &[Val]) -> Result<Val> {
         "stringEqualsIgnoreCase" => Val::Bool(ar.string_equals_ignore_case(id(), &str_arg(a, 1))),
         "stringStartsWith" => Val::Bool(ar.string_starts_with(id(), &str_arg(a, 1))),
         "lowerStringId" => Val::Num(ar.lower_string_id(id()) as f64),
+        "atRuleNameId" => Val::Num(ar.at_rule_name_id(id()) as f64),
+        "normalizeNameId" => Val::Num(ar.normalize_name_id(id()) as f64),
         "resolveString" => Val::Str(ar.resolve_string(id()).into()),
         "getStringCount" => Val::Num(ar.get_string_count() as f64),
         "stringEpoch" => Val::Num(ar.string_epoch() as f64),

@@ -7,6 +7,7 @@ use super::utils::components::get_color_components;
 use crate::ast::arena::AstArena;
 use crate::ast::types::{ColorType, EnumToken};
 
+/// create an `oklch()` token
 pub fn oklch_token(arena: &AstArena, values: &[f64]) -> Option<u32> {
     let chi = numbers_with_alpha(arena, values, values.len() == 4);
     Some(arena.create_color("oklch", ColorType::OKLCH, Some(&chi)))

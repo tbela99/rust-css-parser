@@ -22,9 +22,11 @@ use std::rc::Rc;
 
 /// a custom property that may be inlined (`VariableScopeInfo`)
 pub struct VariableScopeInfo {
+    /// Replaceable
     pub replaceable: bool,
     /// the rule that declares the property
     pub parent: u32,
+    /// Declaration node
     pub node: u32,
     /// detached copies of the value tokens
     pub values: Vec<u32>,
@@ -655,12 +657,14 @@ fn inline_custom_media(arena: &AstArena, ast: u32, options: &ParserOptions, cont
 
 /// `features`: the enabled features, `Features::INLINE_CSS_VARIABLES` and `Features::INLINE_CUSTOM_MEDIA`
 pub struct InlineCssVariablesFeature {
+    /// the enabled features: `Features.INLINE_CSS_VARIABLES` and `Features.INLINE_CUSTOM_MEDIA`
     pub features: u32,
 }
 
 const ACCEPT: [u8; 2] = [EnumToken::RuleNodeType, EnumToken::AtRuleNodeType];
 
 impl InlineCssVariablesFeature {
+    /// add the feature to the list when it is enabled by the options
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
         let flags = options.features.unwrap_or(Features::DEFAULT) & (Features::INLINE_CSS_VARIABLES | Features::INLINE_CUSTOM_MEDIA);
         if flags != 0 {

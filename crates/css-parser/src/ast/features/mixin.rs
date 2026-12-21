@@ -870,6 +870,7 @@ pub struct EvaluateMixinFeature;
 const ACCEPT: [u8; 1] = [EnumToken::StyleSheetNodeType];
 
 impl EvaluateMixinFeature {
+    /// add the feature to the list when it is enabled by the options
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
         if options.has_feature(crate::ast::types::Features::MIXINS) {
             features.push(Rc::new(RefCell::new(EvaluateMixinFeature)));

@@ -25,6 +25,7 @@ use crate::utils::fx::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+/// a token of a parsed syntax
 pub type Syntax = Rc<ValidationToken>;
 
 /// css wide keywords (`all` syntax)
@@ -46,6 +47,7 @@ pub fn is_css_wide_keyword(value: &str) -> bool {
     all_values().iter().any(|v| equals_ignore_case(v, value))
 }
 
+/// the tokens whose surrounding whitespace is not significant in a selector
 pub const SELECTOR_NODE_TYPES: [u8; 5] = [
     EnumToken::CommaTokenType,
     EnumToken::ColumnCombinatorTokenType,
@@ -123,7 +125,7 @@ fn is_simple_selector_token(t: u8) -> bool {
     )
 }
 
-/// match a selector made of simple selectors (see [`is_simple_selector_token`]), separated by whitespace (the
+/// match a selector made of simple selectors (see `is_simple_selector_token`), separated by whitespace (the
 /// descendant combinator) and by commas: `.a:hover`, `.a .b`, `.a, #b`. such a selector is valid: the whitespace
 /// around the commas is removed, the tokens are the tokens produced by [`match_selector_syntax`]. the tokens of
 /// another selector are not changed. returns true if the selector is made of simple selectors
@@ -191,8 +193,11 @@ pub struct MediaFeatureRange {
 /// result of [`is_mf_value`]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MFValue {
+    /// the value is valid
     pub valid: bool,
+    /// the value matches the type of the media feature
     pub success: bool,
+    /// the value is allowed by the media feature. `None` when it is not checked
     pub is_value_allowed: Option<bool>,
     /// the range of the media feature, when the value is not in the range
     pub range: Option<MediaFeatureRange>,
@@ -320,6 +325,7 @@ pub fn is_mf_value(arena: &AstArena, feature_name: &str, tokens: &[u32], is_mf_r
 pub struct ContextData {
     buffer: Rc<[u32]>,
     start: usize,
+    /// the position of the current token
     pub index: isize,
 }
 
@@ -444,11 +450,13 @@ impl ContextData {
         result
     }
 
+    /// the tokens that are not matched
     pub fn get_remaining_tokens(&self) -> Vec<u32> {
         let start = (self.index + 1).max(0) as usize;
         self.tokens().get(start..).map_or_else(Vec::new, |s| s.to_vec())
     }
 
+    /// move after the last token
     pub fn end(&mut self) {
         self.index = self.tokens().len() as isize + 1;
     }
@@ -510,14 +518,23 @@ impl ContextData {
 
 /// context helpers on the shared handle
 pub trait ContextExt {
+    /// the current token
     fn current(&self) -> Option<u32>;
+    /// the token that follows the current one, the whitespace is skipped
     fn peek(&self, arena: &AstArena) -> Option<u32>;
+    /// move to the next token and return it
     fn next_token(&self, arena: &AstArena) -> Option<u32>;
+    /// true if every token is matched
     fn done(&self, arena: &AstArena) -> bool;
+    /// move after the last token
     fn end(&self);
+    /// move to a token
     fn update(&self, token: Option<u32>);
+    /// a context of the tokens that are not matched
     fn slice(&self) -> Context;
+    /// the tokens to match
     fn tokens(&self) -> Vec<u32>;
+    /// the position of the current token
     fn index(&self) -> isize;
 }
 
@@ -596,15 +613,23 @@ pub fn create_validation_context(arena: &AstArena, tokens: &[u32]) -> Context {
 /// result of a match (`ValidationMatch`)
 #[derive(Clone, Debug)]
 pub struct ValidationMatch {
+    /// validation result
     pub success: bool,
+    /// true when there is a valid syntax used for the validation.
+    /// if the syntax does not exist, valid is set to false
     pub valid: bool,
+    /// the error token or false
     pub token: Option<u32>,
+    /// the validation context
     pub context: Option<Context>,
+    /// the synatx that failed the validation or null
     pub syntax_token: Option<Syntax>,
+    /// validation errors
     pub errors: Vec<ErrorDescription>,
 }
 
 impl ValidationMatch {
+    /// the result of a match
     pub fn new(success: bool, valid: bool, token: Option<u32>, context: Option<Context>, syntax_token: Option<Syntax>, errors: Vec<ErrorDescription>) -> Self {
         Self { success, valid, token, context, syntax_token, errors }
     }

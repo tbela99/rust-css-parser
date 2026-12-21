@@ -12,8 +12,11 @@ thread_local! {
 /// source file
 #[derive(Debug)]
 pub struct SourceFile {
+    /// Source file ID
     pub id: u32,
+    /// Source file path
     pub file: Option<Rc<str>>,
+    /// Line map
     pub line_starts: RefCell<LineMap>,
     /// content: shared with the tokenizer (no copy). appended by the stream tokenizer
     pub content: RefCell<Rc<str>>,
@@ -21,6 +24,7 @@ pub struct SourceFile {
 }
 
 impl SourceFile {
+    /// a source file: its text, the offsets of its line starts and its file name
     pub fn new(content: Rc<str>, lines: Vec<u32>, file: Option<Rc<str>>) -> Rc<Self> {
         let id = SOURCE_ID.with(|s| {
             let id = s.get();
@@ -66,10 +70,12 @@ impl SourceFile {
         *self.input_source_map.borrow_mut() = input_source_map.and_then(|s| SourceMap::parse(s).ok()).map(Rc::new);
     }
 
+    /// set the input source map
     pub fn set_input_source_map_object(&self, map: Option<SourceMap>) {
         *self.input_source_map.borrow_mut() = map.map(Rc::new);
     }
 
+    /// return input source map
     pub fn get_input_source_map(&self) -> Option<Rc<SourceMap>> {
         self.input_source_map.borrow().clone()
     }

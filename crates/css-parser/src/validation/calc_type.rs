@@ -474,7 +474,9 @@ fn expected(syntax: &str) -> Option<(Option<usize>, bool)> {
 /// a math function: a parsed function token, or a range of tokens (the function, its arguments and the closing
 /// parenthesis)
 pub enum CalcTokens<'a> {
+    /// a function token
     Token(u32),
+    /// the tokens of the function
     Range(&'a [u32]),
 }
 

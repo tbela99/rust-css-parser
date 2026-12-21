@@ -5,8 +5,11 @@ use std::rc::Rc;
 /// position of a token in the syntax (`[LOC]`)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Position {
+    /// offset
     pub ind: i64,
+    /// line
     pub lin: i64,
+    /// column
     pub col: i64,
 }
 
@@ -14,8 +17,11 @@ pub struct Position {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum VVal {
     #[default]
+    /// no value
     None,
+    /// a string
     Str(Rc<str>),
+    /// a number
     Num(f64),
     /// declaration definition: the value token
     Token(Rc<ValidationToken>),
@@ -24,53 +30,77 @@ pub enum VVal {
 /// maximum of a `match` (`{min,max}`): a number token, `null` or `Number.POSITIVE_INFINITY`
 #[derive(Clone, Debug, PartialEq)]
 pub enum MatchMax {
+    /// `null`: the number of occurrences has no maximum
     Null,
+    /// a number token
     Token(Rc<ValidationToken>),
+    /// `Number.POSITIVE_INFINITY`
     Infinity,
 }
 
 /// `{min,max}` occurrences
 #[derive(Clone, Debug, PartialEq)]
 pub struct ValidationMatch {
+    /// smallest number of occurrences
     pub min: Rc<ValidationToken>,
+    /// largest number of occurrences
     pub max: MatchMax,
 }
 
 /// `[min,max]` value range
 #[derive(Clone, Debug, PartialEq)]
 pub struct ValidationRange {
+    /// lower bound. null: -∞
     pub min: Option<Rc<ValidationToken>>,
+    /// upper bound. null: ∞
     pub max: Option<Rc<ValidationToken>>,
 }
 
 /// validation token. the optional fields are the fields of the typescript token objects
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ValidationToken {
+    /// token type
     pub typ: u8,
+    /// position of the token in the syntax
     pub loc: Position,
+    /// match a comma separated list
     pub is_list: Option<bool>,
+    /// source text of the token
     pub text: Option<Rc<str>>,
+    /// token matches 0 or more times
     pub is_repeatable: Option<bool>,
+    /// token matches 1 or more times
     pub is_repeatable_at_least_once: Option<bool>,
+    /// token is optional
     pub is_optional: Option<bool>,
+    /// token is a mandatory group
     pub is_mandatatory_group: Option<bool>,
+    /// token matching rules
     pub match_: Option<ValidationMatch>,
+    /// tokan's value range
     pub range: Option<ValidationRange>,
+    /// token value
     pub val: VVal,
+    /// name of the declaration
     pub nam: Option<Rc<str>>,
     /// `EnumToken` name of a dimension (`unit`)
     pub unit: Option<Rc<str>>,
+    /// unit, as written
     pub unit_text: Option<Rc<str>>,
     /// children (functions, brackets, optional groups, ...)
     pub chi: Option<Vec<Rc<ValidationToken>>>,
     /// alternatives of a `|` / `||` token
     pub chi_list: Option<Vec<Vec<Rc<ValidationToken>>>>,
+    /// left operand
     pub l: Option<Vec<Rc<ValidationToken>>>,
+    /// right operand
     pub r: Option<Vec<Rc<ValidationToken>>>,
+    /// syntax of the prelude
     pub prelude: Option<Vec<Rc<ValidationToken>>>,
 }
 
 impl ValidationToken {
+    /// a token of a type
     pub fn new(typ: u8) -> Self {
         Self { typ, ..Default::default() }
     }
@@ -91,22 +121,27 @@ impl ValidationToken {
         }
     }
 
+    /// token is optional
     pub fn is_optional(&self) -> bool {
         self.is_optional == Some(true)
     }
 
+    /// match a comma separated list
     pub fn is_list(&self) -> bool {
         self.is_list == Some(true)
     }
 
+    /// token matches 0 or more times
     pub fn is_repeatable(&self) -> bool {
         self.is_repeatable == Some(true)
     }
 
+    /// token matches 1 or more times
     pub fn is_repeatable_at_least_once(&self) -> bool {
         self.is_repeatable_at_least_once == Some(true)
     }
 
+    /// token is a mandatory group
     pub fn is_mandatatory_group(&self) -> bool {
         self.is_mandatatory_group == Some(true)
     }

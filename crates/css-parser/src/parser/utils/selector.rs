@@ -12,7 +12,7 @@ use crate::printer::render::render_value;
 use crate::syntax::constants::{is_function_def_type, tokens_func_def_map, COMBINATORS, PSEUDO_ELEMENTS};
 use crate::syntax::syntax::{is_hash, is_ident};
 use crate::types::ErrorDescription;
-use crate::validation::config::{get_parsed_syntax, get_syntax_rule};
+use crate::validation::config::{get_at_rule_syntax, get_parsed_syntax};
 use crate::validation::match_::{create_validation_context, match_all_syntaxes, match_selector_syntax, match_simple_selector, selector_function_syntax, trim_array};
 use crate::validation::parser::typedef::{ValidationSyntaxGroupEnum, ValidationTokenEnum};
 use crate::validation::utils::list::split_token_list_comma;
@@ -227,7 +227,7 @@ pub fn parse_selector(arena: &AstArena, tokens: &mut Vec<u32>, context: Option<u
         if context_type == Some(EnumToken::AtRuleNodeType) {
             // computed once per at-rule name: the name is not formatted for each selector
             allowed = arena.string_derived(arena.name.get(context.unwrap()), StringDerived::AtRuleAcceptsRules, |id| {
-                let rule = get_syntax_rule(ValidationSyntaxGroupEnum::AtRules, &format!("@{}", arena.resolve_string(id)));
+                let rule = get_at_rule_syntax(arena, id);
                 rule.as_ref().is_some_and(|r| r.accept_any_rule)
                     || rule.and_then(|r| r.get_block_rules()).is_some_and(|rules| {
                         rules.iter().any(|r| r.typ == ValidationTokenEnum::PropertyType && matches!(r.val_str(), "block-contents" | "rule-list"))

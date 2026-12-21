@@ -733,7 +733,9 @@ pub fn parse_syntax(syntax: &str) -> Vec<Rc<ValidationToken>> {
 /// render options of [`render_syntax`]
 #[derive(Clone, Copy, Debug)]
 pub struct RenderSyntaxOptions {
+    /// render without the optional whitespace
     pub minify: bool,
+    /// indentation level
     pub indent: i64,
 }
 

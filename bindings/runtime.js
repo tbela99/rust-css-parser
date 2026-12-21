@@ -9,6 +9,7 @@
 // - direct(method, arena, a, b): run a method whose arguments are numbers, nothing is encoded (see
 //   src/bindings/direct.rs). returns a number >= 0: a small result, a string, or -length: the result is in the exchange
 //   buffer
+// - reclaim(): optional, release the arenas that are no longer used before a call when they hold too much memory
 // - setHost(fn, direct): the functions rust calls to run a callback: (length) => responseLength, and
 //   (callback, arena, a, b) => result for the callbacks that receive node ids
 

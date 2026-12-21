@@ -18,34 +18,61 @@ use crate::syntax::syntax::length2_px;
 /// kind of a transform function name, and family of the name (`TransformKind`)
 #[allow(non_snake_case, non_upper_case_globals)]
 pub mod TransformKind {
+    /// not a transform function
     pub const None: u32 = 0;
+    /// `translate()`
     pub const Translate: u32 = 1;
+    /// `translateX()`
     pub const TranslateX: u32 = 2;
+    /// `translateY()`
     pub const TranslateY: u32 = 3;
+    /// `translateZ()`
     pub const TranslateZ: u32 = 4;
+    /// `translate3d()`
     pub const Translate3d: u32 = 5;
+    /// `rotate()`
     pub const Rotate: u32 = 6;
+    /// `rotateX()`
     pub const RotateX: u32 = 7;
+    /// `rotateY()`
     pub const RotateY: u32 = 8;
+    /// `rotateZ()`
     pub const RotateZ: u32 = 9;
+    /// `rotate3d()`
     pub const Rotate3d: u32 = 10;
+    /// `scale()`
     pub const Scale: u32 = 11;
+    /// `scaleX()`
     pub const ScaleX: u32 = 12;
+    /// `scaleY()`
     pub const ScaleY: u32 = 13;
+    /// `scaleZ()`
     pub const ScaleZ: u32 = 14;
+    /// `scale3d()`
     pub const Scale3d: u32 = 15;
+    /// `skew()`
     pub const Skew: u32 = 16;
+    /// `skewX()`
     pub const SkewX: u32 = 17;
+    /// `skewY()`
     pub const SkewY: u32 = 18;
+    /// `perspective()`
     pub const Perspective: u32 = 19;
+    /// `matrix()`
     pub const Matrix: u32 = 20;
+    /// `matrix3d()`
     pub const Matrix3d: u32 = 21;
     /// the name of the `transform` property or of a prefixed version (`-webkit-transform`)
     pub const Property: u32 = 22;
+    /// mask of the kind
     pub const KindMask: u32 = 0xff;
+    /// the name starts with `translate`
     pub const TranslateFamily: u32 = 1 << 8;
+    /// the name starts with `rotate`
     pub const RotateFamily: u32 = 2 << 8;
+    /// the name starts with `scale`
     pub const ScaleFamily: u32 = 3 << 8;
+    /// mask of the family
     pub const FamilyMask: u32 = 3 << 8;
 }
 

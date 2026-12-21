@@ -15,6 +15,7 @@ use crate::validation::parser::typedef::ValidationSyntaxGroupEnum;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+/// merge the longhand declarations into shorthands, see `Features.COMPUTE_SHORTHAND`
 pub struct ComputeShorthandFeature;
 
 /// the at-rules whose declarations are the properties of the style rule that contains them: `a { @media print { ... } }`
@@ -23,6 +24,7 @@ const STYLE_AT_RULES: [&str; 8] = ["media", "supports", "container", "layer", "s
 const ACCEPT: [u8; 3] = [EnumToken::RuleNodeType, EnumToken::AtRuleNodeType, EnumToken::KeyframesRuleNodeType];
 
 impl ComputeShorthandFeature {
+    /// add the feature to the list when it is enabled by the options
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
         if options.has_feature(crate::ast::types::Features::COMPUTE_SHORTHAND) {
             features.push(Rc::new(RefCell::new(ComputeShorthandFeature)));

@@ -5,6 +5,7 @@ use super::utils::values::js_max;
 use crate::ast::arena::AstArena;
 use crate::ast::types::ColorType;
 
+/// convert srgb channels to cmyk
 pub fn srgb2cmykvalues(r: f64, g: f64, b: f64, a: Option<f64>) -> Vec<f64> {
     let k = 1.0 - js_max(&[r, g, b]);
     let div = 1.0 - k;
@@ -18,6 +19,7 @@ pub fn srgb2cmykvalues(r: f64, g: f64, b: f64, a: Option<f64>) -> Vec<f64> {
     result
 }
 
+/// create a `device-cmyk()` token
 pub fn cmyktoken(arena: &AstArena, values: &[f64]) -> u32 {
     let mut chi = Vec::new();
     for (index, &value) in values.iter().enumerate() {

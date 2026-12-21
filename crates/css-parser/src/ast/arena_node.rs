@@ -13,35 +13,48 @@ use std::rc::Rc;
 
 /// keyed symbol names (`Symbol.for()`) of the view properties
 pub const ARENAID: &str = "@tbela99/css-parser/ARENAID";
+/// keyed symbol (`Symbol.for()`) of the arena of an `AstArenaNode`
 pub const ARENA: &str = "@tbela99/css-parser/ARENA";
 
 /// value read from a view
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodeValue {
+    /// `undefined`: the node has no such property
     Undefined,
+    /// `null`
     Null,
+    /// a string
     Str(Rc<str>),
+    /// a number
     Num(f64),
     /// a view of a node / token
     Node(u32),
     /// views of a list, frozen
     Nodes(Vec<u32>),
+    /// the location of the node
     Location(SourceLocation),
+    /// the validation errors of the node
     Errors(Vec<ErrorDescription>),
 }
 
 /// value assigned to a view property (`AstArenaNodeInput`, strings, numbers)
 #[derive(Clone, Debug)]
 pub enum NodeInput {
+    /// `null`
     Null,
+    /// a string
     Str(Rc<str>),
+    /// a number
     Num(f64),
     /// node id of the arena (views of the arena are passed as ids)
     Id(u32),
     /// a plain object (or a view of another arena exported as a plain object)
     Plain(Plain),
+    /// a list of nodes or values
     List(Vec<NodeInput>),
+    /// the location of the node, `None` to remove it
     Location(Option<SourceLocation>),
+    /// the validation errors of the node, `None` to remove them
     Errors(Option<Vec<ErrorDescription>>),
 }
 
@@ -81,11 +94,14 @@ fn list_views(arena: &AstArena, first: u32) -> NodeValue {
 
 /// object view of an arena node or token
 pub struct AstArenaNode<'a> {
+    /// the arena of the node
     pub arena: &'a AstArena,
+    /// id of the node
     pub id: u32,
 }
 
 impl<'a> AstArenaNode<'a> {
+    /// a view of a node
     pub fn new(arena: &'a AstArena, id: u32) -> Self {
         Self { arena, id }
     }

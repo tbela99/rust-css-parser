@@ -28,11 +28,17 @@ use crate::utils::fx::HashMap;
 
 const REVERSE_SOLIDUS: u32 = 0x5c;
 
+/// the units of `<flex>`
 pub const FLEX_UNITS: [&str; 1] = ["fr"];
+/// the units of `<frequency>`
 pub const FREQUENCY_UNITS: [&str; 2] = ["Hz", "kHz"];
+/// the units of `<time>`
 pub const TIME_UNITS: [&str; 2] = ["ms", "s"];
+/// the units of `<angle>`
 pub const ANGLE_UNITS: [&str; 4] = ["rad", "turn", "deg", "grad"];
+/// the units of `<resolution>`
 pub const RESOLUTION_UNITS: [&str; 4] = ["dpi", "dpcm", "dppx", "x"];
+/// the units of `<length>`
 pub const DIMENSION_UNITS: [&str; 49] = ["cap", "ch", "cm", "cqb", "cqh", "cqi", "cqmax", "cqmin", "cqw", "dvb", "dvh", "dvi", "dvmax", "dvmin", "dvw", "em", "ex", "ic", "in", "lh", "lvb", "lvh", "lvi", "lvmax", "lvmin", "lvw", "mm", "pc", "pt", "px", "Q", "rcap", "rch", "rem", "rex", "ric", "rlh", "svb", "svh", "svi", "svmax", "svmin", "svw", "vb", "vh", "vi", "vmax", "vmin", "vw"];
 
 /// the vendor prefixed aliases of the standard pseudo classes, pseudo elements, properties, values and functions:
@@ -196,26 +202,32 @@ fn unit_in(units: &[&str], unit: &str) -> bool {
     units.iter().any(|u| u.eq_ignore_ascii_case(unit))
 }
 
+/// true if the unit is a length unit
 pub fn is_length_unit(unit: &str) -> bool {
     unit_in(&DIMENSION_UNITS, unit)
 }
 
+/// true if the unit is a resolution unit
 pub fn is_resolution_unit(unit: &str) -> bool {
     unit_in(&RESOLUTION_UNITS, unit)
 }
 
+/// true if the unit is an angle unit
 pub fn is_angle_unit(unit: &str) -> bool {
     unit_in(&ANGLE_UNITS, unit)
 }
 
+/// true if the unit is a time unit
 pub fn is_time_unit(unit: &str) -> bool {
     unit_in(&TIME_UNITS, unit)
 }
 
+/// true if the unit is a frequency unit
 pub fn is_frequency_unit(unit: &str) -> bool {
     unit_in(&FREQUENCY_UNITS, unit)
 }
 
+/// true if the unit is a flex unit
 pub fn is_flex_unit(unit: &str) -> bool {
     unit_in(&FLEX_UNITS, unit)
 }
@@ -224,26 +236,32 @@ fn unit_test(arena: &AstArena, dimension: u32, test: fn(&str) -> bool) -> bool {
     arena.unit.get(dimension) != 0 && arena.with_string(arena.unit.get(dimension), test)
 }
 
+/// true if the unit is a length unit
 pub fn is_length(arena: &AstArena, dimension: u32) -> bool {
     unit_test(arena, dimension, is_length_unit)
 }
 
+/// true if the unit is a resolution unit
 pub fn is_resolution(arena: &AstArena, dimension: u32) -> bool {
     unit_test(arena, dimension, is_resolution_unit)
 }
 
+/// true if the unit is an angle unit
 pub fn is_angle(arena: &AstArena, dimension: u32) -> bool {
     unit_test(arena, dimension, is_angle_unit)
 }
 
+/// true if the unit is a time unit
 pub fn is_time(arena: &AstArena, dimension: u32) -> bool {
     unit_test(arena, dimension, is_time_unit)
 }
 
+/// true if the unit is a frequency unit
 pub fn is_frequency(arena: &AstArena, dimension: u32) -> bool {
     unit_test(arena, dimension, is_frequency_unit)
 }
 
+/// true if the unit is a flex unit
 pub fn is_flex(arena: &AstArena, dimension: u32) -> bool {
     unit_test(arena, dimension, is_flex_unit)
 }
@@ -464,7 +482,7 @@ pub fn is_valid_color(arena: &AstArena, token: u32, errors: Option<&mut Vec<Erro
 ///   with the flag `EnumAstNodeStatus::ValidationFailed`, the declaration that contains it is invalid
 /// - `ColorStatus::NotColor`: the token is not a color
 /// - `ColorStatus::Valid`: the color is valid, it cannot be converted: it contains a wildcard function, or it is a
-///   relative color whose origin cannot be converted, see [`is_convertible`]
+///   relative color whose origin cannot be converted, see `is_convertible`
 /// - `ColorStatus::Convertible`: the color is valid, it can be converted by `convert_color()`
 ///
 /// the arguments of a color are checked when it is parsed (`check_arguments`), the result is kept in the flag
@@ -933,6 +951,7 @@ pub fn parse_color(arena: &AstArena, token: u32) -> u32 {
 }
 
 #[inline]
+/// true if the code point is an ascii letter
 pub fn is_letter(codepoint: u32) -> bool {
     (0x61..=0x7a).contains(&codepoint) || (0x41..=0x5a).contains(&codepoint)
 }
@@ -943,17 +962,20 @@ fn is_non_ascii(codepoint: u32) -> bool {
 }
 
 #[inline]
+/// true if the code point can start an identifier
 pub fn is_ident_start(codepoint: u32) -> bool {
     // u32::MAX stands for `undefined` / NaN
     codepoint != u32::MAX && (codepoint == 0x5f || is_letter(codepoint) || is_non_ascii(codepoint) || codepoint == REVERSE_SOLIDUS)
 }
 
 #[inline]
+/// true if the code point is an ascii digit
 pub fn is_digit(codepoint: u32) -> bool {
     (0x30..=0x39).contains(&codepoint)
 }
 
 #[inline]
+/// true if the code point is allowed in an identifier
 pub fn is_ident_codepoint(codepoint: u32) -> bool {
     codepoint == 0x2d || is_digit(codepoint) || is_ident_start(codepoint)
 }
@@ -962,6 +984,113 @@ pub fn is_ident_codepoint(codepoint: u32) -> bool {
 pub fn is_ident(name: &str) -> bool {
     let units: Vec<u16> = if name.is_ascii() { name.bytes().map(|b| b as u16).collect() } else { name.encode_utf16().collect() };
     is_ident_units(&units)
+}
+
+/// the character of the escape at the position of a backslash, and the index of its last character: U+FFFD for the
+/// surrogates and the values out of range
+fn decode_escape(chars: &[char], position: usize) -> (char, usize) {
+    let c = chars[position + 1];
+    if !is_hex_digit(c as u32) {
+        return (c, position + 1);
+    }
+    let end = escape_end(|k| chars.get(k).map_or(u32::MAX, |&c| c as u32), position);
+    let digits: String = chars[position + 1..=end].iter().take_while(|c| c.is_ascii_hexdigit()).collect();
+    (u32::from_str_radix(&digits, 16).ok().and_then(char::from_u32).unwrap_or('\u{fffd}'), end)
+}
+
+/// true if an escaped character is not decoded: the control characters, the tab and the new lines (U+2028 and U+2029 are
+/// new lines of the tokenizer)
+pub fn is_escape_kept(codepoint: u32) -> bool {
+    codepoint < 0x20 || (0x7f..=0x9f).contains(&codepoint) || matches!(codepoint, 0x2028 | 0x2029)
+}
+
+/// decode the escapes of a name: `\63olor` is `color`. the case is kept. the characters that are not printable stay
+/// escaped (see [`is_escape_kept`]), and a delimiter is written with a backslash: the name is valid css, `--a\3a b` is
+/// `--a\:b`. a class or a hash starts with `.` or `#`
+pub fn normalize_name(name: &str) -> String {
+    if let Some(rest) = name.strip_prefix(['.', '#']) {
+        return format!("{}{}", &name[..1], normalize_name(rest));
+    }
+    let chars: Vec<char> = name.chars().collect();
+    let mut result = String::with_capacity(name.len());
+    // the result ends with the hexadecimal digits of an escape
+    let mut hexadecimal = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let mut c = chars[i];
+        let escaped = c == '\\' && i + 1 < chars.len();
+        if escaped {
+            (c, i) = decode_escape(&chars, i);
+        }
+        let codepoint = c as u32;
+        // `\-1` is not the number `-1`
+        if (is_digit(codepoint) && (result == "-" || (escaped && result.is_empty()))) || (escaped && is_escape_kept(codepoint)) {
+            result.push_str(&format!("\\{:x}", codepoint));
+            hexadecimal = true;
+            i += 1;
+            continue;
+        }
+        if escaped
+            && (c == '\\'
+                || !is_ident_codepoint(codepoint)
+                // a hyphen is not an identifier
+                || (c == '-' && result.is_empty() && i == chars.len() - 1))
+        {
+            result.push('\\');
+        } else if hexadecimal && is_hex_digit(codepoint) {
+            // the space ends the escape
+            result.push(' ');
+        }
+        result.push(c);
+        hexadecimal = false;
+        i += 1;
+    }
+    // the whitespace that ends the last escape of the name is kept: what follows the name is not known
+    if hexadecimal && chars.last().is_some_and(|&c| is_white_space(c as u32)) {
+        result.push(' ');
+    }
+    result
+}
+
+/// true if a character is always escaped in an unquoted url: the space, the quotes, the parentheses and the backslash
+pub fn is_url_delimiter(codepoint: u32) -> bool {
+    matches!(codepoint, 0x20 | 0x22 | 0x27 | 0x28 | 0x29 | 0x5c)
+}
+
+/// decode the escapes of an unquoted url: `\61.png` is `a.png`. a character that is not allowed in an unquoted url stays
+/// escaped: `a\29 b.png` is `a\)b.png`
+pub fn normalize_url(url: &str) -> String {
+    let chars: Vec<char> = url.chars().collect();
+    let mut result = String::with_capacity(url.len());
+    let mut hexadecimal = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let mut c = chars[i];
+        let escaped = c == '\\' && i + 1 < chars.len();
+        if escaped {
+            (c, i) = decode_escape(&chars, i);
+            if is_escape_kept(c as u32) {
+                result.push_str(&format!("\\{:x}", c as u32));
+                hexadecimal = true;
+                i += 1;
+                continue;
+            }
+        }
+        if escaped && is_url_delimiter(c as u32) {
+            result.push('\\');
+        } else if hexadecimal && is_hex_digit(c as u32) {
+            result.push(' ');
+        }
+        result.push(c);
+        hexadecimal = false;
+        i += 1;
+    }
+    result
+}
+
+/// true if the value is a hex color: `#` and 3, 4, 6 or 8 hexadecimal digits
+pub fn is_hex_color(value: &str) -> bool {
+    value.strip_prefix('#').is_some_and(|digits| matches!(digits.len(), 3 | 4 | 6 | 8) && digits.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// true if the code unit is a hexadecimal digit
@@ -1034,6 +1163,7 @@ pub fn is_ident_units(name: &[u16]) -> bool {
 }
 
 #[inline]
+/// true if the code point is not allowed in an unquoted url
 pub fn is_non_printable(codepoint: u32) -> bool {
     codepoint <= 0x8 || codepoint == 0xb || codepoint == 0x7f || (0xe..=0x1f).contains(&codepoint)
 }
@@ -1047,6 +1177,7 @@ pub fn is_pseudo(name: &str) -> bool {
     (name.ends_with('(') && name.len() > skip && is_ident(&name[skip..name.len() - 1])) || is_ident(&name[skip..])
 }
 
+/// true if the name starts like an id selector: `#` and the start of an identifier
 pub fn is_hash(name: &str) -> bool {
     name.starts_with('#') && is_ident_start(name.encode_utf16().nth(1).map_or(u32::MAX, |c| c as u32))
 }
@@ -1054,8 +1185,11 @@ pub fn is_hash(name: &str) -> bool {
 /// result of [`parse_dimension`]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dimension {
+    /// token type
     pub typ: u8,
+    /// value
     pub val: f64,
+    /// unit, as written
     pub unit: String,
 }
 
@@ -1094,16 +1228,19 @@ pub fn parse_dimension(name: &str) -> Option<Dimension> {
     Some(Dimension { typ, val, unit })
 }
 
+/// true if the name is the start of a function: `foo(`
 pub fn is_function(name: &str) -> bool {
     name.ends_with('(') && is_ident(&name[..name.len() - 1])
 }
 
 #[inline]
+/// true if the code point is a new line
 pub fn is_new_line(codepoint: u32) -> bool {
     matches!(codepoint, 0xa | 0xb | 0xc | 0xd | 0x2028 | 0x2029)
 }
 
 #[inline]
+/// true if the code point is a whitespace
 pub fn is_white_space(codepoint: u32) -> bool {
     matches!(codepoint, 0x9 | 0x20 | 0xa | 0xb | 0xc | 0xd | 0x2028 | 0x2029)
 }

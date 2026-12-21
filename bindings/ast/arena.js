@@ -717,6 +717,8 @@ for (const method of [
     "stringEqualsIgnoreCase",
     "stringStartsWith",
     "lowerStringId",
+    "normalizeNameId",
+    "atRuleNameId",
     "stringFlag",
     "releaseSourceCodes",
     "getName",

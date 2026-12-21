@@ -18,10 +18,15 @@ use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 #[derive(Clone, Debug, Default)]
 pub enum HostValue {
     #[default]
+    /// `undefined`
     Undefined,
+    /// `null`
     Null,
+    /// a boolean
     Bool(bool),
+    /// a number
     Number(f64),
+    /// a string
     Str(Rc<str>),
     /// utf-8 bytes (`ArrayBuffer`, `Uint8Array`), not copied by the host
     Bytes(Rc<[u8]>),
@@ -29,16 +34,19 @@ pub enum HostValue {
     ForeignNode(u32, u32),
     /// a plain object (`PlainAstNode`, `PlainToken`, json data)
     Plain(Plain),
+    /// an array
     Array(Vec<HostValue>),
     /// a pending host promise
     Promise(u32),
 }
 
 impl HostValue {
+    /// true for `undefined` and `null`
     pub fn is_nullish(&self) -> bool {
         matches!(self, HostValue::Undefined | HostValue::Null)
     }
 
+    /// the string, `None` for the other values
     pub fn as_str(&self) -> Option<&str> {
         match self {
             HostValue::Str(s) => Some(s),
@@ -51,12 +59,23 @@ impl HostValue {
 #[derive(Clone, Debug)]
 pub enum HostDef {
     /// a function: its callback id and its name (`Function.prototype.name`)
-    Fn { id: u32, name: Rc<str> },
+    Fn {
+        /// callback id
+        id: u32,
+        /// name of the function
+        name: Rc<str>,
+    },
+    /// an object: its entries, in order
     Object(Vec<(Rc<str>, HostDef)>),
+    /// an array
     Array(Vec<HostDef>),
+    /// a number
     Number(f64),
+    /// a string
     Str(Rc<str>),
+    /// a boolean
     Bool(bool),
+    /// `null`
     Null,
 }
 
@@ -70,6 +89,7 @@ impl HostDef {
         }
     }
 
+    /// an entry of an object, `None` for the other values
     pub fn get(&self, key: &str) -> Option<&HostDef> {
         match self {
             HostDef::Object(entries) => entries.iter().find(|(k, _)| &**k == key).map(|(_, v)| v),
@@ -77,6 +97,7 @@ impl HostDef {
         }
     }
 
+    /// true if the definition is a function
     pub fn is_fn(&self) -> bool {
         matches!(self, HostDef::Fn { .. })
     }
@@ -195,12 +216,14 @@ pub struct Task<T> {
 
 /// state of a task after a poll
 pub enum TaskState<T> {
+    /// the result of the task
     Done(T),
     /// the ids of the host promises the task waits for
     Pending(Vec<u32>),
 }
 
 impl<T> Task<T> {
+    /// a task that runs a future
     pub fn new(future: impl Future<Output = T> + 'static) -> Self {
         Self { future: Box::pin(future) }
     }

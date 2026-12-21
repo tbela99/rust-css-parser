@@ -17,6 +17,7 @@ pub struct Sources {
 }
 
 impl Sources {
+    /// a source file by id
     pub fn get(&self, id: u32) -> Option<Rc<SourceFile>> {
         self.entries.iter().find(|(k, _)| *k == id).map(|(_, v)| v.clone())
     }
@@ -29,6 +30,7 @@ impl Sources {
         }
     }
 
+    /// the source files, in insertion order
     pub fn iter(&self) -> impl Iterator<Item = &(u32, Rc<SourceFile>)> {
         self.entries.iter()
     }
@@ -40,40 +42,55 @@ pub type SourcesMap = Rc<RefCell<Sources>>;
 /// `removeDuplicateDeclarations?: boolean | string | string[]`
 #[derive(Clone, Debug, PartialEq)]
 pub enum RemoveDuplicateDeclarations {
+    /// remove or keep every duplicate declaration
     Bool(bool),
+    /// the properties whose duplicate declarations are kept
     Names(Vec<String>),
 }
 
 /// `sourcemap?: boolean | "inline"`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceMapOption {
+    /// no source map
     Off,
+    /// a source map object
     On,
+    /// the source map is embedded in the css
     Inline,
 }
 
 /// `module?: boolean | ModuleCaseTransformEnum | ModuleScopeEnumOptions | ModuleSyncOptions`
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModuleOption {
+    /// enable or disable the css modules
     Bool(bool),
+    /// the flags of `ModuleCaseTransformEnum` and `ModuleScopeEnumOptions`
     Flags(u32),
+    /// the options of the css modules
     Options(ModuleOptions),
 }
 
 /// `scoped?: boolean | ModuleScopeEnumOptions`
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ModuleScoped {
+    /// use the local scope or the global scope
     Bool(bool),
+    /// the flags of `ModuleScopeEnumOptions`
     Flags(u32),
 }
 
 /// `ModuleSyncOptions` / `ModuleAsyncOptions`
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModuleOptions {
+    /// use the local scope or the global scope
     pub scoped: Option<ModuleScoped>,
+    /// path of the module, used to generate the scoped names. the default is the path of the css
     pub file_path: Option<String>,
+    /// length of the hash of the scoped names. the default is 5
     pub hash_length: Option<u32>,
+    /// pattern of the scoped names: `[name]`, `[hash]`, `[local]`, `[path]`, `[folder]`, `[ext]`
     pub pattern: Option<String>,
+    /// case transformation of the names, see `ModuleCaseTransformEnum`
     pub naming: Option<u32>,
     /// host callback id of `generateScopedName`
     pub generate_scoped_name: Option<u32>,
@@ -82,7 +99,9 @@ pub struct ModuleOptions {
 /// `convertColor?: boolean | ColorType`
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ConvertColor {
+    /// `true`: convert the colors to hex, `false`: keep the colors
     Bool(bool),
+    /// convert the colors to a color type, see `ColorType`
     Type(u8),
 }
 
@@ -99,9 +118,11 @@ pub struct MergedInput {
 #[derive(Clone, Default)]
 pub struct ParserOptions {
     // MinifyOptions
+    /// enable the minification
     pub minify: Option<bool>,
     /// deprecated: `Features::MINIFY_AST`, see `resolve_features()`
     pub minify_ast: Option<bool>,
+    /// parse the color tokens
     pub parse_color: Option<bool>,
     /// deprecated: the inverse of `Features::EXPAND_NESTING_RULES`, see `resolve_features()`
     pub nesting_rules: Option<bool>,
@@ -110,15 +131,21 @@ pub struct ParserOptions {
     pub remove_duplicate_declarations: Option<RemoveDuplicateDeclarations>,
     /// the properties whose duplicate declarations are kept when `Features::REMOVE_DUPLICATE_DECLARATIONS` is enabled
     pub preserve_declarations: Option<Vec<String>>,
+    /// deprecated: `Features::COMPUTE_SHORTHAND`, see `resolve_features()`
     pub compute_shorthand: Option<bool>,
+    /// deprecated: `Features::COMPUTE_TRANSFORM`, see `resolve_features()`
     pub compute_transform: Option<bool>,
+    /// deprecated: `Features::COMPUTE_CALC_EXPRESSION`, see `resolve_features()`
     pub compute_calc_expression: Option<bool>,
+    /// deprecated: `Features::INLINE_CSS_VARIABLES`, see `resolve_features()`
     pub inline_css_variables: Option<bool>,
+    /// deprecated: `Features::MIXINS`, see `resolve_features()`
     pub evaluate_mixins: Option<bool>,
     /// deprecated: `Features::KEEP_MIXINS`, see `resolve_features()`
     pub keep_mixins: Option<bool>,
     /// deprecated: `Features::REMOVE_EMPTY_RULES`, see `resolve_features()`
     pub remove_empty: Option<bool>,
+    /// deprecated: `Features::REMOVE_PREFIXES`, see `resolve_features()`
     pub remove_prefix: Option<bool>,
     /// deprecated: `Features::OPTIMIZE_SELECTORS`, see `resolve_features()`
     pub optimize_selectors: Option<bool>,
@@ -127,26 +154,39 @@ pub struct ParserOptions {
     pub merge_rules: Option<u32>,
     /// the inexpensive minifications only: sets the default value of the fast mode settings (see `with_defaults()`)
     pub fast_mode: Option<bool>,
+    /// number of passes of the minifier
     pub pass: Option<u32>,
     // ParserSourceMapOptions
+    /// generate a source map
     pub sourcemap: Option<SourceMapOption>,
+    /// input source map of the css: its json, or a `data:` url
     pub input_source_map: Option<String>,
     // ValidationOptions
+    /// the css is the content of a rule
     pub nested_rule: Option<bool>,
+    /// validate the declarations against their syntax
     pub validation: Option<bool>,
+    /// keep the unknown nodes
     pub lenient: Option<bool>,
     /// the restrictions of the typescript `parseSync()` / `transformSync()`, set by the javascript bindings only: the
     /// `@import` rules are not resolved, the visitor results are not awaited, a css variable import or a `composes`
     /// from a file is an error, the scoped names are generated by `generateSyncScopedName()`. the rust api has no
     /// restriction: `do_parse()` and `do_parse_sync()` provide every feature
     pub sync_api_compat: bool,
+    /// the syntax being matched is optional
     pub is_optional: Option<bool>,
+    /// the syntax being matched may be repeated
     pub is_repeatable: Option<bool>,
+    /// the syntax being matched is a comma separated list
     pub is_list: Option<bool>,
+    /// the syntax being matched has a number of occurrences
     pub occurrence: Option<bool>,
+    /// the syntax being matched matches at least once
     pub at_least_once: Option<bool>,
     // ParseSourceOptions
+    /// the source files, by id
     pub sources_map: Option<SourcesMap>,
+    /// the source file being parsed
     pub source: Option<Rc<SourceFile>>,
     /// the inputs that follow the first input: they are parsed in order and merged into the stylesheet (`inputs`).
     /// set by the javascript bindings and the rust api, not by `from_host()`
@@ -158,16 +198,24 @@ pub struct ParserOptions {
     /// stylesheet, an `@import` is checked against the beginning of its input (`inputStart`)
     pub input_start: Option<u32>,
     // ParserSyncOptions
+    /// file name of the css, used by the source maps and to resolve the urls
     pub src: Option<String>,
     /// deprecated: `Features::REMOVE_CHARSET`, see `resolve_features()`
     pub remove_charset: Option<bool>,
+    /// current working directory
     pub cwd: Option<String>,
+    /// deprecated: `Features::EXPAND_NESTING_RULES`, see `resolve_features()`
     pub expand_nesting_rules: Option<bool>,
+    /// deprecated: `Features::EXPAND_IF_SYNTAX`, see `resolve_features()`
     pub expand_if_syntax: Option<bool>,
+    /// resolve the urls
     pub resolve_urls: Option<bool>,
+    /// set the parent of the nodes
     pub set_parent: Option<bool>,
+    /// options of the css modules
     pub module: Option<ModuleOption>,
     // ParserOptions
+    /// replace the `@import` rules with the content of the files
     pub resolve_import: Option<bool>,
     /// visitor maps (`visitor`), with the functions replaced by host callback ids
     pub visitor: Option<Rc<crate::host::HostDef>>,
@@ -182,14 +230,23 @@ pub struct ParserOptions {
     /// code units and the arena are allocated once. 0: not known
     pub stream_size: Option<usize>,
     // RenderOptions
+    /// minify the values
     pub minify_values: Option<bool>,
+    /// pretty print the css
     pub beautify: Option<bool>,
+    /// keep the license comments: `/*! ... */`
     pub preserve_license: Option<bool>,
+    /// indentation string
     pub indent: Option<String>,
+    /// new line string
     pub new_line: Option<String>,
+    /// remove the comments
     pub remove_comments: Option<bool>,
+    /// convert the colors
     pub convert_color: Option<ConvertColor>,
+    /// render the node along with its parents
     pub with_parents: Option<bool>,
+    /// output file, used to resolve the urls
     pub output: Option<String>,
     /// `features?: Features`: the flags of the features, `Features::DEFAULT` when it is not set. the deprecated
     /// boolean options set or clear their flag, see `resolve_features()`
@@ -203,6 +260,7 @@ pub struct ParserOptions {
 
 impl ParserOptions {
     #[inline]
+    /// true if an option is set to `true`
     pub fn is(&self, value: Option<bool>) -> bool {
         value == Some(true)
     }

@@ -13,6 +13,7 @@ const PQ_NINV: f64 = 16384.0 / 2610.0;
 /// the standard exponent of the pq curve (`2523 / 2⁵`), the default of [`pq_encode`] and [`pq_decode`]
 pub const PQ_EXPONENT: f64 = PQ_M;
 
+/// multiply a matrix by a vector
 pub fn multiply_matrix(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
     let [x, y, z] = v;
 

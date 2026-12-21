@@ -168,12 +168,14 @@ fn replace_ast_nodes(arena: &AstArena, tokens: &mut Vec<u32>) -> bool {
 }
 
 #[derive(Default)]
+/// remove the vendor prefixes, see `Features.REMOVE_PREFIXES`
 pub struct ComputePrefixFeature {
     /// the declarations that keep their vendor prefix, see [`ComputePrefixFeature::legacy_flexbox`]
     kept: HashSet<u32>,
 }
 
 impl ComputePrefixFeature {
+    /// add the feature to the list when it is enabled by the options
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
         if options.has_feature(crate::ast::types::Features::REMOVE_PREFIXES) {
             features.push(Rc::new(RefCell::new(ComputePrefixFeature::default())));

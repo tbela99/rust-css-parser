@@ -85,12 +85,17 @@ pub type Properties = Rc<HashMap<String, Entry>>;
 
 /// variables of a style rule: the custom properties declared by the rule
 pub struct RuleScope {
+    /// the custom properties declared by the rule, by name
     pub properties: Properties,
+    /// the custom function calls are evaluated. `None` when they are not evaluated
     pub functions: Option<Rc<FunctionRegistry>>,
+    /// the variables of the call site that are visible from the body of a custom function. the scope itself when
+    /// undefined
     pub dynamic: Option<Rc<dyn VariableScope>>,
 }
 
 impl RuleScope {
+    /// the variables of a style rule
     pub fn new(properties: Properties, functions: Option<Rc<FunctionRegistry>>, dynamic: Option<Rc<dyn VariableScope>>) -> Rc<dyn VariableScope> {
         Rc::new(RuleScope { properties, functions, dynamic })
     }
@@ -124,6 +129,7 @@ pub const SCOPE_RULES: [&str; 6] = ["media", "supports", "container", "layer", "
 /// mixin or custom function parameter
 #[derive(Clone, Debug)]
 pub struct Parameter {
+    /// name of the parameter
     pub name: String,
     /// syntax of the parameter type: `<color>`, `<length> | auto`. `None` when the parameter is not typed
     pub syntax: Option<String>,
@@ -136,6 +142,7 @@ pub fn is_blank(arena: &AstArena, token: u32) -> bool {
     matches!(arena.data_types.get(token), EnumToken::WhitespaceTokenType | EnumToken::CommentTokenType)
 }
 
+/// true if the token is a comment
 pub fn is_comment(arena: &AstArena, token: u32) -> bool {
     arena.data_types.get(token) == EnumToken::CommentTokenType
 }
@@ -572,6 +579,7 @@ pub fn parse_arguments(arena: &AstArena, reference: u32) -> Vec<Vec<u32>> {
 
 /// a definition located in the tree
 pub trait Definition {
+    /// id of the definition: the at-rule
     fn node(&self) -> u32;
 }
 

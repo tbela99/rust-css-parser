@@ -61,11 +61,17 @@ pub enum Node {
     Num(f64, Option<&'static str>, Option<&'static str>),
     /// a quoted literal: `'+'`
     Str(&'static str),
+    /// `,`
     Comma,
+    /// `:`
     Colon,
+    /// `/`
     Slash,
+    /// `(`
     OpenParens,
+    /// `)`
     CloseParens,
+    /// `{`
     OpenCurly,
     /// `<bg-layer>#? , <final-bg-layer>`: `[ <bg-layer> , ]*`
     OptList(u32),

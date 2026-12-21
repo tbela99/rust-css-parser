@@ -144,6 +144,12 @@ pub fn take_external_memory() -> i64 {
     EXTERNAL_MEMORY.with(|m| m.replace(0))
 }
 
+/// the memory held by the arenas of javascript, in bytes: the change that was never taken by
+/// [`take_external_memory`]. the WebAssembly backend releases the unused arenas when it is too large
+pub fn external_memory() -> i64 {
+    EXTERNAL_MEMORY.with(|m| m.get())
+}
+
 /// call a javascript callback: `[callback id, arena, ...arguments]` -> result
 pub fn call_js(callback: u32, arena: Option<&Rc<AstArena>>, args: Vec<Val>) -> Result<Val, HostError> {
     let mut request = Vec::with_capacity(64);

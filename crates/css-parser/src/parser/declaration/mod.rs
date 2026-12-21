@@ -26,6 +26,7 @@ impl<V> Default for JsMap<V> {
 }
 
 impl<V> JsMap<V> {
+    /// an empty map
     pub fn new() -> Self {
         Self::default()
     }
@@ -34,14 +35,17 @@ impl<V> JsMap<V> {
         self.entries.iter().position(|(k, _)| &**k == key)
     }
 
+    /// true if the map has the key
     pub fn has(&self, key: &str) -> bool {
         self.index(key).is_some()
     }
 
+    /// the value of a key
     pub fn get(&self, key: &str) -> Option<&V> {
         self.index(key).map(|i| &self.entries[i].1)
     }
 
+    /// the value of a key, mutable
     pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
         self.index(key).map(move |i| &mut self.entries[i].1)
     }
@@ -54,6 +58,7 @@ impl<V> JsMap<V> {
         }
     }
 
+    /// remove a key. returns true if the key existed
     pub fn delete(&mut self, key: &str) -> bool {
         match self.index(key) {
             Some(i) => {
@@ -64,26 +69,32 @@ impl<V> JsMap<V> {
         }
     }
 
+    /// remove every entry
     pub fn clear(&mut self) {
         self.entries.clear();
     }
 
+    /// number of entries
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// true if the map has no entry
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
+    /// the keys, in insertion order
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|(k, _)| &**k)
     }
 
+    /// the values, in insertion order
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.entries.iter().map(|(_, v)| v)
     }
 
+    /// the entries, in insertion order
     pub fn iter(&self) -> impl Iterator<Item = (&str, &V)> {
         self.entries.iter().map(|(k, v)| (&**k, v))
     }
@@ -111,8 +122,11 @@ use crate::ast::strings::SharedStr;
 /// a value of the declaration maps: a declaration node, or a set / map of declarations shared by reference
 #[derive(Clone)]
 pub enum DeclEntry {
+    /// a declaration
     Node(u32),
+    /// a shorthand whose longhands have the same type: `margin`
     Set(Rc<RefCell<set::PropertySet>>),
+    /// a shorthand whose longhands have different types: `background`
     Map(Rc<RefCell<map::PropertyMap>>),
 }
 

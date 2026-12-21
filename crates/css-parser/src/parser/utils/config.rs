@@ -2,6 +2,7 @@
 
 use std::sync::OnceLock;
 
+/// the configuration of the shorthands (`properties.json`)
 pub static PROPERTIES_JSON: &str = include_str!("../../data/properties.json");
 
 /// the properties configuration (`getConfig()`)
@@ -13,8 +14,11 @@ pub fn get_config() -> &'static serde_json::Value {
 /// the groups of the properties configuration (`properties`, `map`, `property`) indexed by name: the lookups of the
 /// minifier hash the name once with the fast hasher instead of the json object lookups
 pub struct ConfigIndex {
+    /// the shorthands whose longhands have the same type, and their longhands
     pub properties: crate::utils::fx::HashMap<&'static str, &'static serde_json::Value>,
+    /// the shorthands whose longhands have different types, and their longhands
     pub map: crate::utils::fx::HashMap<&'static str, &'static serde_json::Value>,
+    /// the rules of the single properties
     pub property: crate::utils::fx::HashMap<&'static str, &'static serde_json::Value>,
     /// the groups of declarations closed by a property, by property name (`overrides`): the property sets or resets a
     /// longhand of the group

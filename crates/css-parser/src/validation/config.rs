@@ -1,5 +1,7 @@
 //! Port of `src/validation/config.ts`.
 
+use crate::ast::arena::AstArena;
+use crate::ast::strings::StringDerived;
 use super::json::config_json;
 use super::parser::parse::{parse_syntax, trim_syntax_array};
 use super::parser::typedef::{ValidationSyntaxGroupEnum, ValidationTokenEnum as V};
@@ -11,23 +13,32 @@ use std::rc::Rc;
 /// parsed syntax rule of an at-rule (or a group)
 #[derive(Clone, Debug)]
 pub struct ValidationSyntaxRule {
+    /// the block is optional
     pub optional_body: bool,
+    /// the block accepts any declaration
     pub accept_any_declaration: bool,
+    /// the block accepts any rule
     pub accept_any_rule: bool,
+    /// the syntax of the prelude
     pub prelude: Rc<Vec<Rc<ValidationToken>>>,
+    /// the syntax of the block
     pub block: Option<Rc<Vec<Rc<ValidationToken>>>>,
+    /// the syntaxes of the descriptors, by name
     pub property_descriptors: Option<Rc<HashMap<String, Rc<Vec<Rc<ValidationToken>>>>>>,
 }
 
 impl ValidationSyntaxRule {
+    /// the syntax of the prelude, `None` when there is none
     pub fn get_prelude_rules(&self) -> Option<Rc<Vec<Rc<ValidationToken>>>> {
         Some(self.prelude.clone())
     }
 
+    /// the syntax of the block, `None` when there is none
     pub fn get_block_rules(&self) -> Option<Rc<Vec<Rc<ValidationToken>>>> {
         self.block.clone().filter(|b| !b.is_empty())
     }
 
+    /// the syntaxes of the descriptors, by name. `None` when there is none
     pub fn get_property_descriptors(&self) -> Option<Rc<HashMap<String, Rc<Vec<Rc<ValidationToken>>>>>> {
         self.property_descriptors.clone()
     }
@@ -238,5 +249,32 @@ fn compute_syntax_rule(group: ValidationSyntaxGroupEnum, key: &str) -> Option<Va
         prelude: Rc::new(prelude),
         block: block.map(Rc::new),
         property_descriptors,
+    })
+}
+
+/// the canonical spelling of the name of an at-rule: the name that has a syntax, found ignoring the case. a vendor prefix
+/// is lowercase: `-WEBKIT-Keyframes` is `-webkit-keyframes`. None when the name is canonical, or when the at-rule is
+/// unknown. `name`: the name without `@`. the names are cached by the string table, see `AstArena::at_rule_name_id`
+pub fn canonical_at_rule_name(name: &str) -> Option<String> {
+    let names = config_json()["atRules"].as_object()?;
+    if names.contains_key(&format!("@{}", name)) {
+        return None;
+    }
+    let letters = name.strip_prefix('-').map_or(0, |rest| rest.bytes().take_while(|b| b.is_ascii_alphabetic()).count());
+    // `-webkit-`
+    let length = if letters > 0 && name.as_bytes().get(letters + 1) == Some(&b'-') { letters + 2 } else { 0 };
+    let (prefix, unprefixed) = name.split_at(length);
+    names
+        .keys()
+        .find(|key| key[1..].eq_ignore_ascii_case(unprefixed))
+        .map(|key| format!("{}{}", prefix.to_ascii_lowercase(), &key[1..]))
+        .filter(|canonical| canonical != name)
+}
+
+/// the syntax of an at-rule, None when it is unknown. it is computed once per name: the key `@name` is not created for
+/// each at-rule. `id`: string id of the name, without `@`
+pub fn get_at_rule_syntax(arena: &AstArena, id: u32) -> Option<Rc<ValidationSyntaxRule>> {
+    arena.string_derived(id, StringDerived::AtRuleSyntax, |id| {
+        get_syntax_rule(ValidationSyntaxGroupEnum::AtRules, &format!("@{}", arena.resolve_string(id)))
     })
 }

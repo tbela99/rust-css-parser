@@ -16,7 +16,7 @@ use crate::syntax::constants::{
     TIMELINE_FUNC, TIMING_FUNC, TRANSFORM_FUNCTIONS, URL_FUNC, WHEN_ELSE_FUNC, WILD_CARD_FUNCS, ATTR_FUNCS,
 };
 use crate::syntax::syntax::{
-    escape_end, is_hex_digit, is_digit, is_ident_codepoint, is_ident_start, is_letter, is_new_line, is_non_printable, is_white_space, ANGLE_UNITS,
+    escape_end, is_escape_kept, is_hex_digit, is_url_delimiter, normalize_name, is_digit, is_ident_codepoint, is_ident_start, is_letter, is_new_line, is_non_printable, is_white_space, ANGLE_UNITS,
     DIMENSION_UNITS, FLEX_UNITS, FREQUENCY_UNITS, RESOLUTION_UNITS, TIME_UNITS,
 };
 use crate::utils::fx::HashMap;
@@ -26,13 +26,26 @@ use std::sync::OnceLock;
 /// end of the stream (`undefined` in typescript)
 const EOF: u32 = u32::MAX;
 
-/// decode the escape sequences of a range of code units: a backslash followed by a new line, or by 1 to 6
-/// hexadecimal digits, and an optional space. utf-8 css (`utf8`): the code units are valid utf-8 bytes, the non ascii
-/// characters are decoded to utf-16 code units
+/// decode the escape sequences of a range of code units: a backslash followed by a new line, by 1 to 6 hexadecimal digits
+/// and an optional whitespace, or by a character. a new line is removed, the digits are replaced by the character (U+FFFD
+/// for the surrogates and the values larger than U+10FFFF). the value is a string: its quote, the backslashes and the
+/// characters that are not printable stay escaped. utf-8 css (`utf8`): the code units are valid utf-8 bytes, the non
+/// ascii characters are decoded to utf-16 code units
 pub fn decode_escapes(codes: &CodeUnits, start: usize, end: usize, utf8: bool, output: &mut Vec<u16>) {
     output.clear();
+    let quote = codes.at(start);
     let mut i = start;
+    // the end of the hexadecimal digits of an escape, 0 when the next character is known
+    let mut hexadecimal = 0;
     while i < end {
+        // the space after the digits is required when a digit or a whitespace follows them
+        if hexadecimal != 0 && output.len() > hexadecimal {
+            let next = output[hexadecimal] as u32;
+            if is_hex_digit(next) || is_white_space(next) {
+                output.insert(hexadecimal, 0x20);
+            }
+            hexadecimal = 0;
+        }
         let code = codes.at(i);
         if code >= 0x80 && utf8 {
             i = push_utf8_char(codes, i, output);
@@ -43,38 +56,55 @@ pub fn decode_escapes(codes: &CodeUnits, start: usize, end: usize, utf8: bool, o
             i += 1;
             continue;
         }
-        let mut next = codes.at(i + 1);
-        if matches!(next, 0xa | 0xb | 0xc | 0xd | 0x2028 | 0x2029) {
-            i += 2;
-        } else if is_hex_digit(next) {
-            let mut codepoint: u32 = 0;
-            let mut k = i + 1;
-            while k < end && k < i + 7 && is_hex_digit({
-                next = codes.at(k);
-                next
-            }) {
-                codepoint = codepoint * 16 + if next <= 0x39 { next - 0x30 } else { (next | 0x20) - 0x57 };
-                k += 1;
+        let next = codes.at(i + 1);
+        // removed, with the space that follows
+        if is_new_line(next) {
+            i += if next == 0xd && i + 2 < end && codes.at(i + 2) == 0xa { 3 } else { 2 };
+            if i < end && codes.at(i) == 0x20 {
+                i += 1;
             }
-            i = k;
-            if codepoint == 0 || (0xd800..=0xdfff).contains(&codepoint) || codepoint > 0x10ffff {
-                output.push(0xfffd);
-            } else if codepoint > 0xffff {
-                let c = codepoint - 0x10000;
-                output.push((0xd800 + (c >> 10)) as u16);
-                output.push((0xdc00 + (c & 0x3ff)) as u16);
-            } else {
-                output.push(codepoint as u16);
-            }
-        } else {
-            // not an escape sequence: the backslash is kept, the next character is read again
-            output.push(code as u16);
-            i += 1;
             continue;
         }
-        // an optional space ends the escape sequence
-        if i < end && codes.at(i) == 0x20 {
-            i += 1;
+        if !is_hex_digit(next) {
+            // an escaped character
+            if next == quote || next == 0x5c {
+                output.push(code as u16);
+            }
+            if next >= 0x80 && utf8 {
+                i = push_utf8_char(codes, i + 1, output);
+            } else {
+                output.push(next as u16);
+                i += 2;
+            }
+            continue;
+        }
+        let last = escape_end(|k| if k < end { codes.at(k) } else { EOF }, i);
+        let mut codepoint: u32 = 0;
+        for k in i + 1..=last {
+            let digit = codes.at(k);
+            if !is_hex_digit(digit) {
+                break;
+            }
+            codepoint = codepoint * 16 + if digit <= 0x39 { digit - 0x30 } else { (digit | 0x20) - 0x57 };
+        }
+        i = last + 1;
+        if (0xd800..=0xdfff).contains(&codepoint) || codepoint > 0x10ffff {
+            output.push(0xfffd);
+        } else if codepoint > 0xffff {
+            let c = codepoint - 0x10000;
+            output.push((0xd800 + (c >> 10)) as u16);
+            output.push((0xdc00 + (c & 0x3ff)) as u16);
+        } else if is_escape_kept(codepoint) {
+            output.push(code as u16);
+            // the hexadecimal digits, without the leading zeros
+            let digits = if codepoint > 0xff { 4 } else if codepoint > 0xf { 2 } else { 1 };
+            output.extend((0..digits).rev().map(|k| char::from_digit((codepoint >> (4 * k)) & 0xf, 16).unwrap_or('0') as u16));
+            hexadecimal = output.len();
+        } else {
+            if codepoint == quote || codepoint == 0x5c {
+                output.push(code as u16);
+            }
+            output.push(codepoint as u16);
         }
     }
 }
@@ -237,7 +267,7 @@ fn build_tables() -> Tables {
     assign(&CONTAINER_FUNC, EnumToken::ContainerFunctionTokenDefType, "(", false, &mut definitions, &mut items);
     assign(&URL_FUNC, EnumToken::UrlFunctionTokenDefType, "(", false, &mut definitions, &mut items);
     assign(&GRID_TEMPLATE_FUNC, EnumToken::GridTemplateFuncTokenDefType, "(", false, &mut definitions, &mut items);
-    assign(&IMAGE_FUNC, EnumToken::ImageFunctionTokenDefType, "(", false, &mut definitions, &mut items);
+    assign(IMAGE_FUNC(), EnumToken::ImageFunctionTokenDefType, "(", false, &mut definitions, &mut items);
     assign(&TIMELINE_FUNC, EnumToken::TimelineFunctionTokenDefType, "(", false, &mut definitions, &mut items);
     assign(&SUPPORT_FUNC, EnumToken::SupportsFunctionTokenDefType, "(", false, &mut definitions, &mut items);
     assign(&TIMING_FUNC, EnumToken::TimingFunctionTokenDefType, "(", false, &mut definitions, &mut items);
@@ -273,18 +303,26 @@ pub fn is_hint(typ: u8) -> bool {
 /// field of the token the value of a token is stored in
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenValueField {
+    /// no value
     None = 0,
+    /// numeric value
     Number = 1,
+    /// name: at-rule
     Name = 2,
+    /// string value
     Value = 3,
+    /// unit of a dimension, with the numeric value
     Unit = 4,
 }
 
 /// where the string value of a token is read from
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenValueKind {
+    /// a range of the source
     Source = 0,
+    /// a range of the canonical text
     Canonical = 1,
+    /// a range of the source that contains escape sequences
     Escaped = 2,
 }
 
@@ -444,6 +482,20 @@ fn parse_long_number(codes: &CodeUnits, start: usize, end: usize) -> f64 {
     s.parse::<f64>().unwrap_or(f64::NAN)
 }
 
+/// true if the escape at the start of a name is a digit in its shortest form: `\3` and the digit, followed by a space only
+/// when a hexadecimal digit follows it
+fn is_escaped_digit(pi: &ParseInfo, position: usize) -> bool {
+    if pi.at(position + 1) != 0x33 || !is_digit(pi.at(position + 2)) {
+        return false;
+    }
+    let next = pi.at(position + 3);
+    if next == 0x20 {
+        is_hex_digit(pi.at(position + 4))
+    } else {
+        !is_hex_digit(next) && !is_white_space(next)
+    }
+}
+
 /// true if the character may follow a numeric token: the end of the stream, a whitespace, `)`, `;`, `!` (`0!important`),
 /// `}`, `/`, `*`, `,`, `+` (`2n+1`), `[` and `]` (`100px[a]`), `<`, `>` and `=` (`400px>width`), and the other
 /// delimiters that follow a name
@@ -467,16 +519,37 @@ fn is_numeric_token_end(codepoint: u32) -> bool {
 /// the css being tokenized (`ParseInfo`)
 #[derive(Debug)]
 pub struct ParseInfo {
+    /// the code units of the css, read by the tokenizer: the bytes of an ascii or utf-8 css (see `utf8`), the
+    /// utf-16 code units otherwise
     pub codes: CodeUnits,
     /// utf-8 css that is not ascii: the code units are the bytes, the offsets of the tokens are byte offsets
     pub utf8: Option<Rc<Utf8Text>>,
+    /// the number of code units: the length of a typed array is a getter
     pub length: usize,
+    /// Source file
     pub source: Rc<SourceFile>,
+    /// offset
     pub offset: usize,
+    /// tokenizing time
     pub time: f64,
+    /// last token position
     pub position: usize,
+    /// current parsing position
     pub current_position: usize,
 }
+
+/// true for the ascii code units of a name that is not escaped: the letters, the digits, `-` and `_`. the names are read
+/// with a single lookup for each code unit
+static NAME_CODES: [bool; 0x80] = {
+    let mut codes = [false; 0x80];
+    let mut code = 0;
+    while code < 0x80 {
+        let c = code as u8;
+        codes[code] = c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
+        code += 1;
+    }
+    codes
+};
 
 impl ParseInfo {
     #[inline(always)]
@@ -516,7 +589,9 @@ pub fn create_parse_info(input: Option<&CssInput>, source: Rc<SourceFile>) -> Pa
 
 /// a chunk of a stream
 pub enum StreamChunk {
+    /// utf-8 bytes
     Bytes(Rc<[u8]>),
+    /// text
     Text(Rc<str>),
 }
 
@@ -570,21 +645,38 @@ fn write_utf16(buffer: &mut [u16], offset: usize, text: &str) {
 
 /// tokenizer
 pub struct Tokenizer {
+    /// token type
     pub typ: Option<u8>,
+    /// token kind
     pub kin: Option<u8>,
+    /// numeric value of the number, dimension and percentage tokens
     pub num: f64,
+    /// field of the token the value is stored in: the numeric value (`num`), the name of an at-rule, the string
+    /// value, the unit of a dimension (with the numeric value)
     pub field: TokenValueField,
+    /// where the string value is read from: a range of the source, a range of the canonical text (the spelling of a
+    /// known unit or function name) or a range of the source that contains escape sequences
     pub value_kind: TokenValueKind,
+    /// start of the string value: in the code units of the source, or in the canonical text
     pub value_start: usize,
+    /// end of the string value: in the code units of the source, or in the canonical text
     pub value_end: usize,
+    /// source id
     pub src_id: Option<u32>,
+    /// token start
     pub sta: Option<usize>,
+    /// token end
     pub end: Option<usize>,
+    /// bytes in
     pub bytes_in: Option<usize>,
+    /// token slice
     pub slice: Option<usize>,
     ident_non_ascii: bool,
+    /// the name of the current token (an identifier, a function, an at-rule) has escape sequences
+    pub escaped: bool,
     hint: Option<u8>,
     state: Option<u8>,
+    /// the code units and the position of the tokenizer
     pub parse_info: ParseInfo,
     decoded: Vec<u16>,
     /// the input is a stream that is not read to its end, see [`Tokenizer::next`] and [`Tokenizer::append`]
@@ -609,6 +701,7 @@ struct StreamState {
 const STREAM_LOOKAHEAD: usize = 32;
 
 impl Tokenizer {
+    /// a tokenizer of an input, see [`create_parse_info`]
     pub fn new(parse_info: ParseInfo) -> Self {
         Self {
             typ: None,
@@ -624,6 +717,7 @@ impl Tokenizer {
             bytes_in: None,
             slice: None,
             ident_non_ascii: false,
+            escaped: false,
             hint: None,
             state: None,
             parse_info,
@@ -787,31 +881,12 @@ impl Tokenizer {
         let mut decode_segments = false;
         loop {
             let pi = &self.parse_info;
-            let mut char_code = pi.cur();
+            let char_code = pi.cur();
             if char_code == EOF {
                 break;
             }
             if char_code == REVERSE_SOLIDUS {
-                let p = pi.current_position - pi.offset;
-                if char_code == pi.at(p + 1) {
-                    self.advance(2);
-                    continue;
-                }
-                char_code = pi.at(p + 1);
-                if matches!(char_code, 0xa | 0xb | 0xc | 0xd | 0x2028 | 0x2029) {
-                    self.advance(2);
-                    decode_segments = true;
-                    continue;
-                }
-                let escape_length = self.escape_sequence_length();
-                if escape_length > 0 {
-                    let pi = &self.parse_info;
-                    let length = escape_length + 1 + if is_white_space(pi.cur()) { 1 } else { 0 };
-                    decode_segments = true;
-                    self.advance(length);
-                    continue;
-                }
-                self.advance(2);
+                decode_segments |= self.consume_string_escape(quote);
                 continue;
             }
             if char_code == quote {
@@ -827,6 +902,22 @@ impl Tokenizer {
         self.make_token(Some(EnumToken::StringTokenType), None, decode_segments)
     }
 
+    /// consume an escape in a string. the current position is the position of the backslash. returns true if the escape is
+    /// decoded: the escaped quote and the escaped backslash stay escaped
+    fn consume_string_escape(&mut self, quote: u32) -> bool {
+        let pi = &self.parse_info;
+        let position = pi.current_position - pi.offset;
+        let char_code = pi.at(position + 1);
+        // \r\n is a single new line
+        let length = if char_code == 0xd && pi.at(position + 2) == 0xa {
+            3
+        } else {
+            escape_end(|index| pi.at(index), position) - position + 1
+        };
+        self.advance(length);
+        char_code != EOF && char_code != quote && char_code != REVERSE_SOLIDUS
+    }
+
     fn consume_string_as_url_token(&mut self) -> &mut Self {
         let quote = self.advance_code();
         let mut decode_segments = false;
@@ -837,19 +928,7 @@ impl Tokenizer {
                 break;
             }
             if char_code == REVERSE_SOLIDUS {
-                let p = pi.current_position - pi.offset;
-                if char_code == pi.at(p + 1) {
-                    self.advance(2);
-                    continue;
-                }
-                let escape_length = self.escape_sequence_length();
-                if escape_length > 0 {
-                    let length = escape_length + 1 + if is_white_space(self.parse_info.cur()) { 1 } else { 0 };
-                    decode_segments = true;
-                    self.advance(length);
-                    continue;
-                }
-                self.advance(2);
+                decode_segments |= self.consume_string_escape(quote);
                 continue;
             }
             if char_code == quote {
@@ -998,14 +1077,18 @@ impl Tokenizer {
             self.hint = Some(EnumToken::PercentageTokenType);
             return position - offset;
         }
-        if is_letter(codepoint) || (codepoint == MINUS && pi.at(position + 1) == MINUS) {
+        if is_letter(codepoint) || codepoint == REVERSE_SOLIDUS || (codepoint == MINUS && pi.at(position + 1) == MINUS) {
             let slice = position;
-            while position < pi.length {
+            while position < pi.length && (is_letter(codepoint) || codepoint == MINUS) {
                 position += 1;
                 codepoint = pi.at(position);
-                if !is_letter(codepoint) && codepoint != MINUS {
-                    break;
-                }
+            }
+            // the unit contains an escape: `1p\78`, see make_escaped_dimension()
+            if codepoint == REVERSE_SOLIDUS {
+                let length = self.consume_name(position, slice);
+                self.escaped = true;
+                self.slice = Some(slice);
+                return if length > 0 { slice + length - offset } else { 0 };
             }
             if !is_numeric_token_end(pi.at(position)) {
                 return 0;
@@ -1059,6 +1142,7 @@ impl Tokenizer {
     /// stream, a whitespace, or a delimiter (`:`, `{`, `}`, `(`, `)`, `[`, `]`, `;`, `!`, `/`, `#`, `*`, `=`, `~`, `|`,
     /// `^`, `$`, `,`, `>`, `.`, `+`). `position`: the first code point to consume, `offset`: the start of the token.
     /// returns the length of the token, 0 if the name is not followed by a delimiter
+    #[inline]
     fn consume_name(&mut self, mut position: usize, offset: usize) -> usize {
         let pi = &self.parse_info;
         let mut codepoint;
@@ -1067,10 +1151,19 @@ impl Tokenizer {
             if codepoint == EOF {
                 break;
             }
+            if codepoint < 0x80 && NAME_CODES[codepoint as usize] {
+                position += 1;
+                continue;
+            }
             if codepoint == REVERSE_SOLIDUS {
                 codepoint = pi.at(position + 1);
                 if codepoint == EOF {
                     return 0;
+                }
+                // an escaped delimiter is already in its decoded form: `sm\:a`. so is the digit that starts a name:
+                // `\32xl`
+                if !self.escaped && is_ident_codepoint(codepoint) && !(position == offset && is_escaped_digit(pi, position)) {
+                    self.escaped = true;
                 }
                 if matches!(codepoint, 0xa | 0xb | 0xc | 0xd | 0x2028 | 0x2029) {
                     return 0;
@@ -1085,10 +1178,9 @@ impl Tokenizer {
                 position += 2;
                 continue;
             }
-            if codepoint == 0x2d || is_ident_codepoint(codepoint) {
-                if codepoint > 0x7f {
-                    self.ident_non_ascii = true;
-                }
+            // a non ascii character
+            if codepoint > 0x7f {
+                self.ident_non_ascii = true;
                 position += 1;
             } else {
                 match codepoint {
@@ -1151,7 +1243,18 @@ impl Tokenizer {
         }
         while char_code != RIGHT_PARENTHESIS && !is_white_space(char_code) && self.parse_info.current_position < end_position {
             // an escaped character: `url(a\)b.png)`
-            self.advance(if char_code == REVERSE_SOLIDUS { 2 } else { 1 });
+            if char_code == REVERSE_SOLIDUS {
+                let pi = &self.parse_info;
+                let position = pi.current_position - pi.offset;
+                let length = escape_end(|index| pi.at(index), position) - position + 1;
+                // an escaped delimiter is already in its decoded form: `a\)b.png`
+                if !is_url_delimiter(pi.at(position + 1)) {
+                    self.escaped = true;
+                }
+                self.advance(length);
+            } else {
+                self.advance(1);
+            }
             char_code = self.parse_info.cur();
         }
         if char_code != RIGHT_PARENTHESIS {
@@ -1294,6 +1397,56 @@ impl Tokenizer {
         self
     }
 
+    /// a dimension whose unit has escape sequences: `1p\78` is `1px`. the type and the canonical spelling of the unit are
+    /// found with the decoded unit. a unit that cannot be written without an escape is not decoded: `1px\9`, and `1\65 3`
+    /// is not the number `1e3`. the current position is the end of the unit, `slice` is its start
+    fn make_escaped_dimension(&mut self) -> &mut Self {
+        let pi = &self.parse_info;
+        let slice = self.slice.unwrap_or(0);
+        let unit = normalize_name(&pi.codes.slice(slice, pi.current_position - pi.offset));
+        let exponent = unit.strip_prefix(['e', 'E']).map(|rest| rest.strip_prefix(['+', '-']).unwrap_or(rest));
+        if unit.contains('\\') || exponent.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit())) {
+            return self.make_token(Some(EnumToken::LiteralTokenType), None, false);
+        }
+        let hint = tables().symbols.get_key(&unit).copied().unwrap_or(EnumToken::DimensionTokenType);
+        self.make_token(Some(hint), Some(slice), false);
+        self.field = TokenValueField::Unit;
+        if let Some(&(_, canonical)) = tables().items.get_key(&unit).and_then(|items| items.iter().find(|(typ, _)| *typ == hint)) {
+            self.value_kind = TokenValueKind::Canonical;
+            self.value_start = canonical_start(canonical) as usize;
+            self.value_end = canonical_end(canonical) as usize;
+        } else if unit.starts_with("--") {
+            self.typ = Some(EnumToken::UserDefinedDimensionTokenType);
+        }
+        self
+    }
+
+    /// the start of a function whose name has escape sequences: `u\72l(` is `url(`. the type and the canonical spelling of
+    /// the function are found with the decoded name. the current position is the position of `(`
+    fn make_escaped_function(&mut self) -> &mut Self {
+        let pi = &self.parse_info;
+        let name = normalize_name(&pi.codes.slice(pi.position - pi.offset, pi.current_position - pi.offset));
+        let hint = if name.starts_with("--") {
+            EnumToken::CustomFunctionTokenDefType
+        } else {
+            tables().symbols.get_key(&format!("{}(", name)).copied().unwrap_or(EnumToken::FunctionTokenDefType)
+        };
+        self.make_token(Some(hint), None, false);
+        if let Some(&(_, canonical)) = tables().items.get_key(&name).and_then(|items| items.iter().find(|(typ, _)| *typ == hint)) {
+            self.field = TokenValueField::Value;
+            self.value_kind = TokenValueKind::Canonical;
+            self.value_start = canonical_start(canonical) as usize;
+            self.value_end = canonical_end(canonical) as usize;
+        }
+        // consume '('
+        self.skip(1);
+        self.parse_info.position = self.parse_info.current_position;
+        if hint == EnumToken::UrlFunctionTokenDefType {
+            self.state = Some(hint);
+        }
+        self
+    }
+
     /// id of the string value of the current token in the arena. no string is created
     pub fn intern_value(&mut self, arena: &AstArena, source_index: i32) -> u32 {
         match self.value_kind {
@@ -1374,32 +1527,6 @@ impl Tokenizer {
         let pi = &self.parse_info;
         let position = pi.current_position - pi.offset;
         input.bytes().enumerate().all(|(i, b)| pi.at(position + i) == b as u32)
-    }
-
-    /// length of the escape sequence that follows the backslash at the current position
-    fn escape_sequence_length(&self) -> usize {
-        let pi = &self.parse_info;
-        let position = pi.current_position - pi.offset;
-        let limit = if pi.length.saturating_sub(position) < 7 { pi.length.saturating_sub(position) } else { 7 };
-        let mut digits = 0;
-        let mut length = 0;
-        for i in 1..limit {
-            let codepoint = pi.at(position + i);
-            if codepoint == 0x20 {
-                length += 1;
-                break;
-            }
-            if !is_hex_digit(codepoint) {
-                break;
-            }
-            digits += 1;
-            length += 1;
-        }
-        if digits > 0 {
-            length
-        } else {
-            0
-        }
     }
 
     /// move forward by count characters and record the new lines
@@ -1519,7 +1646,8 @@ impl Tokenizer {
                 if c == 0x0a || c == 0x0d || c == 0x0c {
                     return false;
                 }
-                i += 1;
+                // the whitespace that ends the escape is a part of it
+                i = escape_end(|index| pi.at(index), i - 1) + 1;
                 continue;
             }
             if c == 0x20 || c == 0x09 {
@@ -1530,12 +1658,13 @@ impl Tokenizer {
         i == end
     }
 
+    /// true if the end of the input is reached
     pub fn done(&self) -> bool {
         self.typ == Some(EnumToken::EOF)
     }
 
-    /// read the next token
     #[allow(clippy::should_implement_trait)]
+    #[inline]
     /// read the next token. when the input is a stream that is not read to its end, a token that ends near the end of
     /// the code units read so far may continue in the next chunk (an identifier, a number, a string, a comment, ...):
     /// the token is not returned, [`Tokenizer::waiting`] is true and a chunk must be appended before the next call
@@ -1563,6 +1692,7 @@ impl Tokenizer {
 
     /// read the next token from the code units of the input
     fn next_token(&mut self) -> &mut Self {
+        self.escaped = false;
         let end_position = self.parse_info.length.saturating_sub(1);
         loop {
             let mut char_code = self.parse_info.cur();
@@ -1585,6 +1715,9 @@ impl Tokenizer {
                     let count = self.consume_numeric_token();
                     if count > 0 {
                         self.advance(count);
+                        if self.escaped {
+                            return self.make_escaped_dimension();
+                        }
                         let hint = self.hint.unwrap_or(EnumToken::NumberTokenType);
                         let slice = self.slice;
                         return self.make_token(Some(hint), slice, false);
@@ -1598,6 +1731,9 @@ impl Tokenizer {
                         if char_code != LEFT_PARENTHESIS {
                             let typ = if self.starts_with("--") { EnumToken::DashedIdenTokenType } else { EnumToken::IdenTokenType };
                             return self.make_token(Some(typ), None, false);
+                        }
+                        if self.escaped {
+                            return self.make_escaped_function();
                         }
                     }
                 }
@@ -1626,6 +1762,10 @@ impl Tokenizer {
                         count = self.consume_hash_name();
                     }
                     if count > 0 {
+                        // `#\31 23` may be the color `#123`
+                        if self.parse_info.cur() == REVERSE_SOLIDUS {
+                            self.escaped = true;
+                        }
                         self.skip_ident(count);
                         return self.make_token(Some(EnumToken::HashTokenType), None, false);
                     }
@@ -1723,10 +1863,19 @@ impl Tokenizer {
                     if pending {
                         return self.make_token(None, None, false);
                     }
-                    self.advance_code();
+                    // a space is not a new line
+                    if char_code == 0x20 {
+                        self.parse_info.current_position += 1;
+                    } else {
+                        self.advance_code();
+                    }
                     let mut next = self.parse_info.cur();
                     while next == 0x20 || (0x9..=0xd).contains(&next) || next == 0x2028 || next == 0x2029 {
-                        self.advance_code();
+                        if next == 0x20 {
+                            self.parse_info.current_position += 1;
+                        } else {
+                            self.advance_code();
+                        }
                         next = self.parse_info.cur();
                     }
                     return self.make_token(Some(EnumToken::WhitespaceTokenType), None, false);
@@ -1792,6 +1941,16 @@ impl Tokenizer {
                         return self.make_token(Some(EnumToken::ImportantTokenType), None, false);
                     }
                     self.skip(1);
+                    // `!\69mportant`
+                    let count = self.consume_ident_token();
+                    if count > 0 && self.escaped {
+                        let pi = &self.parse_info;
+                        let start = pi.current_position - pi.offset;
+                        if normalize_name(&pi.codes.slice(start, start + count)).eq_ignore_ascii_case("important") {
+                            self.skip_ident(count);
+                            return self.make_token(Some(EnumToken::ImportantTokenType), None, false);
+                        }
+                    }
                 }
                 SLASH => {
                     if !self.matches("/*") {

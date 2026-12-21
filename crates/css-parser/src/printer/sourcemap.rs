@@ -10,12 +10,19 @@ use std::rc::Rc;
 /// `SourceMapObject`
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SourceMapObject {
+    /// Source map version
     pub version: u32,
+    /// Source file
     pub file: Option<String>,
+    /// Source root
     pub source_root: Option<String>,
+    /// Source files
     pub sources: Vec<Option<Rc<str>>>,
+    /// Source files content
     pub sources_content: Vec<Option<Rc<str>>>,
+    /// Variable names
     pub names: Option<Vec<String>>,
+    /// Mappings
     pub mappings: String,
 }
 
@@ -30,10 +37,12 @@ impl SourceMapObject {
         Plain::Object(o)
     }
 
+    /// Convert to JSON object
     pub fn to_json(&self) -> String {
         self.to_plain().to_json()
     }
 
+    /// a source map from its json
     pub fn from_json(value: &serde_json::Value) -> Self {
         let strings = |key: &str| -> Vec<Option<Rc<str>>> {
             value[key].as_array().map(|a| a.iter().map(|s| s.as_str().map(Rc::from)).collect()).unwrap_or_default()
@@ -130,6 +139,7 @@ fn decode_uri_component(s: &str) -> String {
 }
 
 impl SourceMap {
+    /// an empty source map
     pub fn new() -> Self {
         Self {
             keys: HashSet::default(),

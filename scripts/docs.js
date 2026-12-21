@@ -5,7 +5,7 @@
 
 import { marked } from "marked";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -94,6 +94,9 @@ body { margin: 0; font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", 
 .layout { display: flex; max-width: 1200px; margin: 0 auto; }
 nav { width: 240px; flex-shrink: 0; padding: 24px 16px; border-right: 1px solid var(--border); position: sticky; top: 0; height: 100vh; overflow-y: auto; }
 nav a { display: block; padding: 3px 8px; color: var(--fg); text-decoration: none; border-radius: 6px; font-size: 14px; }
+nav a.logo { padding: 0 8px; }
+nav a.logo:hover { background: none; }
+nav a.logo img { display: block; width: 100%; max-width: 180px; }
 nav a:hover { background: var(--code); }
 nav a.current { font-weight: 600; background: var(--code); }
 nav a.child { padding-left: 22px; }
@@ -142,11 +145,12 @@ function page(title, description, nav, content, hasMermaid) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} - CSS parser (Rust)</title>
 ${metadata(title, description)}
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
 <style>${style}</style>
 </head>
 <body>
 <div class="layout">
-<nav>${nav}</nav>
+<nav><a class="logo" href="index.html"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg"><img src="assets/logo.svg" alt="css-parser"></picture></a>${nav}</nav>
 <main>
 ${content}
 </main>
@@ -160,7 +164,12 @@ ${hasMermaid ? `<script type="module">import mermaid from "${mermaidUrl}"; merma
 // ---- guides
 
 rmSync(output, { recursive: true, force: true });
-mkdirSync(output, { recursive: true });
+mkdirSync(join(output, "assets"), { recursive: true });
+
+// the logo of the navigation and the favicon
+for (const image of ["logo.svg", "logo-dark.svg", "favicon.svg"]) {
+    copyFileSync(join(input, "assets", image), join(output, "assets", image));
+}
 
 const files = readdirSync(input).filter((file) => file.endsWith(".md"));
 // the order of the navigation: the children of the index, each guide followed by its own children (the sub pages,

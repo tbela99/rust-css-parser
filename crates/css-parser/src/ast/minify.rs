@@ -9,7 +9,7 @@ use crate::parser::utils::text::lowercase;
 use super::features::r#type::FeatureWalkMode;
 use super::features::{register_features, FeatureResult, SharedFeature};
 use super::mixins::utils::move_result;
-use super::strings::StringFlag;
+use super::strings::{StringFlag, Units};
 use super::types::{EnumAstNodeStatus, EnumToken};
 use super::walk::{ValueWalker, WalkerValueOptions};
 use crate::ast::types::{Features, MergeRulesEnum};
@@ -52,6 +52,7 @@ impl MinifyContext {
         self.data.entry(key).or_insert_with(|| Box::new(f())).downcast_mut::<T>().expect("context type")
     }
 
+    /// a value of the context, `None` when it is not set or when it has another type
     pub fn get_mut<T: 'static>(&mut self, key: &'static str) -> Option<&mut T> {
         self.data.get_mut(key).and_then(|v| v.downcast_mut::<T>())
     }
@@ -59,7 +60,9 @@ impl MinifyContext {
 
 /// options of a minification: the parser options and the registered features (`MinifyFeatureOptions`)
 pub struct MinifyOptions {
+    /// the parser options
     pub options: ParserOptions,
+    /// the features to apply, by order of execution
     pub features: Vec<SharedFeature>,
 }
 
@@ -1169,8 +1172,12 @@ pub fn optimize_selector(selector: &[Vec<String>], nested: bool) -> Option<Optim
         }
         expanded.push(curr.clone());
     }
-    let mut seen: HashSet<String> = HashSet::default();
-    let mut selector: Vec<Vec<String>> = expanded.into_iter().filter(|x| seen.insert(x.concat())).collect();
+    let mut selector: Vec<Vec<String>> = expanded;
+    // a single selector has no duplicate
+    if selector.len() > 1 {
+        let mut seen: HashSet<String> = HashSet::default();
+        selector.retain(|x| seen.insert(x.concat()));
+    }
     let k = selector.iter().fold(0usize, |acc, curr| if acc == 0 { curr.len() } else if curr.is_empty() { acc } else { acc.min(curr.len()) });
     if selector.iter().any(|parts| has_nesting_selector(parts, 0)) {
         return None;
@@ -1429,9 +1436,13 @@ fn reduce_selector(match_: &[Vec<String>], curr: &[String]) -> Vec<String> {
 
 /// matched selectors (`MatchedSelector`)
 pub struct MatchedSelector {
+    /// Selectors partially match
     pub eq: bool,
+    /// Matched selector
     pub match_: Vec<Vec<String>>,
+    /// Selector 1
     pub selector1: Vec<Vec<String>>,
+    /// Selector 2
     pub selector2: Vec<Vec<String>>,
 }
 
@@ -2077,41 +2088,44 @@ fn raw_selector(arena: &AstArena, node: u32) -> Rc<RawSelector> {
 }
 
 /// the first part of the first selector of a selector string, cached by string id (the string epoch invalidates the
-/// cache when the ids are renumbered): the code units, `None` when the first selector is empty
-fn first_part_of(arena: &AstArena, id: u32) -> Option<Rc<[u16]>> {
+/// cache when the ids are renumbered): the range of its code units, `None` when the first selector is empty
+fn first_part_of(arena: &AstArena, id: u32) -> Option<(usize, usize)> {
     let epoch = arena.string_epoch();
     {
         let cache = arena.first_parts.borrow();
         if cache.0 == epoch {
             if let Some(part) = cache.1.get(&id) {
-                return part.clone();
+                return *part;
             }
         }
     }
-    let part: Option<Rc<[u16]>> = first_part_units(arena, id).map(Rc::from);
+    let part = arena.with_units(id, |units| match units {
+        Units::Bytes(codes) => first_part_range(codes),
+        Units::Utf16(codes) => first_part_range(codes),
+    });
     let mut cache = arena.first_parts.borrow_mut();
     if cache.0 != epoch {
         cache.1.clear();
         cache.0 = epoch;
     }
-    cache.1.insert(id, part.clone());
+    cache.1.insert(id, part);
     part
 }
 
-/// the first part of the first selector of a selector string: the code units, `None` when the first selector is empty
-fn first_part_units(arena: &AstArena, id: u32) -> Option<Vec<u16>> {
-    let codes = read_selector(arena, id);
+/// the first part of the first selector of a selector string: the range of its code units, `None` when the first selector
+/// is empty
+fn first_part_range<U: Copy + Into<u32>>(codes: &[U]) -> Option<(usize, usize)> {
     let length = codes.len();
-    let code_at = |i: usize| codes.get(i).copied().map_or(u32::MAX, u32::from);
+    let code_at = |i: usize| codes.get(i).map_or(u32::MAX, |&c| c.into());
     let mut start: Option<usize> = None;
     let mut i = 0;
-    while i < length && is_white_space(codes[i] as u32) {
+    while i < length && is_white_space(codes[i].into()) {
         i += 1;
     }
     let part_start = i;
-    let range = |end: usize| Some(codes[part_start..end].to_vec());
+    let range = |end: usize| Some((part_start, end));
     while i < length {
-        let code = codes[i] as u32;
+        let code: u32 = codes[i].into();
         if is_white_space(code) {
             return range(i);
         }
@@ -2147,7 +2161,7 @@ fn first_part_units(arena: &AstArena, id: u32) -> Option<Vec<u16>> {
             continue;
         }
         if code == 0x28 || code == 0x5b {
-            i = matching_close(&codes, i, length);
+            i = matching_close(codes, i, length);
         }
         i += 1;
     }
@@ -2176,36 +2190,49 @@ fn may_match_selectors(arena: &AstArena, node1: u32, node2: u32) -> bool {
     match (part(node1), part(node2)) {
         (Ok(a), Ok(b)) => a.is_some() && a == b,
         (Ok(a), Err(id)) | (Err(id), Ok(a)) => match (a, first_part_of(arena, id)) {
-            (Some(a), Some(b)) => a.encode_utf16().eq(b.iter().copied()),
+            (Some(a), Some((start, end))) => {
+                let mut units = a.encode_utf16();
+                (start..end).all(|i| units.next().is_some_and(|unit| unit as u32 == arena.string_code_at(id, i))) && units.next().is_none()
+            }
             _ => false,
         },
         (Err(id1), Err(id2)) => match (first_part_of(arena, id1), first_part_of(arena, id2)) {
-            (Some(a), Some(b)) => a == b,
+            (Some((start1, end1)), Some((start2, end2))) => {
+                end1 - start1 == end2 - start2
+                    && (0..end1 - start1).all(|i| arena.string_code_at(id1, start1 + i) == arena.string_code_at(id2, start2 + i))
+            }
             _ => false,
         },
     }
+}
+
+/// [`is_simple_selector`] over the code units of the selector
+fn is_simple<U: Copy + Into<u32>>(codes: &[U]) -> bool {
+    if codes.is_empty() || codes[0].into() == 0x26 {
+        return false;
+    }
+    let mut previous = 0u32;
+    for (i, &code) in codes.iter().enumerate() {
+        let code: u32 = code.into();
+        if code == 0x2c {
+            return false;
+        }
+        if is_white_space(code) && (code != 0x20 || i == 0 || is_white_space(previous)) {
+            return false;
+        }
+        previous = code;
+    }
+    !(matches!(previous, 0x29 | 0x2b | 0x3e | 0x7e | 0x7c) || is_white_space(previous))
 }
 
 /// true if a rule selector is not modified by reduce_rule_selector(): a single selector (no comma), that does not
 /// start with `&`, does not end with `)`, a combinator or a whitespace, and has no whitespace other than single spaces
 fn is_simple_selector(arena: &AstArena, id: u32) -> bool {
     arena.string_flag_id(id, StringFlag::SimpleSelector, |id| {
-        let codes = read_selector(arena, id);
-        if codes.is_empty() || codes[0] == 0x26 {
-            return false;
-        }
-        let mut previous = 0u32;
-        for (i, &code) in codes.iter().enumerate() {
-            let code = code as u32;
-            if code == 0x2c {
-                return false;
-            }
-            if is_white_space(code) && (code != 0x20 || i == 0 || is_white_space(previous)) {
-                return false;
-            }
-            previous = code;
-        }
-        !(matches!(previous, 0x29 | 0x2b | 0x3e | 0x7e | 0x7c) || is_white_space(previous))
+        arena.with_units(id, |units| match units {
+            Units::Bytes(codes) => is_simple(codes),
+            Units::Utf16(codes) => is_simple(codes),
+        })
     })
 }
 

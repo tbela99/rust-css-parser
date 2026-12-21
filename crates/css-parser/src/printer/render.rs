@@ -41,7 +41,9 @@ pub type RenderOptions = ParserOptions;
 /// css modules mapping of a render (`:export` / `:import()`)
 #[derive(Clone, Debug, Default)]
 pub struct RenderMapping {
+    /// the names and their scoped names
     pub mapping: Vec<(String, String)>,
+    /// the imported names, by file
     pub import_mapping: Option<Vec<(String, Vec<(String, String)>)>>,
 }
 
@@ -75,6 +77,7 @@ impl RenderMemo {
 /// and the resolved source file names of the source map
 pub struct RenderCache {
     paths: RefCell<HashMap<String, String>>,
+    /// the rendered strings
     pub memo: Rc<RefCell<RenderMemo>>,
     /// the options the memo is valid for (identity, like `cache.options === options`)
     options: *const RenderOptions,
@@ -84,6 +87,7 @@ pub struct RenderCache {
 }
 
 impl RenderCache {
+    /// a cache over the rendered strings of an arena
     pub fn new(memo: Rc<RefCell<RenderMemo>>, options: &RenderOptions) -> Self {
         Self { paths: RefCell::new(HashMap::default()), memo, options, input_source: None }
     }
@@ -208,7 +212,9 @@ fn get_render_memo(arena: &AstArena, cache: Option<&RenderCache>, options: &Rend
 
 /// a rendered string: a memoized string is shared, not copied
 pub enum Rendered {
+    /// a string that is not memoized
     Owned(String),
+    /// a memoized string
     Shared(Rc<str>),
 }
 
@@ -308,11 +314,14 @@ pub fn resolve_render_options(options: &RenderOptions, warnings: Option<&mut Vec
 
 /// token reducer: the comments are removed according to the options (`createReducer()`)
 pub struct Reducer<'a> {
+    /// the render options
     pub options: &'a RenderOptions,
+    /// render state. the memo keys contain interned string ids: the memo is valid for one arena
     pub cache: Option<&'a RenderCache>,
 }
 
 impl<'a> Reducer<'a> {
+    /// a reducer with the render options
     pub fn new(options: &'a RenderOptions, cache: Option<&'a RenderCache>) -> Self {
         Self { options, cache }
     }
@@ -419,6 +428,7 @@ pub struct NodeRenderer {
 }
 
 impl NodeRenderer {
+    /// a renderer with options
     pub fn new(options: &RenderOptions) -> Self {
         let resolved = Box::new(resolve_render_options(options, None));
         let direct = !resolved.has_feature(Features::EXPAND_NESTING_RULES)
@@ -2737,6 +2747,7 @@ fn is_slash(arena: &AstArena, token: u32) -> bool {
     arena.data_types.get(token) == EnumToken::LiteralTokenType && arena.with_string(arena.string_value.get(token), |s| s == "/")
 }
 
+/// Remove whitespace tokens that are not needed
 pub fn filter_values(arena: &AstArena, values: &mut Vec<u32>) {
     let t = |x: u32| arena.data_types.get(x);
     let mut i = 0usize;

@@ -5,10 +5,9 @@ use crate::ast::types::EnumToken;
 use crate::options::ParserOptions;
 use crate::syntax::constants::{is_function_def_type, mFGT, mFLT, tokens_func_def_map};
 use crate::types::ErrorDescription;
-use crate::validation::config::get_syntax_rule;
+use crate::validation::config::get_at_rule_syntax;
 use crate::ast::math::expression::{build_expression, evaluate};
 use crate::validation::match_::{create_validation_context, drop_error, match_all_syntaxes, trim_array, without_comma_whitespace};
-use crate::validation::parser::typedef::ValidationSyntaxGroupEnum;
 
 fn trimmed(arena: &AstArena, v: &[u32]) -> Vec<u32> {
     let mut v = v.to_vec();
@@ -42,7 +41,7 @@ pub fn parse_at_rule_container_query_list(arena: &AstArena, stream: &mut Vec<u32
     let mut match_count = 0;
     let has_errors = false;
     let mut errors: Vec<ErrorDescription> = Vec::new();
-    let rules = get_syntax_rule(ValidationSyntaxGroupEnum::AtRules, &format!("@{}", arena.get_name(context)));
+    let rules = get_at_rule_syntax(arena, arena.name.get(context));
     let syntax: Option<Vec<_>> = rules.and_then(|r| r.get_prelude_rules()).map(|p| p.iter().skip(1).cloned().collect());
     let mut parts: Vec<Vec<u32>> = vec![Vec::new()];
     let mut commas: Vec<u32> = Vec::new();

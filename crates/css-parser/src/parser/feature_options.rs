@@ -9,7 +9,7 @@ use crate::types::{ErrorAction, ErrorDescription};
 /// from the options
 type DeprecatedOption = fn(&mut ParserOptions) -> Option<bool>;
 
-/// the names of the deprecated options, in the order of [`DEPRECATED_OPTIONS`]
+/// the names of the deprecated options, in the order of `DEPRECATED_OPTIONS`
 pub const DEPRECATED_OPTION_NAMES: [&str; 15] = [
     "expandNestingRules",
     "expandIfSyntax",

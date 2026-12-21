@@ -55,8 +55,11 @@ pub enum StringFlag {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum StringDerived {
+    /// the validation syntax of a function (`name()`)
     FunctionSyntax = 0,
+    /// the validation syntax of a selector function (`:name()`)
     SelectorFunctionSyntax = 1,
+    /// the kind of a transform function name or of a transform property name (see `transformKind()`)
     TransformKind = 2,
     /// true if the rules are allowed in the block of an at-rule (by name, without `@`), see `parse_selector()`
     AtRuleAcceptsRules = 3,
@@ -65,18 +68,28 @@ pub enum StringDerived {
     KnownPseudo = 4,
     /// the unit of a dimension is known, see `is_known_unit()`
     KnownUnit = 5,
+    /// the id of the canonical spelling of an at-rule name, see `AstArena::at_rule_name_id()`
+    AtRuleName = 6,
+    /// the syntax of an at-rule, by name without `@`, see `get_at_rule_syntax()`
+    AtRuleSyntax = 7,
 }
 
 /// copy of a string table, see [`StringTable::export`]
 #[derive(Clone, Debug, Default)]
 pub struct StringTableData {
+    /// number of strings
     pub count: u32,
+    /// hash of each string
     pub hashes: Vec<i32>,
+    /// source of each string: the index of its text in `texts`
     pub sources: Vec<i32>,
+    /// start offset of each string in its source
     pub starts: Vec<i32>,
+    /// end offset of each string in its source
     pub ends: Vec<i32>,
     /// code units of each source, by source index
     pub texts: Vec<Option<CodeUnits>>,
+    /// code units of the pool
     pub pool: Vec<u16>,
     /// the strings of the `StringSource::Value` entries, by id
     pub values: Vec<Option<Rc<str>>>,
@@ -85,17 +98,21 @@ pub struct StringTableData {
 /// the code units of a string, borrowed (see [`StringTable::with_units`]): ascii bytes or utf-16 code units
 #[derive(Clone, Copy, Debug)]
 pub enum Units<'a> {
+    /// ascii bytes
     Bytes(&'a [u8]),
+    /// utf-16 code units
     Utf16(&'a [u16]),
 }
 
 /// builds a string from code units, strings and interned strings, then interns it: no string is created
 #[derive(Default)]
 pub struct StringBuilder {
+    /// code units
     pub codes: Vec<u16>,
 }
 
 impl StringBuilder {
+    /// an empty builder
     pub fn new() -> Self {
         Self { codes: Vec::with_capacity(256) }
     }
@@ -106,10 +123,12 @@ impl StringBuilder {
         self
     }
 
+    /// number of code units
     pub fn len(&self) -> usize {
         self.codes.len()
     }
 
+    /// true if the builder has no code unit
     pub fn is_empty(&self) -> bool {
         self.codes.is_empty()
     }
@@ -176,6 +195,7 @@ impl SharedStr {
         SharedStr(SharedRepr::Ascii { buffer: buffer.clone(), start: start as u32, end: end as u32 })
     }
 
+    /// the string
     pub fn as_str(&self) -> &str {
         self
     }
@@ -320,6 +340,8 @@ pub struct StringTable {
     flags: Vec<u16>,
     /// id of the lowercase string + 1, by id
     lowers: Vec<i32>,
+    /// id of the normalized name + 1, by id, see [`StringTable::normalize_name`]
+    names: Vec<i32>,
     builder: StringBuilder,
     /// code units of the strings that are not a range of a source
     pool: Vec<u16>,
@@ -349,7 +371,7 @@ impl StringTable {
     pub fn memory_size(&self) -> usize {
         use std::mem::size_of;
 
-        let ints = self.hashes.capacity() + self.sources.capacity() + self.starts.capacity() + self.ends.capacity() + self.slots.capacity() + self.lowers.capacity();
+        let ints = self.hashes.capacity() + self.sources.capacity() + self.starts.capacity() + self.ends.capacity() + self.slots.capacity() + self.lowers.capacity() + self.names.capacity();
         let texts: usize = self
             .texts
             .iter()
@@ -369,6 +391,7 @@ impl StringTable {
             + texts
     }
 
+    /// an empty table
     pub fn new() -> Self {
         Self {
             count: 0,
@@ -387,6 +410,7 @@ impl StringTable {
             derived_values: Vec::new(),
             flags: Vec::new(),
             lowers: Vec::new(),
+            names: Vec::new(),
             builder: StringBuilder::new(),
             pool: Vec::new(),
         }
@@ -466,6 +490,7 @@ impl StringTable {
         }
     }
 
+    /// id of a shared string: the string is not copied
     pub fn intern_rc(&mut self, str: &Rc<str>) -> u32 {
         let hash = hash_string(str);
         match self.find(hash, |t, id| t.equals_string(id, str)) {
@@ -821,6 +846,27 @@ impl StringTable {
         result
     }
 
+    /// id of a property or at-rule name whose escapes are decoded: the id itself when the name has no escape. it is
+    /// computed once per name, see [`crate::syntax::syntax::normalize_name`]
+    pub fn normalize_name(&mut self, id: u32) -> u32 {
+        if let Some(&n) = self.names.get(id as usize) {
+            if n != 0 {
+                return (n - 1) as u32;
+            }
+        }
+        // no escape: the id is not stored, a stylesheet without escapes does not allocate the list
+        if !(0..self.length(id)).any(|i| self.code_at(id, i) == 0x5c) {
+            return id;
+        }
+        let name = crate::syntax::syntax::normalize_name(&self.get(id));
+        let result = self.intern(&name);
+        if id as usize >= self.names.len() {
+            self.names.resize((self.count.max(id + 1) * 2) as usize, 0);
+        }
+        self.names[id as usize] = result as i32 + 1;
+        result
+    }
+
     /// true if the string of an id starts with a string
     pub fn starts_with(&self, id: u32, str: &str) -> bool {
         if id >= self.count || self.length(id) < str.len() {
@@ -1024,6 +1070,7 @@ impl StringTable {
         self.value_units = HashMap::default();
         self.epoch = next_epoch();
         self.lowers = Vec::new();
+        self.names = Vec::new();
         self.flags = Vec::new();
         self.derived_values = Vec::new();
         self.hashes = vec![0; size];

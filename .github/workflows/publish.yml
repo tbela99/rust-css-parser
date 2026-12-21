@@ -4,9 +4,9 @@
 # The version is the version of package.json (build-bindings.sh keeps the crates and the packages in sync). A version
 # that is already published is skipped: merging a pull request that does not change the version publishes nothing.
 #
-# - the GitHub release v<version>: the prebuilt N-API addons, css_parser.<platform>-<arch>[-<libc>].node (glibc linux,
-#   musl linux, macOS and windows, x64 and arm64, built by ci.yml), the WebAssembly module (css_parser.wasm), and their
-#   checksums (SHA256SUMS)
+# - the GitHub release v<version>, described by its section of CHANGELOG.md: the prebuilt N-API addons,
+#   css_parser.<platform>-<arch>[-<libc>].node (glibc linux, musl linux, macOS and windows, x64 and arm64, built by
+#   ci.yml), the WebAssembly module (css_parser.wasm), and their checksums (SHA256SUMS)
 # - @tbela99/rust-css-parser-napi: the javascript modules, without the addon: the install script of the package
 #   (extensions/css-parser-napi/install.js) downloads the addon of the platform from the GitHub release, and verifies
 #   it with the checksums of the package (dist/addons.json)
@@ -72,6 +72,10 @@ jobs:
             echo "publish=$publish"
           } >> "$GITHUB_OUTPUT"
           echo "version $version: npm napi=$npm_napi wasm=$npm_wasm, jsr napi=$jsr_napi wasm=$jsr_wasm, crates.io=$crates (true: to publish)"
+      # nothing is published without a section of the version in CHANGELOG.md, the description of the release
+      - name: Check the changelog
+        if: steps.check.outputs.publish == 'true'
+        run: node scripts/release-notes.js
 
   ci:
     needs: version
@@ -133,6 +137,10 @@ jobs:
       TAG: v${{ needs.version.outputs.version }}
       SHA: ${{ github.event.pull_request.merge_commit_sha }}
     steps:
+      - uses: actions/checkout@v7
+        if: env.PUBLISH == 'true'
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
       - uses: actions/download-artifact@v8
         if: env.PUBLISH == 'true'
         with:
@@ -159,8 +167,11 @@ jobs:
           if [ "$draft" = true ]; then
             gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
           fi
+          # the section of the version in CHANGELOG.md, then the assets
+          node scripts/release-notes.js "$TAG" > "$RUNNER_TEMP/notes.md"
+          printf '\n%s\n' "The prebuilt N-API addons of @tbela99/rust-css-parser-napi $TAG (downloaded by the install script of the package), and the WebAssembly module of @tbela99/rust-css-parser-wasm $TAG." >> "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$SHA" --title "$TAG" \
-            --notes "The prebuilt N-API addons of @tbela99/rust-css-parser-napi $TAG (downloaded by the install script of the package), and the WebAssembly module of @tbela99/rust-css-parser-wasm $TAG." \
+            --notes-file "$RUNNER_TEMP/notes.md" \
             assets/*
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
       - name: Upload the checksums

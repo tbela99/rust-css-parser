@@ -4,6 +4,8 @@
 //!
 //! - colorFunctions: the color functions, the functions that the definition of <color> references (`rgb()`,
 //!   `color-mix()`, `light-dark()`), and the functions of `colorFunctions` in the local patch (`color-layers()`)
+//! - imageFunctions: the image functions, the functions that the definition of <image> references (`linear-gradient()`,
+//!   `image-set()`) that are not urls or colors, and the functions of `imageFunctions` in the local patch (`paint()`)
 //! - colorSpaces: the color spaces of `color()` (<predefined-rgb> and <xyz-space>) and the rectangular color spaces
 //!   (<rectangular-color-space>: `lab`, `oklab`)
 //! - rectangularColorSpaces: the color spaces of the interpolation method of `color-mix()` (<rectangular-color-space>)
@@ -223,6 +225,19 @@ fn object<'a>(value: Option<&'a Value>) -> Option<&'a Map<String, Value>> {
     value.and_then(Value::as_object)
 }
 
+/// add the functions of the local patch to the functions that a type references. `kind`: the name of the type
+fn add_functions(kind: &str, functions: &mut Vec<String>, patch: Option<&Value>, warn: &mut dyn FnMut(String)) {
+    for name in object(patch).into_iter().flat_map(|o| o.keys()) {
+        let func = name.strip_suffix("()").unwrap_or(name).to_lowercase();
+
+        if functions.contains(&func) {
+            warn(format!(">> constants: the {kind} function of the local patch is referenced by <{kind}> >> {name}"));
+        } else {
+            functions.push(func);
+        }
+    }
+}
+
 /// build the constants from the syntax file and from the local patch
 ///
 /// - `json`: the syntax file
@@ -232,15 +247,14 @@ fn object<'a>(value: Option<&'a Value>) -> Option<&'a Map<String, Value>> {
 pub fn build_constants(json: &Value, patch: &Value, color_values: &Map<String, Value>, warn: &mut dyn FnMut(String)) -> Value {
     let mut color_functions = functions_of(json, "color", warn);
 
-    for name in object(patch.get("colorFunctions")).map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default() {
-        let func = name.strip_suffix("()").unwrap_or(&name).to_lowercase();
+    add_functions("color", &mut color_functions, patch.get("colorFunctions"), warn);
 
-        if color_functions.contains(&func) {
-            warn(format!(">> constants: the color function of the local patch is referenced by <color> >> {}", name));
-        } else {
-            color_functions.push(func);
-        }
-    }
+    // the urls (`url()`, `src()`) and the colors (`light-dark()`) have their own token type
+    let url_functions = functions_of(json, "url", warn);
+    let mut image_functions = functions_of(json, "image", warn);
+
+    image_functions.retain(|func| !url_functions.contains(func) && !color_functions.contains(func));
+    add_functions("image", &mut image_functions, patch.get("imageFunctions"), warn);
 
     let rectangular_color_spaces = keywords_of(json, "rectangular-color-space", warn);
     let predefined_rgb_color_spaces = keywords_of(json, "predefined-rgb", warn);
@@ -304,6 +318,7 @@ pub fn build_constants(json: &Value, patch: &Value, color_values: &Map<String, V
     let strings = |values: Vec<String>| Value::Array(values.into_iter().map(Value::String).collect());
     let mut result = Map::new();
     result.insert("colorFunctions".into(), strings(color_functions));
+    result.insert("imageFunctions".into(), strings(image_functions));
     result.insert("colorSpaces".into(), strings(color_spaces));
     result.insert("rectangularColorSpaces".into(), strings(rectangular_color_spaces));
     result.insert("predefinedRgbColorSpaces".into(), strings(predefined_rgb_color_spaces));
@@ -367,6 +382,7 @@ pub fn summarize_constants_changes(previous: Option<&Value>, current: &Value) ->
     };
 
     compare_list(&mut lines, "color functions", list(previous.get("colorFunctions")), list(current.get("colorFunctions")));
+    compare_list(&mut lines, "image functions", list(previous.get("imageFunctions")), list(current.get("imageFunctions")));
     compare_list(&mut lines, "color spaces", list(previous.get("colorSpaces")), list(current.get("colorSpaces")));
     compare_list(&mut lines, "rectangular color spaces", list(previous.get("rectangularColorSpaces")), list(current.get("rectangularColorSpaces")));
     compare_list(&mut lines, "rgb color spaces", list(previous.get("predefinedRgbColorSpaces")), list(current.get("predefinedRgbColorSpaces")));

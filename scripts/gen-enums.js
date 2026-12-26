@@ -18,11 +18,13 @@ const out = (file, mods) => {
   return s;
 };
 const root = process.argv[2];
+// the entry point first: the modules of the library import each other, an internal module imported first can read a
+// constant of a module that is not initialized yet
+const n = await import(root + "/dist/node.js");
 const t = await import(root + "/dist/ast/types.js");
 const v = await import(root + "/dist/validation/parser/typedef.js");
 const f = await import(root + "/dist/ast/features/type.js");
 const st = await import(root + "/dist/ast/strings.js");
-const n = await import(root + "/dist/node.js");
 const fs = await import("node:fs");
 const dst = process.argv[3];
 fs.writeFileSync(dst + "/ast/types.js", out("", Object.entries(t)));

@@ -253,6 +253,19 @@ fn build_tables() -> Tables {
     assign(&ANGLE_UNITS, EnumToken::AngleTokenType, "", false, &mut definitions, &mut items);
     assign(&TIME_UNITS, EnumToken::TimeTokenType, "", false, &mut definitions, &mut items);
     assign(&FREQUENCY_UNITS, EnumToken::FrequencyTokenType, "", false, &mut definitions, &mut items);
+    // known vendor prefixed pseudo selectors
+    {
+        let constants = crate::syntax::constants::constants();
+        let mut pseudos: Vec<&str> = constants.pseudo_aliases.keys().copied().collect();
+        for &name in constants.webkit_extensions.iter().chain(constants.moz_extensions.iter()) {
+            if !constants.pseudo_aliases.contains_key(name) {
+                pseudos.push(name);
+            }
+        }
+        pseudos.sort_unstable();
+        pseudos.dedup();
+        assign(&pseudos, EnumToken::PseudoClassTokenType, "", false, &mut definitions, &mut items);
+    }
     // the units of the other dimensions are rendered in their canonical spelling: `6DB` is rendered `6dB`
     for unit in validation_units() {
         if items.get_key(unit).is_none() {
@@ -1337,8 +1350,11 @@ impl Tokenizer {
                 // the number is read below. the whitespace is rendered as a single space
             } else if !hinted {
                 value_start = slice.unwrap_or(start);
+                // the canonical spelling of a known unit, or of a vendor prefixed pseudo selector
                 canonical = if hint == EnumToken::DimensionTokenType {
                     find_item(EnumToken::DimensionTokenType, pi, value_start, end)
+                } else if hint == EnumToken::IdenTokenType && end > value_start + 1 && pi.codes.at(value_start) == 0x2d && pi.codes.at(value_start + 1) != 0x2d {
+                    find_item(EnumToken::PseudoClassTokenType, pi, value_start, end)
                 } else {
                     -1
                 };

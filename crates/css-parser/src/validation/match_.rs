@@ -277,8 +277,14 @@ pub fn is_mf_value(arena: &AstArena, feature_name: &str, tokens: &[u32], is_mf_r
         }
         MediaFeatureType::KeywordType => {
             one && t(0) == EnumToken::IdenTokenType && {
-                let v = arena.resolve_string(arena.lower_string_id(arena.string_value.get(tokens[0])));
-                feature["values"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(v.as_str())))
+                let canonical = arena.lower_string_id(arena.string_value.get(tokens[0]));
+                let v = arena.resolve_string(canonical);
+                let success = feature["values"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(v.as_str())));
+                // the keyword is rendered in lowercase
+                if success && arena.string_value.get(tokens[0]) != canonical {
+                    arena.string_value.set(tokens[0], canonical);
+                }
+                success
             }
         }
         MediaFeatureType::LengthType => {

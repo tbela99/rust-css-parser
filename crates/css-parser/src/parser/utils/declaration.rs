@@ -574,6 +574,13 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
     let t = |x: u32| arena.data_types.get(x);
     let ty = |v: &Vec<u32>, i: isize| if i < 0 { None } else { v.get(i as usize).map(|&x| t(x)) };
     let name = tokens.remove(0);
+    // the names of the properties are rendered in lowercase, the custom properties keep their case
+    if t(name) == EnumToken::IdenTokenType {
+        let lowered = arena.lower_string_id(arena.string_value.get(name));
+        if arena.string_value.get(name) != lowered {
+            arena.string_value.set(name, lowered);
+        }
+    }
     // the interned string, shared: no copy
     let mut nam: SharedStr = arena.resolve_string(arena.string_value.get(name));
     let is_at_rule = parent.is_some_and(|p| t(p) == EnumToken::AtRuleNodeType);
@@ -622,7 +629,7 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
     // an Internet Explorer 10 flexbox property is renamed when its value does not contain a vendor prefixed value:
     // `-ms-flex-pack: justify` is `justify-content: space-between`. it precedes the standard property, it is dropped as
     // a duplicate. with the validation, the renamed value matches the syntax of the standard property
-    let prefixed = if nam.starts_with('-') { renamed_prefixed_properties(&lowercase(&nam)) } else { None }
+    let prefixed = if nam.starts_with('-') { renamed_prefixed_properties(&nam) } else { None }
         .filter(|_| !tokens.iter().any(|&token| is_vendor_prefixed(arena, token)));
     if let (Some((standard, values)), Some(&first)) = (prefixed, tokens.first()) {
         let value = arena.string_value.get(first);
@@ -1056,9 +1063,14 @@ pub fn parse_declaration(arena: &AstArena, tokens: &mut Vec<u32>, parent: Option
         if let Some(&last) = tokens.last() {
             arena.span_location(name, name, last);
         }
-        if options.lenient == Some(false) && !invalid_value && !malformed_value {
-            errors.push(location_error(arena, "unknown declaration", name, options));
+        // the declaration that was not validated keeps the error
+        let mut error: Option<ErrorDescription> = None;
+        if options.lenient == Some(false) && (result_errors.is_none() || (!invalid_value && !malformed_value)) {
+            let e = location_error(arena, "unknown declaration", name, options);
+            errors.push(e.clone());
+            error = Some(e);
         }
+        let result_errors = result_errors.or_else(|| error.map(|e| vec![e]));
         let state = if malformed_value {
             EnumAstNodeStatus::Malformed
         } else if invalid_value {

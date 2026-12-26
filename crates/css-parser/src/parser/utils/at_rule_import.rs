@@ -162,7 +162,7 @@ pub fn match_at_rule_import_syntax(arena: &AstArena, at_rule: u32, stream: &mut 
         }
     }
     let mut splice: Vec<u32> = if index < stream.len() { stream.drain(index..).collect() } else { Vec::new() };
-    let sliced = parse_mediaquery_list(arena, &mut splice, options);
+    let sliced = parse_mediaquery_list(arena, &mut splice, options, false);
     if sliced.0 {
         minify_condition_list(arena, "media", &mut splice, options);
     }

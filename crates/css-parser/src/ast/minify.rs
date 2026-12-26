@@ -747,7 +747,9 @@ fn do_minify(
                         // the selectors are split when their first parts are equal: they do not match otherwise
                         if may_match_selectors(arena, p, n) {
                             if let Some(m) = match_selectors_of(arena, p, n) {
-                                wrapper = Some(wrap_nodes(arena, p, n, m));
+                                let w = wrap_nodes(arena, p, n, m);
+                                forget_node(context, w);
+                                wrapper = Some(w);
                             }
                         }
                     }
@@ -766,6 +768,7 @@ fn do_minify(
                             break;
                         };
                         w = wrap_nodes(arena, w, next_node, m);
+                        forget_node(context, w);
                         next_node = arena.next_sibling.get(w);
                     }
                     previous = Some(w);
@@ -1570,11 +1573,23 @@ fn fix_selector(arena: &AstArena, node: u32) {
     arena.set_token_list(node, &[]);
 }
 
-/// wrap two sibling rules into a new rule. the wrapper takes the place of node, previous is removed
+/// the wrapper returned by wrap_nodes() can be a node that was minified: it is minified again, and its size is computed
+/// again
+fn forget_node(context: &mut MinifyContext, node: u32) {
+    context.nodes.remove(&node);
+    if let Some(cache) = context.cache.as_mut() {
+        cache.remove(&node);
+    }
+}
+
+/// wrap two sibling rules into a new rule. the wrapper takes the place of node, previous is removed. when the selector
+/// of previous is the matched selector and node follows it, previous is the wrapper: its children are not moved (the
+/// following rules that match are added to the same wrapper, see do_minify())
 fn wrap_nodes(arena: &AstArena, previous: u32, node: u32, mut m: MatchedSelector) -> u32 {
     let p_sel = reduce_join(&mut m.selector1);
     let n_sel = reduce_join(&mut m.selector2);
-    let wrapper = arena.clone_node(previous);
+    let reuse = (p_sel == "&" || p_sel.is_empty()) && arena.next_sibling.get(previous) == node;
+    let wrapper = if reuse { previous } else { arena.clone_node(previous) };
     // the selector of the wrapper is the common part of both selectors: it has no unknown pseudo (see diff()) when one
     // of the selectors has none
     if arena.flags.get(node) & EnumAstNodeStatus::Unknown == 0 {
@@ -1588,6 +1603,20 @@ fn wrap_nodes(arena: &AstArena, previous: u32, node: u32, mut m: MatchedSelector
     arena.optimized.borrow_mut().remove(&wrapper);
     arena.set_token_list(wrapper, &[]);
     let parent = arena.parents.get(node);
+    if reuse {
+        if n_sel == "&" || n_sel.is_empty() {
+            arena.move_children(node, wrapper, 0);
+            arena.detach(node);
+        } else {
+            arena.append_child(wrapper, node);
+            set_selector(arena, node, &n_sel);
+            arena.raw.borrow_mut().insert(node, Rc::<RawSelector>::new(RawSelector::from(m.selector2)));
+            arena.set_token_list(node, &[]);
+        }
+        reduce_rule_selector(arena, wrapper);
+        arena.set_token_list(wrapper, &[]);
+        return wrapper;
+    }
     // the wrapper takes the place of node
     arena.insert_before(node, &[wrapper]);
     if p_sel == "&" || p_sel.is_empty() {

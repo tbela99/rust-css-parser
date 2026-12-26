@@ -254,6 +254,10 @@ fn match_one(
         V::Keyword => {
             // `none` is a constant that matches `<image>`: it is the keyword `none` too (`<image> | none`)
             if (t == EnumToken::IdenTokenType || crate::syntax::constants::is_image_constant(arena, token)) && arena.with_string(arena.string_value.get(token), |v| lowercase(v) == lowercase(syntax.val_str())) {
+                // the keyword is rendered in the case of the syntax
+                if !arena.string_equals(arena.string_value.get(token), syntax.val_str()) {
+                    arena.string_value.set(token, arena.intern_string(syntax.val_str()));
+                }
                 matched(visit);
                 context.next_token(arena);
                 return Step::Next(true);

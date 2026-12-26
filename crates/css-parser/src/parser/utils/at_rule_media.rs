@@ -80,8 +80,37 @@ fn reduce_ratio(arena: &AstArena, val: &mut Vec<u32>, options: &ParserOptions) {
     }
 }
 
-/// parse a media query list. the invalid queries are removed
-pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &ParserOptions) -> (bool, Vec<ErrorDescription>) {
+/// the expected value of a media feature, in an error: its type (`length`, `keyword`), its values, or its range
+fn mf_info_type(info: Option<&serde_json::Value>) -> String {
+    let Some(info) = info else {
+        return "undefined".to_string();
+    };
+    match (info.get("type"), info.get("values")) {
+        (Some(serde_json::Value::String(t)), _) => t.clone(),
+        // `${array}`: the values joined with commas
+        (_, Some(serde_json::Value::Array(values))) => values.iter().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).collect::<Vec<_>>().join(","),
+        _ => info.get("range").map_or_else(|| "undefined".to_string(), |r| r.to_string()),
+    }
+}
+
+/// whether a node is in the body of `@function`, `@mixin` or `@apply`: the names and the values of the media features
+/// are not validated there
+pub fn in_mixin_or_function_body(arena: &AstArena, context: u32) -> bool {
+    let mut parent = context;
+    while parent != 0 {
+        let name = arena.name.get(parent);
+        if arena.string_equals_ignore_case(name, "function") || arena.string_equals_ignore_case(name, "mixin") || arena.string_equals_ignore_case(name, "apply") {
+            return true;
+        }
+        parent = arena.parents.get(parent);
+    }
+    false
+}
+
+/// parse a media query list. the invalid queries are removed. `mixin_or_function_body`: the list is in the body of
+/// `@function`, `@mixin` or `@apply` (see [`in_mixin_or_function_body`]), the names and the values of the features are
+/// not validated
+pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &ParserOptions, mixin_or_function_body: bool) -> (bool, Vec<ErrorDescription>) {
     let t = |x: u32| arena.data_types.get(x);
     let mut match_count = 0;
     let mut errors: Vec<ErrorDescription> = Vec::new();
@@ -142,9 +171,14 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
             errors.push(drop_error(arena, "expecting '<media-type>'".into(), stream[i], options));
         } else if i < stream.len() {
             if t(stream[i]) == EnumToken::IdenTokenType {
-                let val = arena.resolve_string(arena.lower_string_id(arena.string_value.get(stream[i])));
+                let lowered = arena.lower_string_id(arena.string_value.get(stream[i]));
+                let val = arena.resolve_string(lowered);
                 if MEDIA_TYPES.contains(&val.as_str()) {
                     tokens.push(stream[i]);
+                    // the media types are rendered in lowercase
+                    if arena.string_value.get(stream[i]) != lowered {
+                        arena.string_value.set(stream[i], lowered);
+                    }
                     i += 1;
                 } else {
                     success = false;
@@ -296,6 +330,26 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
                             }
                             break 'sw;
                         }
+                        // a feature without a value: `(hover)`. its name is a known feature, rendered in lowercase
+                        if stack.last().is_some_and(|&s| t(s) == EnumToken::StartParensTokenType) {
+                            let open = index_of(&tokens, stack.last().copied());
+                            let feature = trimmed(arena, &slice(&tokens, open + 1, tokens.len() as isize - 1));
+                            if feature.len() == 1 && t(feature[0]) == EnumToken::IdenTokenType {
+                                let name = arena.resolve_string(arena.string_value.get(feature[0]));
+                                if !mixin_or_function_body && !name.starts_with("--") {
+                                    if get_mf_info(&name).is_some() {
+                                        let lowered = arena.lower_string_id(arena.string_value.get(feature[0]));
+                                        if lowered != arena.string_value.get(feature[0]) {
+                                            arena.string_value.set(feature[0], lowered);
+                                        }
+                                    } else {
+                                        success = false;
+                                        errors.push(drop_error(arena, format!("invalid <mf-name>: '{}'", name), feature[0], options));
+                                        break 'sw;
+                                    }
+                                }
+                            }
+                        }
                         // range: <mf-value> <mf-lt> <mf-name> <mf-lt> <mf-value>
                         let top_t = stack.last().map(|&s| t(s));
                         if top_t.is_some_and(|s| mFLT.contains(&s) || mFGT.contains(&s)) {
@@ -376,20 +430,22 @@ pub fn parse_mediaquery_list(arena: &AstArena, stream: &mut Vec<u32>, options: &
                             let is_comparison = mFGT.contains(&t(op)) || mFLT.contains(&t(op));
                             let is_range = is_comparison || t(op) == EnumToken::DelimTokenType;
                             let mf_value = is_mf_value(arena, &name, &values, is_range, !is_comparison);
-                            if !mf_value.success {
+                            if !mixin_or_function_body && !mf_value.success {
                                 success = false;
-                                let message = if mf_value.is_value_allowed == Some(false) {
-                                    "invalid <mf-name>".to_string()
+                                let message = if info.is_none() {
+                                    format!("invalid <mf-name> '{}'", name)
+                                } else if mf_value.is_value_allowed == Some(false) {
+                                    format!("invalid <mf-name>: '{}'", name)
                                 } else if let Some(range) = mf_value.range {
                                     let n = crate::utils::number::js_number_to_string;
                                     match (range.min, range.max) {
-                                        (Some(min), None) => format!("expected <mf-value> >= {}", n(min)),
-                                        (None, Some(max)) => format!("expected <mf-value> <= {}", n(max)),
-                                        (Some(min), Some(max)) => format!("expected <mf-value> in the range [{}, {}]", n(min), n(max)),
-                                        (None, None) => "expected <mf-value> >= undefined".to_string(),
+                                        (Some(min), None) => format!("expected <mf-value>: '{}' >= {}", name, n(min)),
+                                        (None, Some(max)) => format!("expected <mf-value>: '{}' <= {}", name, n(max)),
+                                        (Some(min), Some(max)) => format!("expected <mf-value>: '{}' in the range [{}, {}]", name, n(min), n(max)),
+                                        (None, None) => format!("expected <mf-value>: '{}' >= undefined", name),
                                     }
                                 } else {
-                                    "expected <mf-value>".to_string()
+                                    format!("invalid value <mf-value>: '{}'. expected value of type {}", name, mf_info_type(info))
                                 };
                                 let node = values.first().copied().unwrap_or(0);
                                 errors.push(drop_error(arena, message, node, options));

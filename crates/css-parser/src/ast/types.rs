@@ -1214,8 +1214,8 @@ pub mod Features {
     pub const INLINE_CUSTOM_MEDIA: u32 = 32768;
     /// the default features: `COMPUTE_CALC_EXPRESSION`, `COMPUTE_SHORTHAND`, `COMPUTE_TRANSFORM`,
     /// `OPTIMIZE_SELECTORS`, `MINIFY_AST`, `REMOVE_EMPTY_RULES`, `REMOVE_CHARSET`,
-    /// `REMOVE_DUPLICATE_DECLARATIONS`
-    pub const DEFAULT: u32 = 16096;
+    /// `REMOVE_DUPLICATE_DECLARATIONS`, `INLINE_CUSTOM_MEDIA`
+    pub const DEFAULT: u32 = 48864;
     /// every feature but `KEEP_MIXINS` and `LOWER_HDR_COLORS`: the evaluated mixins are dropped. the hdr colors are
     /// not supported by the browsers yet: their fallbacks are opt-in, `Features.ALL | Features.LOWER_HDR_COLORS`
     pub const ALL: u32 = 49135;
@@ -1240,7 +1240,7 @@ pub mod Features {
             8192 => Some("REMOVE_DUPLICATE_DECLARATIONS"),
             16384 => Some("KEEP_MIXINS"),
             32768 => Some("INLINE_CUSTOM_MEDIA"),
-            16096 => Some("DEFAULT"),
+            48864 => Some("DEFAULT"),
             49135 => Some("ALL"),
             _ => Option::None,
         }
@@ -1266,7 +1266,7 @@ pub mod Features {
             "REMOVE_DUPLICATE_DECLARATIONS" => Some(8192),
             "KEEP_MIXINS" => Some(16384),
             "INLINE_CUSTOM_MEDIA" => Some(32768),
-            "DEFAULT" => Some(16096),
+            "DEFAULT" => Some(48864),
             "ALL" => Some(49135),
             _ => Option::None,
         }

@@ -178,10 +178,18 @@ pub fn match_property(arena: &AstArena, property: &Syntax, context: &Context, op
                     .clone()
             });
             success = t == EnumToken::IdenTokenType && values.iter().any(|v| equals_ignore_case(v, &str_of(token.unwrap())));
+            // the keyword is rendered in lowercase
+            if success {
+                lower_token(arena, token.unwrap());
+            }
         }
         "mf-name" => {
             success = t == EnumToken::IdenTokenType
                 && get_syntax_config()["mediaFeatures"].get(&*lowercase(&str_of(token.unwrap()))).is_some();
+            // the name of the feature is rendered in lowercase
+            if success {
+                lower_token(arena, token.unwrap());
+            }
         }
         "line-names" => {
             // the line names of a grid property are a token, see parse_line_names(): `[a b]`. the brackets are matched
@@ -507,4 +515,12 @@ pub fn match_repeatable_syntax(arena: &AstArena, syntax: &Syntax, context: &Cont
         Some(syntax.clone()),
         result.map(|r| r.errors).unwrap_or_default(),
     )
+}
+
+/// the string of a token in lowercase (the canonical case of the keywords and of the media feature names)
+fn lower_token(arena: &AstArena, token: u32) {
+    let canonical = arena.lower_string_id(arena.string_value.get(token));
+    if arena.string_value.get(token) != canonical {
+        arena.string_value.set(token, canonical);
+    }
 }

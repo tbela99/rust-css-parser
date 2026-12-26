@@ -364,7 +364,7 @@ impl MinifyFeature for ComputePrefixFeature {
                     if is_function || (keywords && typ == EnumToken::IdenTokenType) {
                         let val = arena.resolve_string(arena.string_value.get(value));
                         if let Some(stripped) = without_vendor(&val) {
-                            let key = format!("{}{}", val.to_lowercase(), if is_function { "()" } else { "" });
+                            let key = format!("{}{}", val, if is_function { "()" } else { "" });
                             let name = pseudo_alias_map(&key).unwrap_or(stripped);
                             changes.push((value, arena.string_value.get(value), typ));
                             // `-webkit-calc()` is tokenized as an unknown function

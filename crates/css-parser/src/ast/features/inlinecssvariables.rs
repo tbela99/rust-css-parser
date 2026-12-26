@@ -517,7 +517,8 @@ fn create_custom_media(arena: &AstArena, node: u32) -> Option<CustomMediaDefinit
     if rest.is_empty() {
         return None;
     }
-    let value = rest.trim().to_lowercase();
+    // custom property names are case sensitive
+    let value = rest;
     Some(CustomMediaDefinition {
         node,
         name: text[..name_end].to_string(),
@@ -549,7 +550,7 @@ fn collect_custom_media(arena: &AstArena, parent: u32, registry: &mut CustomMedi
                 scope = collect_custom_media(arena, node, registry, scope);
             }
         } else if typ == EnumToken::AtRuleNodeType {
-            if arena.string_equals_ignore_case(arena.name.get(node), "custom-media") {
+            if arena.string_equals(arena.name.get(node), "custom-media") {
                 if let Some(definition) = create_custom_media(arena, node) {
                     let mut definitions = scope.definitions.clone();
                     // the new definition replaces the previous one. the scopes before are not updated
@@ -563,7 +564,7 @@ fn collect_custom_media(arena: &AstArena, parent: u32, registry: &mut CustomMedi
                     }
                 }
             } else {
-                if arena.string_equals_ignore_case(arena.name.get(node), "media") {
+                if arena.string_equals(arena.name.get(node), "media") {
                     registry.scopes.insert(node, scope.clone());
                 }
                 // an at-rule is a scope: its definitions are not used after it
@@ -689,7 +690,7 @@ impl MinifyFeature for InlineCssVariablesFeature {
     fn run(&mut self, arena: &AstArena, ast: u32, _options: &ParserOptions, parent: u32, context: &mut MinifyContext, _mode: u32) -> FeatureResult {
         if self.features & Features::INLINE_CUSTOM_MEDIA != 0
             && arena.data_types.get(ast) == EnumToken::AtRuleNodeType
-            && arena.string_equals_ignore_case(arena.name.get(ast), "media")
+            && arena.string_equals(arena.name.get(ast), "media")
         {
             inline_custom_media(arena, ast, _options, context);
         }

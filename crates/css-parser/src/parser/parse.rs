@@ -17,7 +17,7 @@ use crate::parser::utils::at_rule_condition::minify_condition_list;
 use crate::parser::utils::at_rule_container::parse_at_rule_container_query_list;
 use crate::parser::utils::at_rule_generic::{match_generic_syntax, match_operator_function, separate_operators};
 use crate::parser::utils::at_rule_import::match_at_rule_import_syntax;
-use crate::parser::utils::at_rule_media::parse_mediaquery_list;
+use crate::parser::utils::at_rule_media::{in_mixin_or_function_body, parse_mediaquery_list};
 use crate::parser::utils::at_rule_support::parse_at_rule_support_syntax;
 use crate::parser::utils::at_rule_when_else::match_at_rule_when_else_syntax;
 use crate::parser::utils::declaration::parse_declaration;
@@ -123,8 +123,8 @@ fn is_import_position(arena: &AstArena, context: u32, input_start: u32) -> bool 
             || typ == EnumToken::CDOCOMMNodeType
             || (typ == EnumToken::AtRuleNodeType && {
                 let name = arena.name.get(node);
-                arena.string_equals_ignore_case(name, "charset")
-                    || arena.string_equals_ignore_case(name, "import")
+                arena.string_equals(name, "charset")
+                    || arena.string_equals(name, "import")
                     // a @layer statement, not a @layer block
                     || (arena.string_equals_ignore_case(name, "layer") && arena.flags.get(node) & EnumAstNodeStatus::HasChildren == 0)
             });
@@ -1040,7 +1040,7 @@ pub fn parse_at_rule(
         }
         "media" => {
             let options = ParserOptions { parse_color: Some(false), ..options.clone() };
-            let (ok, result_errors) = parse_mediaquery_list(arena, stream, &options);
+            let (ok, result_errors) = parse_mediaquery_list(arena, stream, &options, in_mixin_or_function_body(arena, context));
             if ok {
                 minify_condition_list(arena, "media", stream, &options);
             }

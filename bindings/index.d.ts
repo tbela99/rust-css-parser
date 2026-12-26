@@ -1218,8 +1218,9 @@ declare enum Features {
      * the default features: {@link COMPUTE_CALC_EXPRESSION}, {@link COMPUTE_SHORTHAND}, {@link COMPUTE_TRANSFORM},
      * {@link OPTIMIZE_SELECTORS}, {@link MINIFY_AST}, {@link REMOVE_EMPTY_RULES}, {@link REMOVE_CHARSET},
      * {@link REMOVE_DUPLICATE_DECLARATIONS}
+     * {@link INLINE_CUSTOM_MEDIA}
      */
-    DEFAULT = 16096,
+    DEFAULT = 48864,
     /**
      * every feature but {@link KEEP_MIXINS} and {@link LOWER_HDR_COLORS}: the evaluated mixins are dropped. the hdr colors are
      * not supported by the browsers yet: their fallbacks are opt-in, `Features.ALL | Features.LOWER_HDR_COLORS`
@@ -9269,11 +9270,12 @@ declare class RenderResult {
      */
     static readonly shape: RenderResult;
     /**
-     * Rendered CSS, encoded as UTF-8: the output of the render, no conversion. Use it to write the css to a file or to
+     * Rendered CSS, encoded as UTF-8, for use in I/O without utf-8 decoding overhead: Use it to write the css to a file or to
      * the network, or to send it to another thread without a copy:
      *
      * ```ts
      * self.postMessage(result.write, [result.write.buffer]);
+     * // new Response(result.write)
      * ```
      *
      * It is a view of the first bytes of a larger buffer (`write.buffer`): without a transfer, `postMessage()` copies

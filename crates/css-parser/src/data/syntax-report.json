@@ -38,6 +38,7 @@
  "unsupported": {
   "syntaxes/hsla()": "LessThan",
   "syntaxes/if()": "SemiColon",
+  "syntaxes/mesh-gradient()": "CloseCurlyBrace",
   "types/if-args": "SemiColon",
   "types/keyframe-block": "CloseCurlyBrace",
   "types/location-rule": "AtRule"

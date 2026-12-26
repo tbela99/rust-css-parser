@@ -494,7 +494,7 @@ pub fn drop_merged_imports(arena: &AstArena, ast: u32, source: Option<&Rc<Source
     let mut node = arena.first_child.get(ast);
     while node != 0 {
         let next = arena.next_sibling.get(node);
-        if arena.data_types.get(node) == EnumToken::AtRuleNodeType && arena.string_equals_ignore_case(arena.name.get(node), "import") {
+        if arena.data_types.get(node) == EnumToken::AtRuleNodeType && arena.string_equals(arena.name.get(node), "import") {
             let mut error = ErrorDescription::drop("@import is only valid in the first input: set resolveImport: true to resolve it".to_string());
             error.location = source.map(|source| {
                 let (line, column) = source.line_starts.borrow().get_offsets(arena.get_span_start(node));

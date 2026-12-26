@@ -1,6 +1,6 @@
 {
  "declarations": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.3/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.4/css.json": [
    "-webkit-align-content",
    "-webkit-align-items",
    "-webkit-align-self",
@@ -107,7 +107,6 @@
    "background-repeat-x",
    "background-repeat-y",
    "background-size",
-   "background-tbd",
    "baseline-shift",
    "baseline-source",
    "block-ellipsis",
@@ -993,7 +992,8 @@
   ]
  },
  "types": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.3/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.4/css.json": [
+   "<2d-gradient>",
    "<a-n-plus-b>",
    "<absolute-size>",
    "<alt-text>",
@@ -1136,6 +1136,7 @@
    "<font-weight-absolute>",
    "<font-width-css3>",
    "<form-control-identifier>",
+   "<freeform-color-stop>",
    "<frequency-percentage>",
    "<gap-auto-repeat-rule>",
    "<gap-auto-rule-list>",
@@ -1224,6 +1225,10 @@
    "<media-or>",
    "<media-query>",
    "<media-type>",
+   "<mesh-absolute-position>",
+   "<mesh-point>",
+   "<mesh-relative-control-point>",
+   "<mesh-relative-position>",
    "<mf-boolean>",
    "<mf-comparison>",
    "<mf-eq>",
@@ -1436,6 +1441,7 @@
    "fit-content()",
    "focusin()",
    "focusout()",
+   "freeform-gradient()",
    "grayscale()",
    "hdr-color()",
    "hsl()",
@@ -1465,6 +1471,7 @@
    "matrix()",
    "matrix3d()",
    "max()",
+   "mesh-gradient()",
    "min()",
    "minmax()",
    "mod()",
@@ -1693,7 +1700,7 @@
   ]
  },
  "selectors": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.3/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.4/css.json": [
    "&",
    "+",
    "::-webkit-input-placeholder",
@@ -1892,7 +1899,7 @@
   ]
  },
  "atRules": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.3/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.4/css.json": [
    "@bottom-center",
    "@color-profile",
    "@container",
@@ -1959,7 +1966,7 @@
   ]
  },
  "descriptors": {
-  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.3/css.json": [
+  "https://cdn.jsdelivr.net/npm/@webref/css@8.8.4/css.json": [
    "@color-profile/components",
    "@color-profile/rendering-intent",
    "@color-profile/src",

@@ -19,6 +19,25 @@ In addition to parsing and validation, CSS-Parser provides advanced optimization
 
 Want to see it in action? Try the [CSS-Parser playground](https://tbela99.github.io/css-parser/playground/).
 
+## Large files
+
+The library handles stylesheets of tens of megabytes. On `larger.css.txt` (23.5 MB) and `full.css.txt` (3.2 MB),
+median time of `transformSync()` (Apple M2, Node.js 27):
+
+| Build | larger.css.txt | fastMode | full.css.txt | fastMode |
+|-------|---------------:|---------:|-------------:|---------:|
+| N-API | 1,237 ms | 508 ms | 116 ms | 59 ms |
+| WebAssembly | 1,612 ms | 647 ms | 144 ms | 71 ms |
+| TypeScript ([@tbela99/css-parser](https://github.com/tbela99/css-parser)) | 2,088 ms | 1,149 ms | 262 ms | 135 ms |
+
+The default settings shrink `larger.css.txt` to 8.9 MB (-62.1%) and `full.css.txt` by 14.0%. `fastMode: true` halves
+the time, with a smaller reduction: 0.8% on `larger.css.txt` and 11.6% on `full.css.txt`.
+
+For large files, prefer the N-API build and pass the CSS as UTF-8 bytes (tokenized without copy or decoding). Call
+`result.arena.dispose()` once the result is read: the Rust memory is released at once instead of when the garbage
+collector runs. See [Arena memory](./arena.md) and the
+[large files benchmark](https://tbela99.github.io/css-parser/benchmark/results/benchmark.html#large).
+
 ## Features
 
 A non-exhaustive list of features is provided below:

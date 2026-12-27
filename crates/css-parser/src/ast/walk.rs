@@ -17,8 +17,11 @@ pub type WalkerFilter<'f> = Box<dyn FnMut(&Arena, u32) -> WalkerOption + 'f>;
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum WalkerValueResult {
     #[default]
+    /// the walk continues
     None,
+    /// an option of the walk, see [`WalkerOption`]
     Option(u32),
+    /// ids of the tokens to walk next
     Tokens(Vec<u32>),
 }
 
@@ -33,25 +36,35 @@ pub type WalkerValueFilter<'f> = Box<dyn FnMut(&Arena, u32, u32) -> WalkerValueR
 
 /// token type filter of [`WalkerValueOptions`]
 pub enum WalkerValueType<'f> {
+    /// a token type
     Type(u8),
+    /// a list of token types
     Types(Vec<u8>),
+    /// a function that returns true for the tokens passed to the filter
     Fn(Box<dyn FnMut(&Arena, u32) -> bool + 'f>),
 }
 
 /// options of [`Arena::walk`]
 #[derive(Default)]
 pub struct WalkerOptions<'f> {
+    /// walk in reverse
     pub reverse: bool,
+    /// traverse node children
     pub children: Option<bool>,
+    /// Traverse node value tokens. If false, only traverse node children
     pub attributes: bool,
+    /// filter function to control the walk
     pub filter: Option<WalkerFilter<'f>>,
 }
 
 /// options of [`Arena::walk_values`]
 #[derive(Default)]
 pub struct WalkerValueOptions<'f> {
+    /// events the filter is called for. defaults to `WalkerEvent.Enter`
     pub event: Option<u32>,
+    /// filter function
     pub fn_: Option<WalkerValueFilter<'f>>,
+    /// the filter is only called for the tokens of this type, these types, or the tokens accepted by this function
     pub type_: Option<WalkerValueType<'f>>,
 }
 
@@ -96,10 +109,12 @@ pub struct NodeWalker<'f> {
 }
 
 impl<'f> NodeWalker<'f> {
+    /// a walker of a node and its children
     pub fn new(node: u32, filter: Option<WalkerFilter<'f>>, reverse: bool) -> Self {
         Self { stack: PooledVec::from_slice(&[node]), filter, reverse, children: true, attributes: false, current: 0, option: None }
     }
 
+    /// a walker with options
     pub fn with_options(node: u32, options: WalkerOptions<'f>) -> Self {
         Self {
             stack: PooledVec::from_slice(&[node]),
@@ -136,6 +151,7 @@ impl<'f> NodeWalker<'f> {
         }
     }
 
+    /// the next node: the children of the current node are added to the stack first
     pub fn next(&mut self, arena: &Arena) -> Option<u32> {
         if self.current != 0 {
             let (current, option) = (self.current, self.option);
@@ -249,6 +265,7 @@ impl<'f> ValueWalker<'f> {
         }
     }
 
+    /// the next token: the tokens nested in the current token are added to the stack first
     pub fn next(&mut self, arena: &Arena) -> Option<u32> {
         if self.current != 0 {
             let current = self.current;
@@ -283,11 +300,13 @@ impl<'f> ValueWalker<'f> {
         None
     }
 
+    /// stop the iteration
     pub fn finish(&mut self) {
         self.stack.clear();
         self.current = 0;
     }
 
+    /// borrowing iterator
     pub fn iter<'w>(&'w mut self, arena: &'w Arena) -> impl Iterator<Item = u32> + use<'w, 'f> {
         std::iter::from_fn(move || self.next(arena))
     }

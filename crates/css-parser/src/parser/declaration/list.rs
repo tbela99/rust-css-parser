@@ -641,7 +641,7 @@ impl<'o> PropertyList<'o> {
     }
 
     /// the declarations of the list, the shorthands computed (`[Symbol.iterator]()`). `none` is minified into `0` in the
-    /// declarations of a style rule, see [`PropertyList::minify_none`]
+    /// declarations of a style rule, see `PropertyList::minify_none`
     pub fn iterate(&mut self, arena: &AstArena) -> Vec<u32> {
         let nodes = self.values(arena);
         if self.style_declarations {

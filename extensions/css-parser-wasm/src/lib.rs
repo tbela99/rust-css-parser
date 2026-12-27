@@ -51,6 +51,41 @@ pub extern "C" fn css_call(length: u32) -> u32 {
     bindings::call(length as usize) as u32
 }
 
+thread_local! {
+    /// the message of the last panic: a panic stops the module, javascript reads the message after the trap
+    static PANIC: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// record the messages of the panics, see `css_panic_ptr()`. called once, when the module is loaded
+#[no_mangle]
+pub extern "C" fn css_init() {
+    std::panic::set_hook(Box::new(|info| {
+        PANIC.with(|p| {
+            if let Ok(mut message) = p.try_borrow_mut() {
+                *message = info.to_string();
+            }
+        });
+    }));
+}
+
+/// address of the message of the last panic
+#[no_mangle]
+pub extern "C" fn css_panic_ptr() -> *const u8 {
+    PANIC.with(|p| p.borrow().as_ptr())
+}
+
+/// length of the message of the last panic, in bytes
+#[no_mangle]
+pub extern "C" fn css_panic_len() -> u32 {
+    PANIC.with(|p| p.borrow().len() as u32)
+}
+
+/// memory held by the arenas of javascript, in bytes
+#[no_mangle]
+pub extern "C" fn css_arena_memory() -> f64 {
+    bindings::external_memory() as f64
+}
+
 /// run a method whose arguments are numbers, see `bindings::direct`
 #[no_mangle]
 pub extern "C" fn css_direct(method: u32, arena: u32, a: f64, b: f64) -> f64 {

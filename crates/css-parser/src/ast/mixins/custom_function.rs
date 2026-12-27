@@ -24,8 +24,11 @@ const MAX_DEPTH: usize = 32;
 /// custom function definition
 #[derive(Clone)]
 pub struct FunctionDefinition {
+    /// the `@function` rule
     pub node: u32,
+    /// name of the function
     pub name: String,
+    /// parameters of the function
     pub parameters: Vec<Parameter>,
     /// syntax of the return type: `returns <length>`. `None` when the result is not typed
     pub returns: Option<String>,
@@ -157,6 +160,7 @@ pub struct FunctionRegistry {
 }
 
 impl FunctionRegistry {
+    /// the custom functions of a stylesheet, by name
     pub fn new(definitions: JsMap<Vec<FunctionDefinition>>, options: &ParserOptions) -> Rc<Self> {
         Rc::new_cyclic(|this| FunctionRegistry {
             evaluated: RefCell::new(HashSet::default()),

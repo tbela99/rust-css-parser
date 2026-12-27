@@ -168,12 +168,14 @@ fn replace_ast_nodes(arena: &AstArena, tokens: &mut Vec<u32>) -> bool {
 }
 
 #[derive(Default)]
+/// remove the vendor prefixes, see `Features.REMOVE_PREFIXES`
 pub struct ComputePrefixFeature {
     /// the declarations that keep their vendor prefix, see [`ComputePrefixFeature::legacy_flexbox`]
     kept: HashSet<u32>,
 }
 
 impl ComputePrefixFeature {
+    /// add the feature to the list when it is enabled by the options
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
         if options.has_feature(crate::ast::types::Features::REMOVE_PREFIXES) {
             features.push(Rc::new(RefCell::new(ComputePrefixFeature::default())));
@@ -362,7 +364,7 @@ impl MinifyFeature for ComputePrefixFeature {
                     if is_function || (keywords && typ == EnumToken::IdenTokenType) {
                         let val = arena.resolve_string(arena.string_value.get(value));
                         if let Some(stripped) = without_vendor(&val) {
-                            let key = format!("{}{}", val.to_lowercase(), if is_function { "()" } else { "" });
+                            let key = format!("{}{}", val, if is_function { "()" } else { "" });
                             let name = pseudo_alias_map(&key).unwrap_or(stripped);
                             changes.push((value, arena.string_value.get(value), typ));
                             // `-webkit-calc()` is tokenized as an unknown function

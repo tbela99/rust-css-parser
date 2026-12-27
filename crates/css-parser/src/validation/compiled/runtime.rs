@@ -61,11 +61,17 @@ pub enum Node {
     Num(f64, Option<&'static str>, Option<&'static str>),
     /// a quoted literal: `'+'`
     Str(&'static str),
+    /// `,`
     Comma,
+    /// `:`
     Colon,
+    /// `/`
     Slash,
+    /// `(`
     OpenParens,
+    /// `)`
     CloseParens,
+    /// `{`
     OpenCurly,
     /// `<bg-layer>#? , <final-bg-layer>`: `[ <bg-layer> , ]*`
     OptList(u32),
@@ -206,6 +212,14 @@ impl<'a> Matcher<'a> {
             && self.arena.with_string(self.arena.string_value.get(token), |v| f(&lowercase(v)))
     }
 
+    /// the keyword matched at a position is rendered in its canonical case (the case of the syntax)
+    fn canonical(&self, p: i32, value: &str) {
+        let token = self.toks[p as usize];
+        if !self.arena.string_equals(self.arena.string_value.get(token), value) {
+            self.arena.string_value.set(token, self.arena.intern_string(value));
+        }
+    }
+
     /// the lowercase name of a function token
     fn name_is(&self, p: i32, name: &str) -> bool {
         let token = self.toks[p as usize];
@@ -243,8 +257,24 @@ impl<'a> Matcher<'a> {
                 }
                 Ok(best)
             }
-            Node::Kw(value) => Ok(if self.ident_is(p, |v| v == *value) { p + 1 } else { FAIL }),
-            Node::Kws(values) => Ok(if self.ident_is(p, |v| values.binary_search(&v).is_ok()) { p + 1 } else { FAIL }),
+            Node::Kw(value) => Ok(if self.ident_is(p, |v| v == *value) {
+                self.canonical(p, value);
+                p + 1
+            } else {
+                FAIL
+            }),
+            Node::Kws(values) => {
+                let mut matched: Option<&'static str> = None;
+                if self.ident_is(p, |v| {
+                    matched = values.binary_search(&v).ok().map(|i| values[i]);
+                    matched.is_some()
+                }) {
+                    self.canonical(p, matched.unwrap());
+                    Ok(p + 1)
+                } else {
+                    Ok(FAIL)
+                }
+            }
             Node::Opt(inner) => {
                 let result = self.m(*inner, p)?;
                 Ok(if result < 0 { p } else { result })

@@ -2,6 +2,7 @@
 
 use std::sync::OnceLock;
 
+/// the css syntaxes (`validation.json`)
 pub static VALIDATION_JSON: &str = include_str!("../data/validation.json");
 
 /// the parsed validation data (`config`)

@@ -6,6 +6,7 @@ fn char_to_integer(c: u8) -> i32 {
     CHARS.iter().position(|&x| x == c).map_or(0, |p| p as i32)
 }
 
+/// decode a base64 VLQ string into integers
 pub fn decode(str: &str) -> Vec<i64> {
     let mut result = Vec::new();
     let mut shift: u32 = 0;
@@ -32,6 +33,7 @@ pub fn decode(str: &str) -> Vec<i64> {
     result
 }
 
+/// encode integers to base64 VLQ, the encoding of the source map mappings
 pub fn encode(value: &[i64]) -> String {
     let mut result = String::new();
     for &v in value {

@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/assets/logo-dark.svg">
+    <img alt="css-parser" src="https://raw.githubusercontent.com/tbela99/rust-css-parser/master/files/assets/logo.svg" width="420">
+  </picture>
+</p>
+
 # rust-css-parser
 
 A fault-tolerant CSS parser, validator, minifier and renderer: the Rust port of

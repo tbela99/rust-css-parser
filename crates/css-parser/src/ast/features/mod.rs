@@ -23,7 +23,9 @@ use std::rc::Rc;
 pub enum FeatureResult {
     /// `null`: the node is kept
     None,
+    /// the node is replaced by a node
     Node(u32),
+    /// the node is replaced by a list of nodes
     Nodes(Vec<u32>),
 }
 
@@ -33,13 +35,17 @@ pub trait MinifyFeature {
     fn accept(&self) -> Option<&[u8]> {
         None
     }
+    /// Ordering
     fn ordering(&self) -> i32;
+    /// Process mode
     fn process_mode(&self) -> u32;
+    /// Run feature
     fn run(&mut self, arena: &AstArena, ast: u32, options: &ParserOptions, parent: u32, context: &mut MinifyContext, mode: u32) -> FeatureResult;
     /// true if the feature has a `cleanup()` method
     fn has_cleanup(&self) -> bool {
         false
     }
+    /// called once the stylesheet is minified, when [`MinifyFeature::has_cleanup`] is true
     fn cleanup(&mut self, _arena: &AstArena, _ast: u32, _options: &ParserOptions, _context: &mut MinifyContext, _mode: u32) {}
 }
 

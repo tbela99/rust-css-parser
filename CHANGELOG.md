@@ -3,6 +3,13 @@
 The changes of the port. The changes of the parser itself are in the changelog of
 [@tbela99/css-parser](https://github.com/tbela99/css-parser/blob/master/CHANGELOG.md): the port follows its versions.
 
+# v2.7.0
+
+## Fix
+
+- [x] WebAssembly: a loop of `await transform()` with large files ended with `RuntimeError: unreachable`: the memory of the arenas that are no longer used was not released, the module reached its limit of 4 GB. they are released when the arenas hold more than 1 GB
+- [x] WebAssembly: the error of a call that fails is explicit (memory full, internal error) instead of `unreachable`
+
 # v2.6.0
 
 ## Performance

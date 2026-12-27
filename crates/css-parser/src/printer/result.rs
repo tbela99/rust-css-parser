@@ -6,10 +6,13 @@ use crate::types::ErrorDescription;
 /// `RenderResult`: the rendered css (utf-8 bytes, decoded lazily by the bindings)
 #[derive(Clone, Debug)]
 pub struct RenderResult {
+    /// the css, in utf-8
     pub bytes: Vec<u8>,
+    /// Render errors
     pub errors: Vec<ErrorDescription>,
     /// duration of the render
     pub total: crate::utils::time::Millis,
+    /// Source map
     pub map: Option<SourceMap>,
     /// length of the css in utf-16 code units (`code.length`)
     pub code_length: usize,

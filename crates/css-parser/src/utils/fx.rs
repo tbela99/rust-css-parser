@@ -69,6 +69,9 @@ impl Hasher for FxHasher {
     }
 }
 
+/// the builder of [`FxHasher`]
 pub type FxBuildHasher = BuildHasherDefault<FxHasher>;
+/// a map with the fast hasher
 pub type HashMap<K, V> = std::collections::HashMap<K, V, FxBuildHasher>;
+/// a set with the fast hasher
 pub type HashSet<K> = std::collections::HashSet<K, FxBuildHasher>;

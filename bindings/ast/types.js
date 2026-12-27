@@ -469,7 +469,7 @@ export const Features = Object.freeze({
     "REMOVE_DUPLICATE_DECLARATIONS": 8192,
     "KEEP_MIXINS": 16384,
     "INLINE_CUSTOM_MEDIA": 32768,
-    "DEFAULT": 16096,
+    "DEFAULT": 48864,
     "ALL": 49135,
     "0": "NONE",
     "1": "EXPAND_NESTING_RULES",
@@ -488,7 +488,7 @@ export const Features = Object.freeze({
     "8192": "REMOVE_DUPLICATE_DECLARATIONS",
     "16384": "KEEP_MIXINS",
     "32768": "INLINE_CUSTOM_MEDIA",
-    "16096": "DEFAULT",
+    "48864": "DEFAULT",
     "49135": "ALL",
 });
 

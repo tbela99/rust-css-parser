@@ -39,6 +39,7 @@ impl Default for Writer {
 }
 
 impl Writer {
+    /// a writer with room for `capacity` bytes
     pub fn new(capacity: usize) -> Self {
         Self {
             buffer: Vec::with_capacity(if capacity > 0 { capacity } else { DEFAULT_CAPACITY }),

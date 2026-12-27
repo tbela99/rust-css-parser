@@ -7,7 +7,7 @@ use crate::utils::time::Millis;
 use crate::ast::arena::{AstArena, StrOrId, TokenField, TokenValue};
 use crate::parser::utils::text::lowercase;
 use crate::ast::strings::StringFlag;
-use crate::ast::types::{EnumAstNodeStatus, EnumToken};
+use crate::ast::types::{ColorType, EnumAstNodeStatus, EnumToken};
 use crate::options::{ConvertColor, ParserOptions};
 use crate::parser::input::CssInput;
 use crate::parser::source::SourceFile;
@@ -17,7 +17,7 @@ use crate::parser::utils::at_rule_condition::minify_condition_list;
 use crate::parser::utils::at_rule_container::parse_at_rule_container_query_list;
 use crate::parser::utils::at_rule_generic::{match_generic_syntax, match_operator_function, separate_operators};
 use crate::parser::utils::at_rule_import::match_at_rule_import_syntax;
-use crate::parser::utils::at_rule_media::parse_mediaquery_list;
+use crate::parser::utils::at_rule_media::{in_mixin_or_function_body, parse_mediaquery_list};
 use crate::parser::utils::at_rule_support::parse_at_rule_support_syntax;
 use crate::parser::utils::at_rule_when_else::match_at_rule_when_else_syntax;
 use crate::parser::utils::declaration::parse_declaration;
@@ -26,11 +26,10 @@ use crate::parser::utils::text::{camelize, dasherize, equals_ignore_case};
 use crate::parser::utils::token::trim_white_space_tokens;
 use crate::printer::render::{render_value, render_value_default};
 use crate::syntax::constants::{is_function_def_type, tokens_func_def_map, PAGE_MARGIN_BOX_TYPE};
-use crate::syntax::syntax::{find_unknown_unit, is_valid_color, parse_color};
+use crate::syntax::syntax::{find_unknown_unit, is_hex_color, is_valid_color, normalize_url, parse_color};
 use crate::types::ErrorDescription;
-use crate::validation::config::get_syntax_rule;
+use crate::validation::config::get_at_rule_syntax;
 use crate::validation::match_::{create_validation_context, drop_error, match_all_syntaxes, token_location, trim_array};
-use crate::validation::parser::typedef::ValidationSyntaxGroupEnum;
 use std::rc::Rc;
 
 pub use super::parse_main::*;
@@ -38,22 +37,34 @@ pub use super::parse_main::*;
 /// `ParseResultStats`
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParseResultStats {
+    /// Source file
     pub src: String,
+    /// Bytes read
     pub bytes_in: u64,
+    /// Bytes read from imported files
     pub imported_bytes_in: u64,
+    /// Tokenizing processing time
     pub tokenize: String,
+    /// Parsing processing time
     pub parse: Millis,
+    /// Minification processing time
     pub minify: Millis,
+    /// Module processing time
     pub module: Option<Millis>,
+    /// Total time
     pub total: Millis,
+    /// Imported files stats
     pub imports: Vec<ParseResultStats>,
     /// the stats of the inputs that follow the first input, when the input is an array. `bytes_in` counts every input
     pub inputs: Option<Vec<ParseResultStats>>,
+    /// Nodes count
     pub nodes_count: u64,
+    /// Tokens count
     pub tokens_count: u64,
 }
 
 impl ParseResultStats {
+    /// empty statistics of a file
     pub fn new(src: &str) -> Self {
         Self {
             src: src.to_string(),
@@ -112,8 +123,8 @@ fn is_import_position(arena: &AstArena, context: u32, input_start: u32) -> bool 
             || typ == EnumToken::CDOCOMMNodeType
             || (typ == EnumToken::AtRuleNodeType && {
                 let name = arena.name.get(node);
-                arena.string_equals_ignore_case(name, "charset")
-                    || arena.string_equals_ignore_case(name, "import")
+                arena.string_equals(name, "charset")
+                    || arena.string_equals(name, "import")
                     // a @layer statement, not a @layer block
                     || (arena.string_equals_ignore_case(name, "layer") && arena.flags.get(node) & EnumAstNodeStatus::HasChildren == 0)
             });
@@ -143,6 +154,42 @@ pub fn arena_capacity(tokenizer: &Tokenizer) -> usize {
     }
 }
 
+/// decode the escape sequences of the value of a token: an identifier, a function, a class, a hash or an unquoted url. the
+/// hash `#\66 00` is the color `#f00`
+fn decode_token(arena: &AstArena, item: u32) {
+    let id = arena.string_value.get(item);
+    match arena.data_types.get(item) {
+        EnumToken::UrlTokenTokenType => {
+            arena.string_value.set(item, arena.intern_string(&normalize_url(&arena.resolve_string(id))));
+        }
+        EnumToken::HashTokenType => {
+            let id = arena.normalize_name_id(id);
+            arena.string_value.set(item, id);
+            let value = arena.resolve_string(id);
+            if is_hex_color(&value) {
+                arena.data_types.set(item, EnumToken::ColorTokenType);
+                arena.color_type.set(item, ColorType::HEX);
+            } else if value.contains('\\') {
+                // the id `#\31 23` is the color `#123` in a declaration
+                arena.has_escaped_hash.set(true);
+            }
+        }
+        EnumToken::IdenTokenType => {
+            let id = arena.normalize_name_id(id);
+            arena.string_value.set(item, id);
+            // the hyphens are escaped: `\--foo` is `--foo`
+            if arena.string_starts_with(id, "--") {
+                arena.data_types.set(item, EnumToken::DashedIdenTokenType);
+            }
+        }
+        EnumToken::DashedIdenTokenType
+        | EnumToken::FunctionTokenDefType
+        | EnumToken::CustomFunctionTokenDefType
+        | EnumToken::ClassSelectorTokenType => arena.string_value.set(item, arena.normalize_name_id(id)),
+        _ => {}
+    }
+}
+
 /// allocate the current tokenizer token in the arena
 pub fn allocate_token(arena: &AstArena, tokenizer: &mut Tokenizer, source_index: i32) -> u32 {
     let item = arena.allocate();
@@ -151,18 +198,26 @@ pub fn allocate_token(arena: &AstArena, tokenizer: &mut Tokenizer, source_index:
     match tokenizer.field {
         TokenValueField::Unit => {
             arena.numeric_value.set(item, tokenizer.num);
-            let id = tokenizer.intern_value(arena, source_index);
+            let mut id = tokenizer.intern_value(arena, source_index);
+            if tokenizer.escaped {
+                id = arena.normalize_name_id(id);
+            }
             arena.unit.set(item, id);
         }
         TokenValueField::Name => {
             let id = tokenizer.intern_value(arena, source_index);
-            arena.name.set(item, id);
+            // the name of an at-rule: `@\69mport` and `@IMPORT` are `@import`
+            arena.name.set(item, arena.at_rule_name_id(id));
         }
         TokenValueField::Number => arena.numeric_value.set(item, tokenizer.num),
         TokenValueField::Value => {
             if typ != EnumToken::WhitespaceTokenType {
                 let id = tokenizer.intern_value(arena, source_index);
                 arena.string_value.set(item, id);
+                // `r\65 d` is `red`
+                if tokenizer.escaped {
+                    decode_token(arena, item);
+                }
             }
             if let Some(kin) = tokenizer.kin {
                 arena.color_type.set(item, kin);
@@ -664,6 +719,7 @@ fn check_unknown_unit(arena: &AstArena, node: u32, options: &ParserOptions, erro
     arena.set_errors(node, Some(vec![error]));
 }
 
+/// parse the tokens of an at-rule and append the node to its parent. `None` when the at-rule is dropped
 pub fn parse_at_rule(
     arena: &AstArena,
     stream: &mut Vec<u32>,
@@ -681,7 +737,7 @@ pub fn parse_at_rule(
     let at_rule_name = if nam.starts_with('-') { unprefixed_at_rule_name(&nam) } else { nam.clone() };
     let mut at_rule_end = at_rule;
     let last_error = |errors: &Vec<ErrorDescription>| errors.last().cloned().into_iter().collect::<Vec<_>>();
-    let syntax_rules = get_syntax_rule(ValidationSyntaxGroupEnum::AtRules, &format!("@{}", nam));
+    let syntax_rules = get_at_rule_syntax(arena, arena.name.get(at_rule));
     let syntax: Option<Vec<_>> = syntax_rules.as_ref().and_then(|r| r.get_prelude_rules()).map(|p| p.iter().skip(1).cloned().collect());
     let block_allowed = syntax_rules.as_ref().is_some_and(|r| r.get_block_rules().is_some());
     let as_block = |p: Option<bool>| p.unwrap_or(false);
@@ -984,7 +1040,7 @@ pub fn parse_at_rule(
         }
         "media" => {
             let options = ParserOptions { parse_color: Some(false), ..options.clone() };
-            let (ok, result_errors) = parse_mediaquery_list(arena, stream, &options);
+            let (ok, result_errors) = parse_mediaquery_list(arena, stream, &options, in_mixin_or_function_body(arena, context));
             if ok {
                 minify_condition_list(arena, "media", stream, &options);
             }

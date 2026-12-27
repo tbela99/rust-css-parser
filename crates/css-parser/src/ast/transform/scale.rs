@@ -11,22 +11,27 @@ fn apply(from: &mut Matrix, x: f64, y: f64, z: f64) {
     multiply_in_place(from, &matrix);
 }
 
+/// multiply a matrix by `scaleX()`
 pub fn scale_x(x: f64, from: &mut Matrix) {
     apply(from, x, 1.0, 1.0);
 }
 
+/// multiply a matrix by `scaleY()`
 pub fn scale_y(y: f64, from: &mut Matrix) {
     apply(from, 1.0, y, 1.0);
 }
 
+/// multiply a matrix by `scaleZ()`
 pub fn scale_z(z: f64, from: &mut Matrix) {
     apply(from, 1.0, 1.0, z);
 }
 
+/// multiply a matrix by `scale()`
 pub fn scale(x: f64, y: f64, from: &mut Matrix) {
     apply(from, x, y, 1.0);
 }
 
+/// multiply a matrix by `scale3d()`
 pub fn scale3d(x: f64, y: f64, z: f64, from: &mut Matrix) {
     apply(from, x, y, z);
 }

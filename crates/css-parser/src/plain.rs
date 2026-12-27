@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
+/// the name of a property
 pub type Key = Cow<'static, str>;
 
 /// shared `undefined` (no reference count is ever touched: `Undefined` holds no data)
@@ -12,14 +13,22 @@ unsafe impl Sync for SyncPlain {}
 static UNDEFINED: SyncPlain = SyncPlain(Plain::Undefined);
 
 #[derive(Clone, Debug, PartialEq, Default)]
+/// a plain value: what `JSON.parse()` returns, and `undefined`
 pub enum Plain {
     #[default]
+    /// `undefined`
     Undefined,
+    /// `null`
     Null,
+    /// a boolean
     Bool(bool),
+    /// a number
     Number(f64),
+    /// a string
     String(Rc<str>),
+    /// an array
     Array(Vec<Plain>),
+    /// an object
     Object(PlainObject),
 }
 
@@ -28,14 +37,17 @@ pub enum Plain {
 pub struct PlainObject(pub Vec<(Key, Plain)>);
 
 impl PlainObject {
+    /// an empty object
     pub fn new() -> Self {
         Self(Vec::new())
     }
 
+    /// the value of a property
     pub fn get(&self, key: &str) -> Option<&Plain> {
         self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
+    /// the value of a property, mutable
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Plain> {
         self.0.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
     }
@@ -51,21 +63,25 @@ impl PlainObject {
         }
     }
 
+    /// remove a property and return its value
     pub fn remove(&mut self, key: &str) -> Option<Plain> {
         let index = self.0.iter().position(|(k, _)| k == key)?;
         Some(self.0.remove(index).1)
     }
 
+    /// true if the object has the property
     pub fn has(&self, key: &str) -> bool {
         self.get(key).is_some()
     }
 
+    /// the names of the properties, in insertion order
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(|(k, _)| k.as_ref())
     }
 }
 
 impl Plain {
+    /// an empty object
     pub fn object() -> Self {
         Plain::Object(PlainObject::new())
     }
@@ -75,6 +91,7 @@ impl Plain {
         matches!(self, Plain::Undefined | Plain::Null)
     }
 
+    /// the number, `None` for the other values
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Plain::Number(n) => Some(*n),
@@ -82,6 +99,7 @@ impl Plain {
         }
     }
 
+    /// the string, `None` for the other values
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Plain::String(s) => Some(s),
@@ -89,6 +107,7 @@ impl Plain {
         }
     }
 
+    /// the boolean, `None` for the other values
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Plain::Bool(b) => Some(*b),
@@ -96,6 +115,7 @@ impl Plain {
         }
     }
 
+    /// the array, `None` for the other values
     pub fn as_array(&self) -> Option<&Vec<Plain>> {
         match self {
             Plain::Array(a) => Some(a),
@@ -103,6 +123,7 @@ impl Plain {
         }
     }
 
+    /// the object, `None` for the other values
     pub fn as_object(&self) -> Option<&PlainObject> {
         match self {
             Plain::Object(o) => Some(o),
@@ -110,6 +131,7 @@ impl Plain {
         }
     }
 
+    /// the object, mutable. `None` for the other values
     pub fn as_object_mut(&mut self) -> Option<&mut PlainObject> {
         match self {
             Plain::Object(o) => Some(o),

@@ -19,6 +19,7 @@ impl<K: Eq + Hash, V: Clone> Default for Memo<K, V> {
 }
 
 impl<K: Eq + Hash, V: Clone> Memo<K, V> {
+    /// an empty memo
     pub fn new() -> Self {
         Self::default()
     }

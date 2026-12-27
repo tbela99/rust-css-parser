@@ -44,36 +44,53 @@ pub fn undefined() -> &'static Val {
 #[derive(Clone, Debug, Default)]
 pub enum Val {
     #[default]
+    /// `undefined`
     Undefined,
+    /// `null`
     Null,
+    /// a boolean
     Bool(bool),
+    /// a number
     Num(f64),
+    /// a string
     Str(Rc<str>),
+    /// utf-8 bytes
     Bytes(Rc<[u8]>),
+    /// an array
     Array(Vec<Val>),
+    /// an object: its entries, in order
     Object(Vec<(Rc<str>, Val)>),
+    /// a function: its callback id and its name
     Fn(u32, Rc<str>),
+    /// an arena: its handle
     Arena(u32),
+    /// a view of a node: the handle of its arena and its id
     Node(u32, u32),
+    /// a promise: its id
     Promise(u32),
+    /// an error: its message
     Error(Rc<str>),
     /// a buffer owned by the output registry: id, length of the content
     Output(u32, u32),
 }
 
 impl Val {
+    /// a string value
     pub fn str(s: &str) -> Val {
         Val::Str(Rc::from(s))
     }
 
+    /// an object value
     pub fn object(entries: Vec<(&str, Val)>) -> Val {
         Val::Object(entries.into_iter().map(|(k, v)| (Rc::from(k), v)).collect())
     }
 
+    /// true for `undefined` and `null`
     pub fn is_nullish(&self) -> bool {
         matches!(self, Val::Undefined | Val::Null)
     }
 
+    /// an entry of an object, `undefined` when it does not exist
     pub fn get(&self, key: &str) -> &Val {
         match self {
             Val::Object(entries) => entries.iter().find(|(k, _)| &**k == key).map_or(undefined(), |(_, v)| v),
@@ -81,6 +98,7 @@ impl Val {
         }
     }
 
+    /// the value as a number, like `Number(value)`: NaN when it is not a number, a boolean or `null`
     pub fn num(&self) -> f64 {
         match self {
             Val::Num(n) => *n,
@@ -90,6 +108,7 @@ impl Val {
         }
     }
 
+    /// the value as an unsigned integer, 0 when it is not a positive number
     pub fn u32(&self) -> u32 {
         let n = self.num();
         if n.is_finite() && n >= 0.0 {
@@ -99,6 +118,7 @@ impl Val {
         }
     }
 
+    /// the string, `None` for the other values
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Val::Str(s) => Some(s),
@@ -106,6 +126,7 @@ impl Val {
         }
     }
 
+    /// true if the value is truthy in javascript
     pub fn truthy(&self) -> bool {
         match self {
             Val::Undefined | Val::Null => false,
@@ -162,6 +183,7 @@ impl Val {
         }
     }
 
+    /// the plain value
     pub fn to_plain(&self) -> Plain {
         match self {
             Val::Undefined | Val::Fn(..) | Val::Promise(_) | Val::Error(_) | Val::Output(..) => Plain::Undefined,
@@ -183,6 +205,7 @@ impl Val {
         }
     }
 
+    /// a value from a plain value
     pub fn from_plain(plain: &Plain) -> Val {
         match plain {
             Plain::Undefined => Val::Undefined,
@@ -195,6 +218,7 @@ impl Val {
         }
     }
 
+    /// a value from a value of the host. `arena`: the handle of the arena of the nodes
     pub fn from_host(value: &HostValue, arena: u32) -> Val {
         match value {
             HostValue::Undefined => Val::Undefined,

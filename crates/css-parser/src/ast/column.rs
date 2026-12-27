@@ -40,6 +40,7 @@ impl Block {
     }
 
     #[inline(always)]
+    /// address of the block
     pub fn as_ptr(&self) -> *mut u8 {
         self.ptr.as_ptr()
     }
@@ -60,6 +61,7 @@ impl Drop for Block {
     }
 }
 
+/// a column of an arena: the values of a field, by node id
 pub struct Column<T: Copy + Default> {
     ptr: Cell<*mut T>,
     len: Cell<usize>,
@@ -104,11 +106,13 @@ impl<T: Copy + Default> Column<T> {
     }
 
     #[inline(always)]
+    /// number of values
     pub fn len(&self) -> usize {
         self.len.get()
     }
 
     #[inline(always)]
+    /// true if the column has no value
     pub fn is_empty(&self) -> bool {
         self.len.get() == 0
     }

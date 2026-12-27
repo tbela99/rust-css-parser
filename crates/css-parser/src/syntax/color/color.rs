@@ -341,6 +341,7 @@ pub fn values_token(arena: &AstArena, to: u8, values: &[f64], alpha: Option<f64>
     })
 }
 
+/// clamp a value between two bounds
 pub fn minmax(value: f64, min: f64, max: f64) -> f64 {
     if value < min {
         min

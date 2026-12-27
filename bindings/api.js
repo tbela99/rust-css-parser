@@ -314,6 +314,9 @@ export function createApi(host) {
      * @param options
      */
     async function parseInput(stream, options) {
+        // the arenas that are no longer used are released when the memory is limited (WebAssembly)
+        await rt.backend.reclaim?.();
+
         // the input source map is read by render()
         const result = await rt.run(rt.call("parse", ...streamArguments(stream, options))).catch(rethrowParseError);
 
@@ -370,6 +373,9 @@ export function createApi(host) {
         options.inputs = await readInputs(inputs);
         options.load ??= load;
         options.cwd ??= host.cwd();
+
+        // the arenas that are no longer used are released when the memory is limited (WebAssembly)
+        await rt.backend.reclaim?.();
 
         const result = await rt.run(rt.call("transform", ...streamArguments(stream, await withSourceMap(options)))).catch(rethrowParseError);
 

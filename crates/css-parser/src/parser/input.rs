@@ -10,7 +10,9 @@ use std::rc::Rc;
 /// css input
 #[derive(Clone, Debug)]
 pub enum CssInput {
+    /// a string
     Str(Rc<str>),
+    /// utf-8 bytes
     Bytes(Rc<[u8]>),
 }
 

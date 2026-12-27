@@ -7,7 +7,9 @@ use crate::utils::number::{js_number_to_string, js_round};
 /// a number or a fraction `[numerator, denominator]`
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NumOrFraction {
+    /// a number
     Num(f64),
+    /// a fraction: numerator and denominator
     Fraction(f64, f64),
 }
 

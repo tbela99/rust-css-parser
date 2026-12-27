@@ -15,7 +15,9 @@ impl Unit for u16 {}
 /// shared (reference counted): the tokenizer, the string table and the sources reference the same buffer
 #[derive(Clone, Debug)]
 pub enum CodeUnits {
+    /// utf-8 bytes
     Bytes(Rc<[u8]>),
+    /// utf-16 code units
     Utf16(Rc<[u16]>),
 }
 
@@ -39,6 +41,7 @@ impl CodeUnits {
     }
 
     #[inline]
+    /// number of code units
     pub fn len(&self) -> usize {
         match self {
             CodeUnits::Bytes(b) => b.len(),
@@ -47,6 +50,7 @@ impl CodeUnits {
     }
 
     #[inline]
+    /// true if there is no code unit
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -69,6 +73,7 @@ impl CodeUnits {
         }
     }
 
+    /// hash of a range of code units (case sensitive). same value as `hashString` for the same code units
     pub fn hash_range(&self, start: usize, end: usize) -> i32 {
         match self {
             CodeUnits::Bytes(b) => hash_range(b, start, end),
@@ -76,6 +81,8 @@ impl CodeUnits {
         }
     }
 
+    /// hash of a range of code units, ignoring the case (see `lowerAscii`). -1 when the range contains a non ascii
+    /// character that cannot match an ascii key
     pub fn hash_range_lower(&self, start: usize, end: usize) -> i32 {
         match self {
             CodeUnits::Bytes(b) => hash_range_lower(b, start, end),

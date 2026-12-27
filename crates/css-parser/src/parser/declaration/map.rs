@@ -21,21 +21,24 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// the values of the longhands of an item of a shorthand, by longhand name: the tokens matched by each longhand of the
-/// pattern, without the whitespace and the comments (`font-weight` => [700], `font-size` => [12px]). a longhand that is
+/// pattern, without the whitespace and the comments (`font-weight` => \[700\], `font-size` => \[12px\]). a longhand that is
 /// not matched has no entry, a longhand whose prefix is not followed by a value has no tokens. insertion ordered, like
 /// the typescript `Map`
 #[derive(Clone, Default, Debug)]
 pub struct Item(Vec<(&'static str, Vec<u32>)>);
 
 impl Item {
+    /// the tokens of a longhand
     pub fn get(&self, name: &str) -> Option<&Vec<u32>> {
         self.0.iter().find(|(k, _)| *k == name).map(|(_, v)| v)
     }
 
+    /// the tokens of a longhand, mutable
     pub fn get_mut(&mut self, name: &str) -> Option<&mut Vec<u32>> {
         self.0.iter_mut().find(|(k, _)| *k == name).map(|(_, v)| v)
     }
 
+    /// true if the longhand has an entry
     pub fn has(&self, name: &str) -> bool {
         self.get(name).is_some()
     }
@@ -48,14 +51,17 @@ impl Item {
         }
     }
 
+    /// remove a longhand
     pub fn delete(&mut self, name: &str) {
         self.0.retain(|(k, _)| *k != name);
     }
 
+    /// the longhands, in insertion order
     pub fn keys(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.0.iter().map(|(k, _)| *k)
     }
 
+    /// the entries, in insertion order
     pub fn iter(&self) -> impl Iterator<Item = (&'static str, &Vec<u32>)> + '_ {
         self.0.iter().map(|(k, v)| (*k, v))
     }
@@ -123,6 +129,7 @@ impl ShorthandModel {
         self.derived.iter().find(|(side, _)| *side == name).map(|(_, properties)| properties.as_slice())
     }
 
+    /// the initial values of the longhands
     pub fn initial(&self, longhand: &str) -> &'static str {
         self.initial.iter().find(|(name, _)| *name == longhand).map_or("", |(_, value)| value)
     }
@@ -203,13 +210,16 @@ thread_local! {
 
 /// the helpers of the models
 pub struct ModelContext<'a> {
+    /// the arena of the tokens
     pub arena: &'a AstArena,
+    /// results shared by the lists of a minification: the default values are parsed once
     pub memo: Option<Rc<RefCell<DeclarationMemo>>>,
     /// the tokens that are not separated from the tokens that surround them: the interleaved values (`'a'10px'b'`)
     pub tight: Rc<RefCell<HashSet<u32>>>,
 }
 
 impl<'a> ModelContext<'a> {
+    /// a context over an arena
     pub fn new(arena: &'a AstArena, memo: Option<Rc<RefCell<DeclarationMemo>>>, tight: Rc<RefCell<HashSet<u32>>>) -> Self {
         Self { arena, memo, tight }
     }
@@ -252,7 +262,7 @@ impl<'a> ModelContext<'a> {
     }
 
     /// the tokens of a value, without the whitespace. the tokens are shared: they are cloned when they are attached,
-    /// see [`PropertyMap::declaration`]
+    /// see `PropertyMap::declaration`
     pub fn template(&self, value: &str) -> Vec<u32> {
         let tokens = match &self.memo {
             None => parse_string(self.arena, value),
@@ -947,7 +957,7 @@ static NO_LONGHAND: std::sync::LazyLock<Longhand> = std::sync::LazyLock::new(Lon
 /// - `keywords`: a value that is a single keyword of the shorthand is kept as it is written
 /// - `default`: the value of an item whose values are the initial values, the shortest first
 /// - `set`: the longhands set by another longhand when they are omitted (`background-origin` sets `background-clip`)
-/// - `spans`: the start and the end lines of a grid placement, see [`Grammar::spans`]
+/// - `spans`: the start and the end lines of a grid placement, see `Grammar::spans`
 /// - the properties: `types` and `keywords` match the values, `default` are the initial values (the shortest first),
 ///   `mapping` folds the values (`repeat no-repeat` is `repeat-x`), `prefix` and `previous` (the value follows `/`),
 ///   `multiple` (several values), `separator` (a comma separated list of values), `required` and `keepDefault` (the
@@ -959,12 +969,15 @@ static NO_LONGHAND: std::sync::LazyLock<Longhand> = std::sync::LazyLock::new(Lon
 ///   that are the whole value), `flag` (a keyword that sets the first keyword of the longhand), `before` and `after`
 ///   (the order of the values), `final` (a value of the last item), `box` (the values of the sides)
 pub struct Grammar {
+    /// the configuration of the shorthand
     pub config: &'static Value,
     /// the configuration of the longhands of the pattern, in the order of the pattern
     longhands: Vec<Longhand>,
+    /// the longhands, in the order of their values
     pub pattern: Vec<&'static str>,
     /// the order of the values when the longhands are merged
     pub order: Vec<&'static str>,
+    /// the value is a comma separated list
     pub list: bool,
     /// the properties that match the values by type only (`{ ...property, keywords: [] }`): boxed, their address is
     /// the key of the cache of `match_type()`
@@ -982,6 +995,7 @@ pub struct Grammar {
 }
 
 impl Grammar {
+    /// the grammar of a shorthand
     pub fn new(config: &'static Value) -> Self {
         let pattern: Vec<&'static str> = config["pattern"].as_str().unwrap_or("").split(' ').collect();
         let order = pattern.clone();
@@ -1041,6 +1055,7 @@ impl Grammar {
         }
     }
 
+    /// the configuration of a longhand
     pub fn property(&self, name: &str) -> &'static Value {
         &self.config["properties"][name]
     }

@@ -1,6 +1,7 @@
 //! `performance.now()`: milliseconds. native: a monotonic clock, wasm: the host clock (imported `css_now`)
 
 #[cfg(not(target_arch = "wasm32"))]
+/// the current time, in milliseconds
 pub fn now() -> f64 {
     use std::sync::OnceLock;
     use std::time::Instant;

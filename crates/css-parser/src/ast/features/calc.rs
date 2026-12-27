@@ -16,11 +16,13 @@ use std::cell::RefCell;
 use crate::utils::fx::HashSet;
 use std::rc::Rc;
 
+/// compute `calc()` and the other math functions, see `Features.COMPUTE_CALC_EXPRESSION`
 pub struct ComputeCalcExpressionFeature;
 
 const ACCEPT: [u8; 2] = [EnumToken::RuleNodeType, EnumToken::AtRuleNodeType];
 
 impl ComputeCalcExpressionFeature {
+    /// add the feature to the list when it is enabled by the options
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
         if options.has_feature(crate::ast::types::Features::COMPUTE_CALC_EXPRESSION) {
             features.push(Rc::new(RefCell::new(ComputeCalcExpressionFeature)));

@@ -8,6 +8,7 @@ use super::utils::values::{js_max, js_min};
 use crate::ast::arena::AstArena;
 use crate::ast::types::ColorType;
 
+/// create a `hwb()` token
 pub fn hwb_token(arena: &AstArena, values: &[f64]) -> u32 {
     let at = |i: usize| values.get(i).copied().unwrap_or(f64::NAN);
     let mut chi = vec![number(arena, at(0)), percentage(arena, at(1)), percentage(arena, at(2))];
@@ -20,12 +21,17 @@ pub fn hwb_token(arena: &AstArena, values: &[f64]) -> u32 {
 
 /// h, w, b, a values of a hwb color
 pub struct HwbValues {
+    /// hue
     pub h: f64,
+    /// whiteness
     pub w: f64,
+    /// blackness
     pub b: f64,
+    /// alpha
     pub a: Option<f64>,
 }
 
+/// the channels of a `hwb()` token, `None` when its arguments are not known
 pub fn hwbvalues(arena: &AstArena, token: u32) -> Option<HwbValues> {
     let components = get_color_components(arena, token)?;
     let n = |i: usize| components.get(i).map_or(f64::NAN, |&t| get_number(arena, t));
@@ -42,6 +48,7 @@ fn clamp01(v: f64) -> f64 {
     js_min(&[1.0, js_max(&[0.0, v])])
 }
 
+/// convert srgb channels to hwb
 pub fn srgb2hwb(r: f64, g: f64, b: f64, a: Option<f64>) -> Vec<f64> {
     // 1. Clamp inputs to the standard web-safe sRGB gamut [0.0, 1.0]
     let r_clamp = clamp01(r);

@@ -5,20 +5,27 @@ use std::rc::Rc;
 /// `ResponseType` of `src/types.ts`
 #[allow(non_snake_case)]
 pub mod ResponseType {
+    /// return text
     pub const Text: u32 = 0;
+    /// return a readable stream
     pub const ReadableStream: u32 = 1;
+    /// return an arraybuffer
     pub const ArrayBuffer: u32 = 2;
+    /// return a json object
     pub const JSON: u32 = 3;
 }
 
 /// `ErrorDescription.action`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorAction {
+    /// the node is dropped
     Drop,
+    /// the error is ignored
     Ignore,
 }
 
 impl ErrorAction {
+    /// the name of the action: `drop`, `ignore`
     pub fn as_str(self) -> &'static str {
         match self {
             ErrorAction::Drop => "drop",
@@ -30,6 +37,7 @@ impl ErrorAction {
 /// `ErrorDescription.syntax`: a syntax string or a validation token
 #[derive(Clone, Debug, PartialEq)]
 pub enum ErrorSyntax {
+    /// the text of the syntax
     Text(Rc<str>),
     /// validation token (plain object: its string keyed properties)
     Token(Rc<crate::validation::parser::types::ValidationToken>),
@@ -40,8 +48,11 @@ pub enum ErrorSyntax {
 /// `ErrorDescription`
 #[derive(Clone, Debug, PartialEq)]
 pub struct ErrorDescription {
+    /// Drop rule or declaration
     pub action: ErrorAction,
+    /// Error message
     pub message: String,
+    /// Syntax error description
     pub syntax: Option<ErrorSyntax>,
     /// error node id
     pub node: Option<u32>,
@@ -52,28 +63,34 @@ pub struct ErrorDescription {
 }
 
 impl ErrorDescription {
+    /// an error
     pub fn new(action: ErrorAction, message: impl Into<String>) -> Self {
         Self { action, message: message.into(), syntax: None, node: None, location: None, error: None }
     }
 
+    /// an error: the node is dropped
     pub fn drop(message: impl Into<String>) -> Self {
         Self::new(ErrorAction::Drop, message)
     }
 
+    /// an error that is ignored
     pub fn ignore(message: impl Into<String>) -> Self {
         Self::new(ErrorAction::Ignore, message)
     }
 
+    /// set the node of the error
     pub fn with_node(mut self, node: u32) -> Self {
         self.node = if node == 0 { None } else { Some(node) };
         self
     }
 
+    /// set the syntax of the error
     pub fn with_syntax(mut self, syntax: impl Into<Rc<str>>) -> Self {
         self.syntax = Some(ErrorSyntax::Text(syntax.into()));
         self
     }
 
+    /// set the location of the error
     pub fn with_location(mut self, src: Option<Rc<str>>, line: u32, column: u32) -> Self {
         self.location = Some((src, line, column));
         self
@@ -83,8 +100,11 @@ impl ErrorDescription {
 /// `SourceLocation` of `ast.d.ts`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct SourceLocation {
+    /// start position
     pub sta: u32,
+    /// end position
     pub end: u32,
+    /// source file
     pub src_id: u32,
 }
 

@@ -197,11 +197,13 @@ fn process_node(arena: &AstArena, declaration_node: u32, parent: u32) -> Vec<u32
     result
 }
 
+/// lower `if()` into `@media`, `@supports` and `@container` rules, see `Features.EXPAND_IF_SYNTAX`
 pub struct ExpandIfFeature;
 
 const ACCEPT: [u8; 1] = [EnumToken::DeclarationNodeType];
 
 impl ExpandIfFeature {
+    /// add the feature to the list when it is enabled by the options
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
         if options.has_feature(crate::ast::types::Features::EXPAND_IF_SYNTAX) {
             features.push(Rc::new(RefCell::new(ExpandIfFeature)));

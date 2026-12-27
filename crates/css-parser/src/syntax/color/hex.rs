@@ -43,6 +43,7 @@ pub fn expand_hex_value(value: &str) -> String {
     }
 }
 
+/// create a hex color token
 pub fn hex_token(arena: &AstArena, value: &str) -> u32 {
     let value = reduce_hex_value(value);
     let kind = if value.starts_with('#') { ColorType::HEX } else { ColorType::LIT };

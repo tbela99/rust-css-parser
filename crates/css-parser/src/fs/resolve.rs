@@ -137,7 +137,9 @@ pub fn diff(path1: &str, path2: &str) -> String {
 /// absolute and relative path of a resolved url
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedPath {
+    /// Absolute path
     pub absolute: String,
+    /// Relative path
     pub relative: String,
 }
 

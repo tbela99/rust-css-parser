@@ -1,7 +1,7 @@
 //! Port of `src/parser/utils/at-rule-when-else.ts`.
 
 use super::at_rule_generic::match_operator_function;
-use super::at_rule_media::parse_mediaquery_list;
+use super::at_rule_media::{in_mixin_or_function_body, parse_mediaquery_list};
 use super::at_rule_support::parse_at_rule_support_syntax;
 use crate::ast::arena::{AstArena, TokenField, TokenValue};
 use crate::ast::types::EnumToken;
@@ -63,7 +63,7 @@ pub fn match_at_rule_when_else_syntax(arena: &AstArena, stream: &mut Vec<u32>, c
                 arena.span_location(parens, current, stream[end_j]);
                 let mut token_list: Vec<u32> = std::iter::once(parens).chain(slice.iter().skip(1).copied()).collect();
                 if func_name == "media" {
-                    let result = parse_mediaquery_list(arena, &mut token_list, options);
+                    let result = parse_mediaquery_list(arena, &mut token_list, options, in_mixin_or_function_body(arena, context));
                     if !result.0 {
                         return result;
                     }

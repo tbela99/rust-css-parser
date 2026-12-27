@@ -6,12 +6,14 @@ use std::rc::Rc;
 /// compute the line and column of an offset
 #[derive(Clone, Debug)]
 pub struct LineMap {
+    /// line starts
     pub line_starts: Vec<u32>,
     /// utf-8 css: the offsets are byte offsets, the columns are utf-16 columns
     pub utf8: Option<Rc<Utf8Text>>,
 }
 
 impl LineMap {
+    /// a line map from the offsets of the line starts
     pub fn new(mut lines: Vec<u32>) -> Self {
         if lines.is_empty() {
             lines.push(0);

@@ -6,6 +6,7 @@ use super::utils::components::get_color_components;
 use crate::ast::arena::AstArena;
 use crate::ast::types::{ColorType, EnumToken};
 
+/// create a `lab()` token
 pub fn lab_token(arena: &AstArena, values: &[f64]) -> Option<u32> {
     let chi = numbers_with_alpha(arena, values, values.len() == 4);
     Some(arena.create_color("lab", ColorType::LAB, Some(&chi)))
@@ -35,6 +36,7 @@ pub(super) fn scaled(arena: &AstArena, components: &[u32], index: usize, percent
 // L: 0% = 0.0, 100% = 100.0
 // for a and b: -100% = -125, 100% = 125
 
+/// the channels of a `lab()` token, `None` when one is not a number
 pub fn get_lab_components(arena: &AstArena, token: u32) -> Option<Vec<f64>> {
     let components = numeric_components(arena, token)?;
     let l = scaled(arena, &components, 0, 100.0);

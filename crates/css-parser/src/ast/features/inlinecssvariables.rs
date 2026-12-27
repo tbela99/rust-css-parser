@@ -22,9 +22,11 @@ use std::rc::Rc;
 
 /// a custom property that may be inlined (`VariableScopeInfo`)
 pub struct VariableScopeInfo {
+    /// Replaceable
     pub replaceable: bool,
     /// the rule that declares the property
     pub parent: u32,
+    /// Declaration node
     pub node: u32,
     /// detached copies of the value tokens
     pub values: Vec<u32>,
@@ -515,7 +517,8 @@ fn create_custom_media(arena: &AstArena, node: u32) -> Option<CustomMediaDefinit
     if rest.is_empty() {
         return None;
     }
-    let value = rest.trim().to_lowercase();
+    // custom property names are case sensitive
+    let value = rest;
     Some(CustomMediaDefinition {
         node,
         name: text[..name_end].to_string(),
@@ -547,7 +550,7 @@ fn collect_custom_media(arena: &AstArena, parent: u32, registry: &mut CustomMedi
                 scope = collect_custom_media(arena, node, registry, scope);
             }
         } else if typ == EnumToken::AtRuleNodeType {
-            if arena.string_equals_ignore_case(arena.name.get(node), "custom-media") {
+            if arena.string_equals(arena.name.get(node), "custom-media") {
                 if let Some(definition) = create_custom_media(arena, node) {
                     let mut definitions = scope.definitions.clone();
                     // the new definition replaces the previous one. the scopes before are not updated
@@ -561,7 +564,7 @@ fn collect_custom_media(arena: &AstArena, parent: u32, registry: &mut CustomMedi
                     }
                 }
             } else {
-                if arena.string_equals_ignore_case(arena.name.get(node), "media") {
+                if arena.string_equals(arena.name.get(node), "media") {
                     registry.scopes.insert(node, scope.clone());
                 }
                 // an at-rule is a scope: its definitions are not used after it
@@ -655,12 +658,14 @@ fn inline_custom_media(arena: &AstArena, ast: u32, options: &ParserOptions, cont
 
 /// `features`: the enabled features, `Features::INLINE_CSS_VARIABLES` and `Features::INLINE_CUSTOM_MEDIA`
 pub struct InlineCssVariablesFeature {
+    /// the enabled features: `Features.INLINE_CSS_VARIABLES` and `Features.INLINE_CUSTOM_MEDIA`
     pub features: u32,
 }
 
 const ACCEPT: [u8; 2] = [EnumToken::RuleNodeType, EnumToken::AtRuleNodeType];
 
 impl InlineCssVariablesFeature {
+    /// add the feature to the list when it is enabled by the options
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
         let flags = options.features.unwrap_or(Features::DEFAULT) & (Features::INLINE_CSS_VARIABLES | Features::INLINE_CUSTOM_MEDIA);
         if flags != 0 {
@@ -685,7 +690,7 @@ impl MinifyFeature for InlineCssVariablesFeature {
     fn run(&mut self, arena: &AstArena, ast: u32, _options: &ParserOptions, parent: u32, context: &mut MinifyContext, _mode: u32) -> FeatureResult {
         if self.features & Features::INLINE_CUSTOM_MEDIA != 0
             && arena.data_types.get(ast) == EnumToken::AtRuleNodeType
-            && arena.string_equals_ignore_case(arena.name.get(ast), "media")
+            && arena.string_equals(arena.name.get(ast), "media")
         {
             inline_custom_media(arena, ast, _options, context);
         }

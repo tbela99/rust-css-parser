@@ -833,6 +833,7 @@ fn is_dimension_type(t: u8) -> bool {
     t != EnumToken::NumberTokenType && is_numeric_token_type(t)
 }
 
+/// compute a math function. `None` when it cannot be computed
 pub fn evaluate_func(arena: &AstArena, token: u32) -> Option<Vec<u32>> {
     let t = |x: u32| arena.data_types.get(x);
     let mut values = arena.tokens(token);

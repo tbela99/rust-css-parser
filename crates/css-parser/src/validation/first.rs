@@ -22,11 +22,13 @@ pub struct TypeSet([u64; 4]);
 
 impl TypeSet {
     #[inline]
+    /// add a token type
     pub fn add(&mut self, t: u8) {
         self.0[(t >> 6) as usize] |= 1 << (t & 63);
     }
 
     #[inline]
+    /// true if the set has the token type
     pub fn has(&self, t: u8) -> bool {
         self.0[(t >> 6) as usize] & (1 << (t & 63)) != 0
     }
@@ -41,10 +43,15 @@ impl TypeSet {
 /// the first tokens of a syntax
 #[derive(Clone, Debug, Default)]
 pub struct FirstSet {
+    /// the syntax may start with any token
     pub any: bool,
+    /// the syntax may match no token
     pub nullable: bool,
+    /// the types of the tokens the syntax may start with, whatever their value
     pub types: TypeSet,
+    /// the identifiers the syntax may start with (`IdenTokenType`), lowercase
     pub keywords: HashSet<String>,
+    /// the names of the functions the syntax may start with, lowercase
     pub functions: HashSet<String>,
 }
 

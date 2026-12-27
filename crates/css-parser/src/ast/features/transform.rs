@@ -30,11 +30,13 @@ pub(crate) enum Outcome {
 /// is computed once per distinct value (`TransformMemo`)
 pub(crate) type TransformMemo = Rc<RefCell<StructuralMemo<Outcome>>>;
 
+/// compute the shortest form of the transform functions, see `Features.COMPUTE_TRANSFORM`
 pub struct TransformCssFeature;
 
 const ACCEPT: [u8; 3] = [EnumToken::RuleNodeType, EnumToken::AtRuleNodeType, EnumToken::KeyframesRuleNodeType];
 
 impl TransformCssFeature {
+    /// add the feature to the list when it is enabled by the options
     pub fn register(options: &ParserOptions, features: &mut Vec<SharedFeature>) {
         if options.has_feature(crate::ast::types::Features::COMPUTE_TRANSFORM) {
             features.push(Rc::new(RefCell::new(TransformCssFeature)));

@@ -9,7 +9,7 @@
 
 use super::column::{Block, Column, BLOCK_ALIGN};
 use super::strings::SharedStr;
-use super::strings::{StringBuilder, StringDerived, StringFlag, StringTable, StringTableData};
+use super::strings::{StringBuilder, StringDerived, StringFlag, StringTable, StringTableData, Units};
 use super::types::{EnumAstNodeStatus, EnumToken};
 use super::walk::{NodeWalker, ValueWalker, WalkerFilter, WalkerOptions, WalkerValueOptions};
 use crate::parser::utils::codes::CodeUnits;
@@ -132,42 +132,67 @@ pub const ARENA_COLUMNS: [&str; 15] = [
 /// properties of an arena, see [`Arena::export_properties`] (`Arena.toTransferableArenaObject()`)
 #[derive(Clone, Debug, Default)]
 pub struct ArenaProperties {
+    /// arena class name: `Arena` or `AstArena`
     pub kind: String,
+    /// last allocated id
     pub current: u32,
+    /// interned strings
     pub strings: StringTableData,
+    /// validation errors by node id
     pub errors: Vec<(u32, Vec<ErrorDescription>)>,
+    /// source ids (`AstArena`)
     pub sources: Option<Vec<u32>>,
     /// the source files of the nodes (`sourceFiles`): their text is the text of the source in `strings`
     pub source_files: Option<Vec<ExportedSourceFile>>,
+    /// input length of the parsed stylesheets (`AstArena`)
     pub input_lengths: Option<Vec<Option<u32>>>,
 }
 
 /// a source file exported with an arena: its id, file name, line starts and input source map (json)
 #[derive(Clone, Debug, Default)]
 pub struct ExportedSourceFile {
+    /// source id
     pub id: u32,
+    /// file name
     pub file: Option<Rc<str>>,
+    /// offsets of the line starts
     pub lines: Vec<u32>,
+    /// input source map, as json
     pub map: Option<String>,
 }
 
 /// column buffers of an arena, in the order of [`ARENA_COLUMNS`]
 #[derive(Clone, Debug, Default)]
 pub struct ArenaTransferables {
+    /// type of each node, see `EnumToken`
     pub data_types: Vec<u8>,
+    /// parent id of each node
     pub parents: Vec<u32>,
+    /// id of the next sibling of each node, 0 when there is none
     pub next_sibling: Vec<u32>,
+    /// id of the previous sibling of each node, 0 when there is none
     pub previous_sibling: Vec<u32>,
+    /// id of the first value token of each node, 0 when there is none
     pub first_token: Vec<u32>,
+    /// id of the last value token of each node, 0 when there is none
     pub last_token: Vec<u32>,
+    /// id of the first child of each node, 0 when there is none
     pub first_child: Vec<u32>,
+    /// id of the last child of each node, 0 when there is none
     pub last_child: Vec<u32>,
+    /// string id of the name of each node
     pub name: Vec<u32>,
+    /// string id of the string value of each node
     pub string_value: Vec<u32>,
+    /// numeric value of each node
     pub numeric_value: Vec<f64>,
+    /// string id of the unit of each node
     pub unit: Vec<u32>,
+    /// state and flags of each node, see `EnumAstNodeStatus`
     pub flags: Vec<u32>,
+    /// color type of each node, see `ColorType`
     pub color_type: Vec<u8>,
+    /// location of each node: the index of its source, its start and its end, packed in 64 bits
     pub spans: Vec<u64>,
 }
 
@@ -187,26 +212,41 @@ pub const SKIP_STATES: u32 = EnumAstNodeStatus::Invalid
 pub struct Arena {
     /// interned strings
     string_table: UnsafeCell<StringTable>,
+    /// a hash whose name starts with an escaped digit was parsed: the id `#\31 23` is the color `#123` in a declaration
+    pub(crate) has_escaped_hash: Cell<bool>,
     /// identity of the node ids, see [`Arena::node_epoch`]
     node_identity: Cell<u64>,
     /// root node
     pub root: u32,
     /// last allocated node id. 0 is never allocated: it means "no node"
     current: Cell<u32>,
+    /// node EnumToken type array
     pub data_types: Column<u8>,
+    /// parent node id array
     pub parents: Column<u32>,
+    /// next sibling node id array
     pub next_sibling: Column<u32>,
+    /// previous sibling node id array
     pub previous_sibling: Column<u32>,
+    /// first token node id array
     pub first_token: Column<u32>,
+    /// last token node id array
     pub last_token: Column<u32>,
+    /// first child node id array
     pub first_child: Column<u32>,
+    /// last child node id array
     pub last_child: Column<u32>,
     /// interned name (`nam`) of rules / declarations / at-rules
     pub name: Column<u32>,
+    /// node string value index array.
     pub string_value: Column<u32>,
+    /// node numeric value array. previously used as (node as NumberToken | DimensionToken).val
     pub numeric_value: Column<f64>,
+    /// node unit string interner id array. previously used as (node as DimensionToken).unit
     pub unit: Column<u32>,
+    /// node flags
     pub flags: Column<u32>,
+    /// color type. previously use as (node as ColorToken).kin
     pub color_type: Column<u8>,
     /// packed spans: 8 bits for the source, 28 bits for the start, 28 bits for the end
     pub spans: Column<u64>,
@@ -321,9 +361,11 @@ impl Default for Arena {
 }
 
 impl Arena {
+    /// an arena with room for `size` nodes
     pub fn new(size: usize) -> Self {
         let arena = Self {
             string_table: UnsafeCell::new(StringTable::new()),
+            has_escaped_hash: Cell::new(false),
             node_identity: Cell::new(crate::ast::strings::next_epoch()),
             root: 1,
             current: Cell::new(1),
@@ -384,6 +426,7 @@ impl Arena {
         self.current.get()
     }
 
+    /// set the last allocated id
     pub fn set_current(&self, current: u32) {
         // the slots that are skipped are allocated: clear those of a recycled block, see `dirty`
         let end = current.saturating_add(1).min(self.dirty.get());
@@ -434,6 +477,7 @@ impl Arena {
         self.transferred.get()
     }
 
+    /// Allocate a node or a token: a released id is reused, the columns grow when the arena is full. Returns the new id
     pub fn allocate(&self) -> u32 {
         let id = self.free_list.get();
         if id != 0 {
@@ -556,6 +600,7 @@ impl Arena {
         self.strings().utf16_offset(source, offset)
     }
 
+    /// drop the code units of a source set by `setSourceText`: the source is no longer tokenized
     pub fn release_source_codes(&self, source: usize) {
         self.strings().release_codes(source);
     }
@@ -570,26 +615,39 @@ impl Arena {
         self.strings().lookup(str)
     }
 
+    /// length of an interned string. the string is not created
     pub fn string_length(&self, id: u32) -> usize {
         self.strings().length(id)
     }
 
+    /// code unit of an interned string. the string is not created
     pub fn string_code_at(&self, id: u32, index: usize) -> u32 {
         self.strings().code_at(id, index)
     }
 
+    /// read the code units of an interned string, borrowed: no copy
+    pub fn with_units<R>(&self, id: u32, f: impl FnOnce(Units<'_>) -> R) -> R {
+        self.strings().with_units(id, f)
+    }
+
+    /// index of the first occurrence of a code unit in an interned string, -1 when it is not found. the string is not
+    /// created
     pub fn string_index_of(&self, id: u32, code: u32) -> isize {
         self.strings().index_of_code(id, code)
     }
 
+    /// true if an interned string equals a string. the interned string is not created
     pub fn string_equals(&self, id: u32, str: &str) -> bool {
         self.strings().equals(id, str)
     }
 
+    /// true if an interned string equals a string, ignoring the case of the ascii letters. the interned string is not
+    /// created
     pub fn string_equals_ignore_case(&self, id: u32, str: &str) -> bool {
         self.strings().equals_ignore_case(id, str)
     }
 
+    /// true if an interned string starts with a string. the interned string is not created
     pub fn string_starts_with(&self, id: u32, str: &str) -> bool {
         self.strings().starts_with(id, str)
     }
@@ -597,6 +655,25 @@ impl Arena {
     /// id of the lowercase version of an interned string
     pub fn lower_string_id(&self, id: u32) -> u32 {
         self.strings().lower(id)
+    }
+
+    /// id of a property or at-rule name whose escape sequences are decoded: `c\6flor` is `color`. the case is kept. the
+    /// id itself when the name has no escape sequence
+    pub fn normalize_name_id(&self, id: u32) -> u32 {
+        self.strings().normalize_name(id)
+    }
+
+    /// id of the canonical spelling of an at-rule name, without `@`: the escape sequences are decoded, and a known at-rule
+    /// is matched ignoring the case: `MEDIA` and `m\65 dia` are `media`. the case of an unknown at-rule is kept. computed
+    /// once per name
+    pub fn at_rule_name_id(&self, id: u32) -> u32 {
+        self.string_derived(id, crate::ast::strings::StringDerived::AtRuleName, |id| {
+            let normalized = self.normalize_name_id(id);
+            match crate::validation::config::canonical_at_rule_name(&self.resolve_string(normalized)) {
+                Some(name) => self.intern_string(&name),
+                None => normalized,
+            }
+        })
     }
 
     /// append an interned string to a byte buffer when it is ascii. -1 when it is not ascii
@@ -677,6 +754,7 @@ impl Arena {
     // ---- columns ---------------------------------------------------------------------
 
     #[inline]
+    /// Type of a node or a token, see `EnumToken`
     pub fn get_type(&self, id: u32) -> u8 {
         self.data_types.get(id)
     }
@@ -687,73 +765,90 @@ impl Arena {
     }
 
     #[inline]
+    /// Set the type of a node or a token, see `EnumToken`
     pub fn set_type(&self, id: u32, typ: u8) {
         self.data_types.set(id, typ);
     }
 
     #[inline]
+    /// Set the name of a node or a token: `nameId` is a string table id, see `AstArena.internString`
     pub fn set_name(&self, id: u32, name_id: u32) {
         self.name.set(id, name_id);
     }
 
+    /// Name of a node or a token: the name of an at-rule, a declaration, a function, ...
     pub fn get_name(&self, id: u32) -> SharedStr {
         self.resolve_string(self.name.get(id))
     }
 
     #[inline]
+    /// Set the value of a node or a token: `valueId` is a string table id, see `AstArena.internString`
     pub fn set_value(&self, id: u32, value_id: u32) {
         self.string_value.set(id, value_id);
     }
 
+    /// Value of a node or a token: the value of an identifier, a string, a hash, ...
     pub fn get_value(&self, id: u32) -> SharedStr {
         self.resolve_string(self.string_value.get(id))
     }
 
     #[inline]
+    /// Set the numeric value of a token
     pub fn set_numeric_value(&self, id: u32, value: f64) {
         self.numeric_value.set(id, value);
     }
 
     #[inline]
+    /// Set the unit of a dimension token: `unit` is a string table id
     pub fn set_unit(&self, id: u32, unit: u32) {
         self.unit.set(id, unit);
     }
 
+    /// Unit of a dimension token
     pub fn get_unit(&self, id: u32) -> SharedStr {
         self.resolve_string(self.unit.get(id))
     }
 
     #[inline]
+    /// Numeric value of a token: number, dimension, percentage, ...
     pub fn get_numeric_value(&self, id: u32) -> f64 {
         self.numeric_value.get(id)
     }
 
     #[inline]
+    /// Set the parent id of a node. The node is not moved: use `AstArena.appendChild` or `AstArena.insertBefore` to
+    /// move it
     pub fn set_parent(&self, id: u32, parent: u32) {
         self.parents.set(id, parent);
     }
 
     #[inline]
+    /// first child of a node. 0 when the node has no children
     pub fn get_first_child(&self, id: u32) -> u32 {
         self.first_child.get(id)
     }
 
     #[inline]
+    /// next sibling of a node or of a token. 0 for the last node / token of the list
     pub fn get_next_sibling(&self, id: u32) -> u32 {
         self.next_sibling.get(id)
     }
 
     #[inline]
+    /// previous sibling of a node or of a token. 0 for the first node / token of the list
     pub fn get_previous_sibling(&self, id: u32) -> u32 {
         self.previous_sibling.get(id)
     }
 
     #[inline]
+    /// first token of the token list of a node or of a token (declaration value, selector / prelude tokens, function
+    /// arguments). 0 when the list is empty
     pub fn get_first_token(&self, id: u32) -> u32 {
         self.first_token.get(id)
     }
 
     #[inline]
+    /// last token of the token list of a node or of a token. 0 when the list is empty
     pub fn get_last_token(&self, id: u32) -> u32 {
         self.last_token.get(id)
     }
@@ -763,6 +858,7 @@ impl Arena {
         self.data_types.len()
     }
 
+    /// last allocated node id. the ids of the arena are in the range 1 ... getLastId(), the detached nodes included
     pub fn get_last_id(&self) -> u32 {
         self.current.get()
     }
@@ -773,6 +869,7 @@ impl Arena {
         self.get_capacity() * 62 + self.strings().memory_size()
     }
 
+    /// number of interned strings
     pub fn get_string_count(&self) -> u32 {
         self.strings().count
     }
@@ -793,6 +890,7 @@ impl Arena {
     }
 
     #[inline]
+    /// Last child of a node. 0 when the node has no children
     pub fn get_last_child(&self, id: u32) -> u32 {
         self.last_child.get(id)
     }
@@ -856,26 +954,31 @@ impl Arena {
     }
 
     #[inline]
+    /// Set the color type of a color token, see `ColorType`
     pub fn set_color_type(&self, id: u32, color_type: u8) {
         self.color_type.set(id, color_type);
     }
 
     #[inline]
+    /// Color type of a color token, see `ColorType`
     pub fn get_color_type(&self, id: u32) -> u8 {
         self.color_type.get(id)
     }
 
     #[inline]
+    /// Replace the flags of a node, see `EnumAstNodeStatus`
     pub fn set_flags(&self, id: u32, flags: u32) {
         self.flags.set(id, flags);
     }
 
     #[inline]
+    /// Flags of a node, see `EnumAstNodeStatus`
     pub fn get_flags(&self, id: u32) -> u32 {
         self.flags.get(id)
     }
 
     #[inline]
+    /// `true` when a node has all the given flags, see `EnumAstNodeStatus`
     pub fn has_flags(&self, id: u32, flag: u32) -> bool {
         self.flags.get(id) & flag == flag
     }
@@ -975,34 +1078,42 @@ impl Arena {
         self.append_token_list(self.field_list(id, field), tokens);
     }
 
+    /// Replace the tokens of the left hand side of a structured token
     pub fn set_left(&self, id: u32, children: &[u32]) {
         self.set_token_list(self.field_list(id, TokenField::L), children);
     }
 
+    /// Tokens of the left hand side of a structured token (numerator of a fraction, ...). `None` when it is not set
     pub fn get_left(&self, id: u32) -> Option<Vec<u32>> {
         self.get_child_at(id, TokenField::L).map(|_| self.field_tokens(id, TokenField::L))
     }
 
+    /// Remove the tokens of the right hand side of a structured token
     pub fn set_right(&self, id: u32, right: &[u32]) {
         self.set_token_list(self.field_list(id, TokenField::R), right);
     }
 
+    /// Tokens of the right hand side of a structured token (denominator of a fraction, ...). `None` when it is not set
     pub fn get_right(&self, id: u32) -> Option<Vec<u32>> {
         self.get_child_at(id, TokenField::R).map(|_| self.field_tokens(id, TokenField::R))
     }
 
+    /// Set the operator token of a structured token
     pub fn set_op(&self, id: u32, op: u32) {
         self.set_token_list(self.field_list(id, TokenField::Op), &[op]);
     }
 
+    /// Operator token of a structured token: the operator of a binary expression, ...
     pub fn get_op(&self, id: u32) -> u32 {
         self.field(id, TokenField::Op)
     }
 
+    /// Set the second operator token of a structured token: the second operator of a media range query
     pub fn set_op2(&self, id: u32, op2: u32) {
         self.set_token_list(self.field_list(id, TokenField::Op2), &[op2]);
     }
 
+    /// Second operator token of a structured token: the second operator of a media range query
     pub fn get_op2(&self, id: u32) -> u32 {
         self.field(id, TokenField::Op2)
     }
@@ -1010,6 +1121,7 @@ impl Arena {
     // ---- spans ---------------------------------------------------------------------
 
     #[inline]
+    /// Set the location of a node or a token: the id of its source file and its start and end offsets
     pub fn set_span(&self, id: u32, source_id: u32, start: u32, end: u32) {
         self.spans.set(
             id,
@@ -1024,11 +1136,13 @@ impl Arena {
     }
 
     #[inline]
+    /// Id of the source file of a node or a token, see `getSpanStart` and `getSpanEnd`
     pub fn get_source_id(&self, id: u32) -> u32 {
         ((self.spans.get(id) >> 56) & 0xff) as u32
     }
 
     #[inline]
+    /// Start offset of a node or a token in its source file
     pub fn get_span_start(&self, id: u32) -> u32 {
         ((self.spans.get(id) >> 28) & 0xfffffff) as u32
     }
@@ -1039,15 +1153,18 @@ impl Arena {
     }
 
     #[inline]
+    /// End offset of a node or a token in its source file
     pub fn get_span_end(&self, id: u32) -> u32 {
         (self.spans.get(id) & 0xfffffff) as u32
     }
 
+    /// Set the end offset of a node or a token in its source file
     pub fn set_span_end(&self, id: u32, end: u32) {
         self.set_span(id, self.get_source_id(id), self.get_span_start(id), end);
     }
 
     #[inline]
+    /// Parent of a node. 0 when the node has no parent
     pub fn get_parent(&self, id: u32) -> u32 {
         self.parents.get(id)
     }
@@ -1256,6 +1373,7 @@ impl Arena {
         result
     }
 
+    /// The first child of a node for which the predicate returns `true`. `None` when there is none
     pub fn find_child(&self, id: u32, mut predicate: impl FnMut(u32) -> bool) -> Option<u32> {
         let mut child = self.first_child.get(id);
         while child != 0 {
@@ -1373,6 +1491,7 @@ impl Arena {
         self.token_iter(id).count() as u32
     }
 
+    /// Replace the children of a node
     pub fn set_children(&self, id: u32, children: &[u32]) {
         self.set_child_list(id, children);
     }
@@ -1392,6 +1511,7 @@ impl Arena {
         self.append_child_list(id, children);
     }
 
+    /// Replace the tokens of a node or a token
     pub fn set_tokens(&self, id: u32, tokens: &[u32]) {
         self.set_token_list(id, tokens);
     }
@@ -1429,6 +1549,7 @@ impl Arena {
         }
     }
 
+    /// Append children to a node
     pub fn append_children(&self, id: u32, children: &[u32]) {
         self.append_child_list(id, children);
     }
@@ -1454,6 +1575,7 @@ impl Arena {
         }
     }
 
+    /// Append tokens to a node or a token
     pub fn append_tokens(&self, id: u32, tokens: &[u32]) {
         self.append_token_list(id, tokens);
     }
@@ -1771,6 +1893,7 @@ impl Arena {
         }
     }
 
+    /// true if the node is marked, see `mark`
     pub fn is_marked(&self, id: u32) -> bool {
         self.flags.get(id) & EnumAstNodeStatus::Marked != 0
     }
@@ -1818,6 +1941,7 @@ impl Arena {
         self.compact(errors)
     }
 
+    /// Set the validation errors of a node. null or an empty list removes them
     pub fn set_errors(&self, id: u32, errors: Option<Vec<ErrorDescription>>) {
         match errors {
             Some(errors) if !errors.is_empty() => {
@@ -1829,6 +1953,7 @@ impl Arena {
         }
     }
 
+    /// Validation errors of a node. `None` when the node has no errors
     pub fn get_errors(&self, id: u32) -> Option<Vec<ErrorDescription>> {
         self.errors.borrow().get(&id).cloned()
     }
@@ -1965,9 +2090,13 @@ pub type SharedOptimizedSelector = Rc<RefCell<OptimizedSelector>>;
 /// optimized selector (`OptimizedSelector`)
 #[derive(Clone, Debug, PartialEq)]
 pub struct OptimizedSelector {
+    /// matched selector
     pub match_: bool,
+    /// optimized selector
     pub optimized: Vec<String>,
+    /// selector tokens as string
     pub selector: Vec<Vec<String>>,
+    /// reducible selector
     pub reducible: bool,
 }
 
@@ -1992,7 +2121,9 @@ pub fn is_node_object_type(typ: u8) -> bool {
 /// a string or an interned string id (`sel: string | number` arguments)
 #[derive(Clone, Copy, Debug)]
 pub enum StrOrId<'a> {
+    /// a string
     Str(&'a str),
+    /// id of an interned string
     Id(u32),
 }
 
@@ -2017,8 +2148,11 @@ impl From<u32> for StrOrId<'_> {
 /// a token value: a string or a number (`val?: string | number | null`)
 #[derive(Clone, Copy, Debug)]
 pub enum TokenValue<'a> {
+    /// no value
     None,
+    /// a string
     Str(&'a str),
+    /// a number
     Num(f64),
 }
 
@@ -2031,8 +2165,8 @@ pub struct AstArena {
     /// optimized selector (minification cache), by rule id
     pub optimized: RefCell<HashMap<u32, SharedOptimizedSelector>>,
     /// first part of the first selector of a selector string (minification cache), by string id: the string epoch the
-    /// ids belong to, then the code units (`None` when the first selector is empty)
-    pub first_parts: RefCell<(u64, HashMap<u32, Option<Rc<[u16]>>>)>,
+    /// ids belong to, then the range of the code units (`None` when the first selector is empty)
+    pub first_parts: RefCell<(u64, HashMap<u32, Option<(usize, usize)>>)>,
     /// vendor prefixes of a selector string (minification cache), by string id, see `first_parts`
     pub selector_prefixes: RefCell<(u64, HashMap<u32, Rc<[String]>>)>,
     /// the memos of the arena, shared by the parser, the minifier, the shorthands, the validation and the renderer (see
@@ -2082,6 +2216,7 @@ impl AstArena {
         self.this.borrow().upgrade().expect("the arena is not shared: create it with AstArena::shared()")
     }
 
+    /// an arena with room for `size` nodes
     pub fn new(size: usize) -> Self {
         let arena = Self {
             base: Arena::new(size),
@@ -2106,6 +2241,8 @@ impl AstArena {
         &self.base
     }
 
+    /// release nodes: detach them and drop their data (interned strings, errors) and their minification caches. node
+    /// ids are never reused: the memory is reclaimed by `trim`
     pub fn release(&self, id: Option<u32>, deep: bool) {
         self.base.release(id, deep);
         if let Some(id) = id {
@@ -2115,6 +2252,9 @@ impl AstArena {
         }
     }
 
+    /// drop the nodes that are not reachable from the root and renumber the remaining nodes in document order.
+    /// the node ids change: ids obtained before the call (from visitors for instance) are no longer valid.
+    /// the unused strings and the minification caches are dropped too
     pub fn compact(&self, errors: Option<&mut [ErrorDescription]>) -> Vec<u32> {
         let mapping = self.base.compact(errors);
         self.raw.borrow_mut().clear();
@@ -2129,6 +2269,8 @@ impl AstArena {
         mapping
     }
 
+    /// reclaim the memory: release the marked nodes, then drop the nodes that are not reachable from the root and
+    /// renumber the remaining ones, see `compact`. the ids obtained before the call are no longer valid
     pub fn trim(&self, errors: Option<&mut [ErrorDescription]>) -> Vec<u32> {
         self.release(None, false);
         self.compact(errors)
@@ -2144,6 +2286,7 @@ impl AstArena {
         self.flags.set(id, (self.flags.get(id) & !EnumAstNodeStatus::StateMask) | (state & EnumAstNodeStatus::StateMask));
     }
 
+    /// true if the node is invalid
     pub fn is_invalid(&self, id: u32) -> bool {
         self.flags.get(id) & EnumAstNodeStatus::Invalid != 0
     }
@@ -2202,6 +2345,7 @@ impl AstArena {
         );
     }
 
+    /// true if the node has a source location
     pub fn has_location(&self, id: u32) -> bool {
         self.flags.get(id) & EnumAstNodeStatus::HasLocation != 0
     }
@@ -2234,6 +2378,7 @@ impl AstArena {
 
     // ---- ast nodes -------------------------------------------------------------------
 
+    /// allocate a stylesheet node
     pub fn create_style_sheet(&self) -> u32 {
         let id = self.allocate();
         self.data_types.set(id, EnumToken::StyleSheetNodeType);
@@ -2241,6 +2386,7 @@ impl AstArena {
         id
     }
 
+    /// allocate a rule node
     pub fn create_rule(&self, typ: u8, sel: StrOrId, tokens: Option<&[u32]>, state: u32, errors: Option<Vec<ErrorDescription>>) -> u32 {
         let id = self.allocate();
         self.data_types.set(id, typ);
@@ -2255,6 +2401,7 @@ impl AstArena {
         id
     }
 
+    /// allocate an at-rule node
     pub fn create_at_rule(
         &self,
         typ: u8,
@@ -2267,7 +2414,11 @@ impl AstArena {
     ) -> u32 {
         let id = self.allocate();
         self.data_types.set(id, typ);
-        self.name.set(id, self.intern_str_or_id(nam));
+        let name = match nam {
+            StrOrId::Str(s) => self.at_rule_name_id(self.intern_string(s)),
+            StrOrId::Id(id) => id,
+        };
+        self.name.set(id, name);
         self.string_value.set(id, self.intern_str_or_id(val));
         self.flags.set(id, (if block { EnumAstNodeStatus::HasChildren } else { 0 }) | (state & EnumAstNodeStatus::StateMask));
         if let Some(tokens) = tokens {
@@ -2279,10 +2430,15 @@ impl AstArena {
         id
     }
 
+    /// allocate a declaration node
     pub fn create_declaration(&self, typ: u8, nam: StrOrId, val: Option<&[u32]>, state: u32, errors: Option<Vec<ErrorDescription>>) -> u32 {
         let id = self.allocate();
         self.data_types.set(id, typ);
-        self.name.set(id, self.intern_str_or_id(nam));
+        let name = match nam {
+            StrOrId::Str(s) => self.normalize_name_id(self.intern_string(s)),
+            StrOrId::Id(id) => id,
+        };
+        self.name.set(id, name);
         self.flags.set(id, EnumAstNodeStatus::HasValues | (state & EnumAstNodeStatus::StateMask));
         if let Some(val) = val {
             self.append_token_list(id, val);
@@ -2293,6 +2449,7 @@ impl AstArena {
         id
     }
 
+    /// allocate a comment node
     pub fn create_comment(&self, typ: u8, val: StrOrId) -> u32 {
         let id = self.allocate();
         self.data_types.set(id, typ);
@@ -2410,10 +2567,12 @@ impl AstArena {
         }
     }
 
+    /// numerator of a fraction token
     pub fn numerator(&self, id: u32) -> u32 {
         self.first_child.get(id)
     }
 
+    /// denominator of a fraction token
     pub fn denominator(&self, id: u32) -> u32 {
         self.last_child.get(id)
     }
@@ -2812,6 +2971,7 @@ impl AstArena {
         }
     }
 
+    /// true if the node has a block (at-rules) or a children list
     pub fn has_children(&self, id: u32) -> bool {
         self.flags.get(id) & EnumAstNodeStatus::HasChildren != 0
     }
@@ -2821,14 +2981,17 @@ impl AstArena {
         self.resolve_string(self.name.get(id))
     }
 
+    /// set the rule selector
     pub fn set_selector(&self, id: u32, sel: &str) {
         self.name.set(id, self.intern_string(sel));
     }
 
+    /// set the at-rule / declaration name
     pub fn set_name_string(&self, id: u32, nam: &str) {
         self.name.set(id, self.intern_string(nam));
     }
 
+    /// set the at-rule prelude / comment string value
     pub fn set_value_string(&self, id: u32, val: &str) {
         self.string_value.set(id, self.intern_string(val));
     }

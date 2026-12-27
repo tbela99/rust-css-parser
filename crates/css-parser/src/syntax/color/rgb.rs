@@ -15,6 +15,7 @@ pub fn srgb2rgb(value: f64) -> f64 {
     minmax(js_round(to_precision_value(value * 255.0, colorPrecision)), 0.0, 255.0)
 }
 
+/// create a `rgb()` token
 pub fn rgb2_rgb_token(arena: &AstArena, values: &[f64]) -> Option<u32> {
     let at = |i: usize| values.get(i).copied().unwrap_or(f64::NAN);
     let mut chi = vec![number(arena, at(0)), number(arena, at(1)), number(arena, at(2))];

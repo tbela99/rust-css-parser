@@ -9,14 +9,17 @@ fn apply(from: &mut Matrix, set: impl FnOnce(&mut Matrix)) {
     multiply_in_place(from, &matrix);
 }
 
+/// multiply a matrix by `translateX()`
 pub fn translate_x(x: f64, from: &mut Matrix) {
     apply(from, |m| m[12] = x);
 }
 
+/// multiply a matrix by `translateY()`
 pub fn translate_y(y: f64, from: &mut Matrix) {
     apply(from, |m| m[13] = y);
 }
 
+/// multiply a matrix by `translateZ()`
 pub fn translate_z(z: f64, from: &mut Matrix) {
     apply(from, |m| m[14] = z);
 }

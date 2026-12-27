@@ -1,6 +1,6 @@
 {
   "name": "@tbela99/rust-css-parser",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "private": true,
   "type": "module",
   "description": "Rust port of @tbela99/css-parser: monorepo of the rust library and its extensions css-parser-napi (node, deno, bun N-API) and css-parser-wasm (node, deno, bun and the browsers, WebAssembly)",
@@ -53,9 +53,9 @@
     "binaryen": "132.0.0",
     "chai": "^6.3.0",
     "chai-as-promised": "^8.0.2",
-    "jsr": "0.14.3",
-    "marked": "18.2.1",
+    "jsr": "0.16.1",
+    "marked": "18.4.2",
     "mocha": "^12.0.3",
-    "playwright": "^1.65.1"
+    "playwright": "^1.66.1"
   }
 }

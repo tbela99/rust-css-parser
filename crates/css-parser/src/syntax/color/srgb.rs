@@ -13,6 +13,7 @@ fn is_none(arena: &AstArena, t: u32) -> bool {
     arena.data_types.get(t) == EnumToken::IdenTokenType && &*arena.resolve_string(arena.string_value.get(t)) == "none"
 }
 
+/// the srgb channels of a `rgb()` token, `None` when one is not a number
 pub fn rgb2srgb(arena: &AstArena, token: u32) -> Option<Vec<f64>> {
     Some(
         get_color_components(arena, token)?
@@ -55,6 +56,7 @@ pub(super) fn parse_hex_pair(value: &str, i: usize) -> f64 {
     }
 }
 
+/// the srgb channels of a hex color or a named color
 pub fn hex2srgbvalues(arena: &AstArena, token: u32) -> Vec<f64> {
     let value = hex_value(arena, token);
     let len = value.chars().count();
@@ -110,12 +112,17 @@ pub fn hwb2srgb(h: f64, w: f64, b: f64, alpha: Option<f64>) -> Vec<f64> {
 
 /// h, s, l, a values of a hsl color
 pub struct HslValues {
+    /// hue
     pub h: f64,
+    /// saturation
     pub s: f64,
+    /// lightness
     pub l: f64,
+    /// alpha
     pub a: Option<f64>,
 }
 
+/// the channels of a `hsl()` token, `None` when one is not a number
 pub fn hslvalues(arena: &AstArena, token: u32) -> Option<HslValues> {
     let components = get_color_components(arena, token)?;
     let n = |i: usize| components.get(i).map_or(f64::NAN, |&t| get_number(arena, t));
@@ -133,6 +140,7 @@ pub fn hslvalues(arena: &AstArena, token: u32) -> Option<HslValues> {
     Some(HslValues { h, s, l, a })
 }
 
+/// convert hsl channels to srgb
 pub fn hslvalues2srgbvalues(h: f64, s: f64, l: f64, a: Option<f64>) -> Vec<f64> {
     let s_norm = s / 100.0;
     let l_norm = l / 100.0;

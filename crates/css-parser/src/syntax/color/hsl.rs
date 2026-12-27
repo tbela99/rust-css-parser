@@ -5,6 +5,7 @@ use super::utils::values::{js_max, js_min};
 use crate::ast::arena::AstArena;
 use crate::ast::types::ColorType;
 
+/// create a `hsl()` token
 pub fn hsl_token(arena: &AstArena, values: &[f64]) -> u32 {
     let mut values = values.to_vec();
     if values[1] == 0.0 {
@@ -22,6 +23,7 @@ pub fn hsl_token(arena: &AstArena, values: &[f64]) -> u32 {
     arena.create_color("hsl", ColorType::HSL, Some(&chi))
 }
 
+/// convert srgb channels to hsl
 pub fn srgb2hslvalues(r: f64, g: f64, b: f64, a: Option<f64>) -> Vec<f64> {
     let max = js_max(&[r, g, b]);
     let min = js_min(&[r, g, b]);

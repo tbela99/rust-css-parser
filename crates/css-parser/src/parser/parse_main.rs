@@ -46,14 +46,17 @@ pub struct StrMap {
 }
 
 impl StrMap {
+    /// the value of a key
     pub fn get(&self, key: &str) -> Option<&str> {
         self.index.get(key).map(|&i| self.entries[i].1.as_str())
     }
 
+    /// true if the map has the key
     pub fn has(&self, key: &str) -> bool {
         self.index.contains_key(key)
     }
 
+    /// set the value of a key: a new key is added at the end
     pub fn set(&mut self, key: &str, value: String) {
         match self.index.get(key) {
             Some(&i) => self.entries[i].1 = value,
@@ -64,14 +67,17 @@ impl StrMap {
         }
     }
 
+    /// the entries, in insertion order
     pub fn entries(&self) -> &[(String, String)] {
         &self.entries
     }
 
+    /// number of entries
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// true if the map has no entry
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -80,13 +86,21 @@ impl StrMap {
 /// `ParseResult`
 #[derive(Clone)]
 pub struct ParseResult {
+    /// Parsed ast tree: the id of the stylesheet node in `ParseResult.arena`
     pub ast: u32,
+    /// arena the ast nodes are stored in
     pub arena: Rc<AstArena>,
+    /// Parse errors
     pub errors: Vec<ErrorDescription>,
+    /// Parse stats
     pub stats: ParseResultStats,
+    /// CSS module mapping
     pub mapping: Option<StrMap>,
+    /// CSS module variables
     pub css_module_variables: Option<Vec<(String, u32)>>,
+    /// css module import mapping
     pub import_mapping: Option<Vec<(String, StrMap)>>,
+    /// CSS module reverse mapping
     pub rev_mapping: Option<StrMap>,
 }
 
@@ -480,7 +494,7 @@ pub fn drop_merged_imports(arena: &AstArena, ast: u32, source: Option<&Rc<Source
     let mut node = arena.first_child.get(ast);
     while node != 0 {
         let next = arena.next_sibling.get(node);
-        if arena.data_types.get(node) == EnumToken::AtRuleNodeType && arena.string_equals_ignore_case(arena.name.get(node), "import") {
+        if arena.data_types.get(node) == EnumToken::AtRuleNodeType && arena.string_equals(arena.name.get(node), "import") {
             let mut error = ErrorDescription::drop("@import is only valid in the first input: set resolveImport: true to resolve it".to_string());
             error.location = source.map(|source| {
                 let (line, column) = source.line_starts.borrow().get_offsets(arena.get_span_start(node));

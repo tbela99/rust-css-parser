@@ -126,6 +126,7 @@ fn significant(arena: &AstArena, tokens: Vec<u32>) -> Vec<u32> {
 /// set of declarations that can be merged into a single shorthand declaration
 pub struct PropertySet {
     config: &'static Value,
+    /// the declarations, by property name
     pub declarations: JsMap<u32>,
     /// a declaration that precedes the set sets a property that the shorthand resets without setting it, see
     /// [`PropertySet::close`]
@@ -136,6 +137,7 @@ pub struct PropertySet {
 }
 
 impl PropertySet {
+    /// an empty set for a shorthand
     pub fn new(config: &'static Value) -> Self {
         Self { config, declarations: JsMap::new(), closed: false, minify: false }
     }
@@ -163,6 +165,7 @@ impl PropertySet {
             && self.config.get("separator").and_then(|s| s.get("typ")).and_then(|v| v.as_str()) == Some("Comma")
     }
 
+    /// add a declaration: a shorthand is split into its longhands
     pub fn add(&mut self, arena: &AstArena, declaration: u32) -> &mut Self {
         let nam = arena.resolve_string(arena.name.get(declaration));
         // the longhands of a set have the same syntax: the values of the shorthand are remapped like their values
@@ -322,6 +325,7 @@ impl PropertySet {
         }
     }
 
+    /// true if the declarations can be written as the shorthand
     pub fn is_shorthand(&self) -> bool {
         if self.declarations.has(self.shorthand()) {
             return self.declarations.len() == 1;

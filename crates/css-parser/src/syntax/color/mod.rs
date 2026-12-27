@@ -17,4 +17,5 @@ pub mod relative_color;
 pub mod rgb;
 pub mod srgb;
 pub mod tokens;
+/// helpers of the color functions
 pub mod utils;

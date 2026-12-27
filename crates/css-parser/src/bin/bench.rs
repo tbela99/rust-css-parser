@@ -32,7 +32,7 @@ fn sample() {
     let frames: Vec<String> = trace
         .lines()
         .filter_map(|l| l.trim().strip_prefix("at "))
-        .filter(|l| (l.starts_with("./src/") || l.contains("/rust-css-parser/src/")) && !l.contains("/bin/"))
+        .filter(|l| (l.starts_with("./src/") || l.contains("css-parser/src/")) && !l.contains("/bin/"))
         .map(|l| l.trim_start_matches("./").rsplitn(2, ':').nth(1).unwrap_or(l).to_string())
         .take(3)
         .collect();
